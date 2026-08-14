@@ -69,4 +69,56 @@ describe("loadConfig", () => {
     expect(config.maxArchiveEntries).toBe(42);
     expect(config.maxPathDepth).toBe(7);
   });
+
+  it.each([
+    ["MANAGEMENT_PUBLIC_URL", "javascript:alert(1)"],
+    ["MANAGEMENT_PUBLIC_URL", "mailto:admin@example.com"],
+    ["MANAGEMENT_PUBLIC_URL", "https://management.example.com?mode=public"],
+    ["ARTIFACT_PUBLIC_BASE_URL", "https://artifact.example.com#published"],
+    ["ARTIFACT_PUBLIC_BASE_URL", "https://user:secret@artifact.example.com"],
+    ["ARTIFACT_PUBLIC_BASE_URL", "https://artifact.example.com/published"],
+    ["WEB_DEV_SERVER_URL", "javascript:alert(1)"],
+    ["WEB_DEV_SERVER_URL", "mailto:developer@example.com"],
+    ["WEB_DEV_SERVER_URL", "http://127.0.0.1:5173/vite"],
+  ] satisfies Array<[keyof NodeJS.ProcessEnv, string]>) (
+    "rejects a non-origin-root URL for %s: %s",
+    (variable, value) => {
+      expect(() => loadConfig({ [variable]: value })).toThrow(ZodError);
+    },
+  );
+
+  it.each(
+    [
+      ["MANAGEMENT_PUBLIC_URL", "management.example.com"],
+      ["ARTIFACT_PUBLIC_BASE_URL", "artifact.example.com"],
+      ["WEB_DEV_SERVER_URL", "development.example.com"],
+    ].flatMap(([variable, host]) => [
+      [variable, `https://${host}?`],
+      [variable, `https://${host}#`],
+      [variable, `https://${host}/.`],
+      [variable, `https://${host}/%2e`],
+      [variable, `https://${host}/a/..`],
+      [variable, `https://@${host}`],
+    ]),
+  )("rejects a raw URL that normalizes to an origin root for %s: %s", (variable, value) => {
+    expect(() => loadConfig({ [variable]: value })).toThrow(ZodError);
+  });
+
+  it.each([
+    ["http://management.example.com/", "https://artifact.example.com/", "http://localhost:5173/"],
+    ["https://management.example.com", "http://artifact.example.com", "https://localhost:5173"],
+  ])(
+    "accepts http and https origin roots and normalizes their trailing slash",
+    (managementUrl, artifactUrl, developmentUrl) => {
+      const config = loadConfig({
+        MANAGEMENT_PUBLIC_URL: managementUrl,
+        ARTIFACT_PUBLIC_BASE_URL: artifactUrl,
+        WEB_DEV_SERVER_URL: developmentUrl,
+      });
+
+      expect(config.managementPublicUrl).toBe(managementUrl.replace(/\/$/u, ""));
+      expect(config.artifactPublicBaseUrl).toBe(artifactUrl.replace(/\/$/u, ""));
+      expect(config.webDevelopmentServerUrl).toBe(developmentUrl.replace(/\/$/u, ""));
+    },
+  );
 });

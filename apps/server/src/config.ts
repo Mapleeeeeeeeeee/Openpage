@@ -10,15 +10,49 @@ const positiveInteger = (defaultValue: number, maximum = Number.MAX_SAFE_INTEGER
     z.coerce.number().int().positive().max(maximum),
   );
 
+const originRootPattern = /^https?:\/\/[^/?#@]+\/?$/iu;
+
+const originRootUrl = (defaultValue: string) =>
+  z
+    .url()
+    .default(defaultValue)
+    .superRefine((value, context) => {
+      const url = new URL(value);
+      if (!originRootPattern.test(value)) {
+        context.addIssue({
+          code: "custom",
+          message: "URL must contain only an origin and an optional trailing slash",
+        });
+      }
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        context.addIssue({
+          code: "custom",
+          message: "URL must use the http or https protocol",
+        });
+      }
+      if (url.username !== "" || url.password !== "") {
+        context.addIssue({
+          code: "custom",
+          message: "URL must not contain credentials",
+        });
+      }
+      if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
+        context.addIssue({
+          code: "custom",
+          message: "URL must be an origin without a path, query, or fragment",
+        });
+      }
+    });
+
 const environmentSchema = z
   .object({
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
     MANAGEMENT_HOST: z.string().trim().min(1).default("localhost"),
     MANAGEMENT_PORT: positiveInteger(3_000, 65_535),
-    MANAGEMENT_PUBLIC_URL: z.url().default("http://localhost:3000"),
+    MANAGEMENT_PUBLIC_URL: originRootUrl("http://localhost:3000"),
     ARTIFACT_HOST: z.string().trim().min(1).default("127.0.0.1"),
     ARTIFACT_PORT: positiveInteger(3_001, 65_535),
-    ARTIFACT_PUBLIC_BASE_URL: z.url().default("http://127.0.0.1:3001"),
+    ARTIFACT_PUBLIC_BASE_URL: originRootUrl("http://127.0.0.1:3001"),
     APP_DATA_DIR: z.string().trim().min(1).optional(),
     MAX_UPLOAD_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxUploadBytes),
     MAX_EXTRACTED_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxExtractedBytes),
@@ -26,7 +60,7 @@ const environmentSchema = z
     MAX_ARCHIVE_ENTRIES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxArchiveEntries),
     MAX_PATH_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathBytes),
     MAX_PATH_DEPTH: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathDepth),
-    WEB_DEV_SERVER_URL: z.url().default("http://127.0.0.1:5173"),
+    WEB_DEV_SERVER_URL: originRootUrl("http://127.0.0.1:5173"),
   })
   .superRefine((environment, context) => {
     if (environment.MANAGEMENT_PORT === environment.ARTIFACT_PORT) {
