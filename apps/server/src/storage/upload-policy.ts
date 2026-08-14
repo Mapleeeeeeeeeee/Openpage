@@ -53,7 +53,11 @@ export type ValidatedArchivePath = {
 export type PathValidationFailure = "invalid" | "limit";
 
 export class PathValidationError extends Error {
-  constructor(readonly failure: PathValidationFailure, message: string) {
+  constructor(
+    readonly failure: PathValidationFailure,
+    message: string,
+    readonly details?: Record<string, string | number>,
+  ) {
     super(message);
     this.name = "PathValidationError";
   }
@@ -95,13 +99,21 @@ export function validateArchivePath(
   }
 
   if (rawSegments.length > policy.maxPathDepth) {
-    throw new PathValidationError("limit", "Archive entry exceeds the maximum path depth");
+    throw new PathValidationError(
+      "limit",
+      `Archive entry exceeds the maximum path depth of ${policy.maxPathDepth}`,
+      { limit: "pathDepth", maximum: policy.maxPathDepth },
+    );
   }
 
   const segments = rawSegments.map((segment) => segment.normalize("NFC"));
   const relativePath = segments.join("/");
   if (Buffer.byteLength(relativePath, "utf8") > policy.maxPathBytes) {
-    throw new PathValidationError("limit", "Archive entry path is too long");
+    throw new PathValidationError(
+      "limit",
+      `Archive entry path exceeds the maximum of ${policy.maxPathBytes} bytes`,
+      { limit: "pathBytes", maximum: policy.maxPathBytes },
+    );
   }
 
   if (segments.some((segment) => segment.startsWith(".")) || segments.includes("__MACOSX")) {

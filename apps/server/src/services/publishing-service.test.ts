@@ -197,6 +197,7 @@ describe("PublishingService", () => {
     context.storage.prepareError = new ArtifactStorageError(
       "LIMIT_EXCEEDED",
       "Upload is too large",
+      { limit: "uploadBytes", maximum: 10 },
     );
 
     await expect(
@@ -205,7 +206,10 @@ describe("PublishingService", () => {
         slug: "handbook",
         upload: htmlUpload(),
       }),
-    ).rejects.toBeInstanceOf(LimitExceededError);
+    ).rejects.toMatchObject({
+      name: "LimitExceededError",
+      details: { limit: "uploadBytes", maximum: 10 },
+    });
   });
 
   it("does not translate an unexpected storage preparation error", async () => {

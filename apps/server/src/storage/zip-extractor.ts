@@ -25,7 +25,11 @@ export type ExtractedArtifact = {
 export type ZipValidationFailure = "invalid" | "limit";
 
 export class ZipValidationError extends Error {
-  constructor(readonly failure: ZipValidationFailure, message: string) {
+  constructor(
+    readonly failure: ZipValidationFailure,
+    message: string,
+    readonly details?: Record<string, string | number>,
+  ) {
     super(message);
     this.name = "ZipValidationError";
   }
@@ -83,6 +87,7 @@ async function writeEntry(
   source: NodeJS.ReadableStream,
   destination: string,
   maxFileBytes: number,
+  maxExtractedBytes: number,
   remainingTotalBytes: number,
 ): Promise<number> {
   let writtenBytes = 0;
@@ -90,11 +95,19 @@ async function writeEntry(
     transform(chunk: Buffer, _encoding, callback) {
       writtenBytes += chunk.length;
       if (writtenBytes > maxFileBytes) {
-        callback(new ZipValidationError("limit", "Archive file exceeds the single-file size limit"));
+        callback(new ZipValidationError(
+          "limit",
+          `Archive file exceeds the single-file size limit of ${maxFileBytes} bytes`,
+          { limit: "singleFileBytes", maximum: maxFileBytes },
+        ));
         return;
       }
       if (writtenBytes > remainingTotalBytes) {
-        callback(new ZipValidationError("limit", "Archive exceeds the total extracted size limit"));
+        callback(new ZipValidationError(
+          "limit",
+          `Archive exceeds the total extracted size limit of ${maxExtractedBytes} bytes`,
+          { limit: "extractedBytes", maximum: maxExtractedBytes },
+        ));
         return;
       }
       callback(null, chunk);
@@ -138,7 +151,11 @@ export async function extractZip(
     for await (const entry of zipFile.eachEntry()) {
       entryCount += 1;
       if (entryCount > policy.maxArchiveEntries) {
-        throw new ZipValidationError("limit", "Archive exceeds the entry count limit");
+        throw new ZipValidationError(
+          "limit",
+          `Archive exceeds the entry count limit of ${policy.maxArchiveEntries}`,
+          { limit: "archiveEntries", maximum: policy.maxArchiveEntries },
+        );
       }
 
       validateEntryData(entry);
@@ -148,7 +165,7 @@ export async function extractZip(
         validatedPath = validateArchivePath(entry.fileName, entryKind === "directory", policy);
       } catch (error: unknown) {
         if (error instanceof PathValidationError) {
-          throw new ZipValidationError(error.failure, error.message);
+          throw new ZipValidationError(error.failure, error.message, error.details);
         }
         throw error;
       }
@@ -173,10 +190,18 @@ export async function extractZip(
         throw new ZipValidationError("invalid", `File type is not allowed: ${validatedPath.relativePath}`);
       }
       if (entry.uncompressedSize > policy.maxFileBytes) {
-        throw new ZipValidationError("limit", "Archive file exceeds the single-file size limit");
+        throw new ZipValidationError(
+          "limit",
+          `Archive file exceeds the single-file size limit of ${policy.maxFileBytes} bytes`,
+          { limit: "singleFileBytes", maximum: policy.maxFileBytes },
+        );
       }
       if (entry.uncompressedSize > policy.maxExtractedBytes - totalBytes) {
-        throw new ZipValidationError("limit", "Archive exceeds the total extracted size limit");
+        throw new ZipValidationError(
+          "limit",
+          `Archive exceeds the total extracted size limit of ${policy.maxExtractedBytes} bytes`,
+          { limit: "extractedBytes", maximum: policy.maxExtractedBytes },
+        );
       }
 
       const ownKey = validatedPath.relativePath.toLowerCase();
@@ -192,6 +217,7 @@ export async function extractZip(
         readStream,
         destination,
         policy.maxFileBytes,
+        policy.maxExtractedBytes,
         policy.maxExtractedBytes - totalBytes,
       );
       totalBytes += actualBytes;

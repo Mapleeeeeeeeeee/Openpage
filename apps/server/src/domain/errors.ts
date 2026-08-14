@@ -46,8 +46,8 @@ export class InvalidArtifactError extends DomainError {
 }
 
 export class LimitExceededError extends DomainError {
-  public constructor(message: string) {
-    super("LIMIT_EXCEEDED", message);
+  public constructor(message: string, details?: DomainErrorDetails) {
+    super("LIMIT_EXCEEDED", message, details);
     this.name = "LimitExceededError";
   }
 }

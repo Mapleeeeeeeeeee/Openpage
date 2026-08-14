@@ -316,8 +316,8 @@ describe("FilesystemArtifactStorage", () => {
   });
 
   it.each([
-    ["upload bytes", { maxUploadBytes: 100 }, createZip([{ name: "index.html" }])],
-    ["single-file bytes", { maxFileBytes: 2 }, createZip([{ name: "index.html", content: "123" }])],
+    ["upload bytes", { maxUploadBytes: 100 }, createZip([{ name: "index.html" }]), "uploadBytes", 100],
+    ["single-file bytes", { maxFileBytes: 2 }, createZip([{ name: "index.html", content: "123" }]), "singleFileBytes", 2],
     [
       "total extracted bytes",
       { maxExtractedBytes: 3 },
@@ -325,6 +325,8 @@ describe("FilesystemArtifactStorage", () => {
         { name: "index.html", content: "12" },
         { name: "a.txt", content: "34" },
       ]),
+      "extractedBytes",
+      3,
     ],
     [
       "entry count",
@@ -333,10 +335,12 @@ describe("FilesystemArtifactStorage", () => {
         { name: "index.html" },
         { name: "a.txt" },
       ]),
+      "archiveEntries",
+      1,
     ],
-    ["path bytes", { maxPathBytes: 9 }, createZip([{ name: "index.html" }])],
-    ["path depth", { maxPathDepth: 1 }, createZip([{ name: "index.html" }, { name: "a/b.txt" }])],
-  ])("rejects content above the %s limit", async (_label, overrides, archive) => {
+    ["path bytes", { maxPathBytes: 9 }, createZip([{ name: "index.html" }]), "pathBytes", 9],
+    ["path depth", { maxPathDepth: 1 }, createZip([{ name: "index.html" }, { name: "a/b.txt" }]), "pathDepth", 1],
+  ])("rejects content above the %s limit", async (_label, overrides, archive, limit, maximum) => {
     const dataDirectory = await makeDataDirectory();
     const storage = new FilesystemArtifactStorage({
       dataDirectory,
@@ -344,10 +348,13 @@ describe("FilesystemArtifactStorage", () => {
       generateOperationId: () => OPERATION_ID,
     });
 
-    await expectStorageError(
+    await expect(
       storage.prepareUpload({ filename: "site.zip", stream: Readable.from([archive]) }),
-      "LIMIT_EXCEEDED",
-    );
+    ).rejects.toMatchObject({
+      name: "ArtifactStorageError",
+      code: "LIMIT_EXCEEDED",
+      details: { limit, maximum },
+    });
   });
 
   it("accepts values exactly on file, total, entry, path, and depth limits", async () => {
@@ -369,21 +376,31 @@ describe("FilesystemArtifactStorage", () => {
   });
 
   it.each([
-    ["unsupported source extension", "page.md", "INVALID_ARTIFACT"],
-    ["empty source filename", "", "INVALID_ARTIFACT"],
-    ["HTML over the single-file limit", "page.html", "LIMIT_EXCEEDED"],
-  ])("rejects %s before content can be published", async (_label, filename, expectedCode) => {
+    ["unsupported source extension", "page.md", { maxFileBytes: 2 }, "INVALID_ARTIFACT", undefined],
+    ["empty source filename", "", { maxFileBytes: 2 }, "INVALID_ARTIFACT", undefined],
+    ["HTML over the single-file limit", "page.html", { maxFileBytes: 2 }, "LIMIT_EXCEEDED", "singleFileBytes"],
+    [
+      "HTML over the total extracted limit",
+      "page.html",
+      { maxExtractedBytes: 2 },
+      "LIMIT_EXCEEDED",
+      "extractedBytes",
+    ],
+  ])("rejects %s before content can be published", async (_label, filename, overrides, expectedCode, limit) => {
     const dataDirectory = await makeDataDirectory();
     const storage = new FilesystemArtifactStorage({
       dataDirectory,
-      uploadPolicy: policy({ maxFileBytes: 2 }),
+      uploadPolicy: policy(overrides),
       generateOperationId: () => OPERATION_ID,
     });
 
-    await expectStorageError(
+    await expect(
       storage.prepareUpload({ filename, stream: Readable.from(["123"]) }),
-      expectedCode as ArtifactStorageError["code"],
-    );
+    ).rejects.toMatchObject({
+      name: "ArtifactStorageError",
+      code: expectedCode as ArtifactStorageError["code"],
+      ...(limit === undefined ? {} : { details: { limit, maximum: 2 } }),
+    });
   });
 
   it("propagates an upload stream I/O failure after cleaning partial bytes", async () => {

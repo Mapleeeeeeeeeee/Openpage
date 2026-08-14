@@ -257,7 +257,13 @@ describe("management API", () => {
     });
 
     expect(response.statusCode).toBe(413);
-    expect(response.json().error.code).toBe("LIMIT_EXCEEDED");
+    expect(response.json()).toEqual({
+      error: {
+        code: "LIMIT_EXCEEDED",
+        message: "Upload exceeds the maximum size of 4 bytes",
+        details: { limit: "uploadBytes", maximum: 4 },
+      },
+    });
     expect(services.publishingService.createSite).not.toHaveBeenCalled();
     await app.close();
   });
@@ -366,6 +372,33 @@ describe("management API", () => {
 
     expect(response.statusCode).toBe(status);
     expect(response.json().error.code).toBe(code);
+    await app.close();
+  });
+
+  it("preserves limit details in the HTTP response", async () => {
+    const services = createServices();
+    services.publishingService.rollback.mockRejectedValueOnce(
+      new LimitExceededError("Archive exceeds the entry count limit of 1", {
+        limit: "archiveEntries",
+        maximum: 1,
+      }),
+    );
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/rollback`,
+      payload: { deploymentId: DEPLOYMENT_ID },
+    });
+
+    expect(response.statusCode).toBe(413);
+    expect(response.json()).toEqual({
+      error: {
+        code: "LIMIT_EXCEEDED",
+        message: "Archive exceeds the entry count limit of 1",
+        details: { limit: "archiveEntries", maximum: 1 },
+      },
+    });
     await app.close();
   });
 

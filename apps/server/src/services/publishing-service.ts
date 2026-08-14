@@ -170,7 +170,7 @@ export class PublishingService {
     } catch (error: unknown) {
       if (error instanceof ArtifactStorageError) {
         if (error.code === "LIMIT_EXCEEDED") {
-          throw new LimitExceededError(error.message);
+          throw new LimitExceededError(error.message, error.details);
         }
         throw new InvalidArtifactError(error.message);
       }

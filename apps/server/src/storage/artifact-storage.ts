@@ -32,6 +32,7 @@ export class ArtifactStorageError extends Error {
   constructor(
     readonly code: ArtifactStorageErrorCode,
     message: string,
+    readonly details?: Record<string, string | number>,
   ) {
     super(message);
     this.name = "ArtifactStorageError";
@@ -92,7 +93,11 @@ async function writeUpload(
     transform(chunk: Buffer, _encoding, callback) {
       byteCount += chunk.length;
       if (byteCount > maxUploadBytes) {
-        callback(new ArtifactStorageError("LIMIT_EXCEEDED", "Upload exceeds the maximum size"));
+        callback(new ArtifactStorageError(
+          "LIMIT_EXCEEDED",
+          `Upload exceeds the maximum size of ${maxUploadBytes} bytes`,
+          { limit: "uploadBytes", maximum: maxUploadBytes },
+        ));
         return;
       }
       callback(null, chunk);
@@ -141,7 +146,18 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
 
       if (sourceKind === "html") {
         if (uploadBytes > this.#policy.maxFileBytes || uploadBytes > this.#policy.maxExtractedBytes) {
-          throw new ArtifactStorageError("LIMIT_EXCEEDED", "HTML file exceeds the extracted size limit");
+          const isSingleFileLimit = uploadBytes > this.#policy.maxFileBytes;
+          const maximum = isSingleFileLimit
+            ? this.#policy.maxFileBytes
+            : this.#policy.maxExtractedBytes;
+          const limit = isSingleFileLimit ? "singleFileBytes" : "extractedBytes";
+          throw new ArtifactStorageError(
+            "LIMIT_EXCEEDED",
+            isSingleFileLimit
+              ? `HTML file exceeds the single-file size limit of ${maximum} bytes`
+              : `HTML file exceeds the total extracted size limit of ${maximum} bytes`,
+            { limit, maximum },
+          );
         }
         const indexPath = path.join(contentDirectory, "index.html");
         await copyFile(uploadPath, indexPath, filesystemConstants.COPYFILE_EXCL);
@@ -173,6 +189,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
         throw new ArtifactStorageError(
           error.failure === "limit" ? "LIMIT_EXCEEDED" : "INVALID_ARTIFACT",
           error.message,
+          error.details,
         );
       }
       throw error;

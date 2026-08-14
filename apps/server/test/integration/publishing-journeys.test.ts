@@ -206,11 +206,73 @@ describe("publishing journeys", () => {
     expect(await findNamedFile(harness.rootDirectory, "escape.html")).toEqual([]);
     expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
   });
+
+  it("identifies an upload-size limit over the public API without leaving a site", async () => {
+    const harness = await startHarness(undefined, undefined, {
+      MAX_UPLOAD_BYTES: "4",
+    });
+    const form = new FormData();
+    form.append("name", "Oversized upload");
+    form.append("slug", "oversized-upload");
+    form.append("artifact", new Blob(["12345"]), "index.html");
+
+    const response = await fetch(`${harness.managementBaseUrl}/api/sites`, {
+      method: "POST",
+      body: form,
+    });
+
+    expect(response.status).toBe(413);
+    expect(errorResponseSchema.parse(await response.json())).toEqual({
+      error: {
+        code: "LIMIT_EXCEEDED",
+        message: "Upload exceeds the maximum size of 4 bytes",
+        details: { limit: "uploadBytes", maximum: 4 },
+      },
+    });
+    expect(await listSites(harness.managementBaseUrl)).toEqual([]);
+    expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
+  });
+
+  it(
+    "identifies an archive-entry limit over the public API without leaving a site",
+    async () => {
+      const harness = await startHarness();
+      const archive = createZip([
+        { name: "index.html", content: "ok" },
+        ...Array.from({ length: 1_000 }, (_, index) => ({
+          name: `asset-${index}.txt`,
+          content: "",
+        })),
+      ]);
+      const form = new FormData();
+      form.append("name", "Too many entries");
+      form.append("slug", "too-many-entries");
+      form.append("artifact", new Blob([Uint8Array.from(archive)]), "site.zip");
+
+      const response = await fetch(`${harness.managementBaseUrl}/api/sites`, {
+        method: "POST",
+        body: form,
+      });
+
+      expect(response.status).toBe(413);
+      expect(errorResponseSchema.parse(await response.json())).toEqual({
+        error: {
+          code: "LIMIT_EXCEEDED",
+          message: "Archive exceeds the entry count limit of 1000",
+          details: { limit: "archiveEntries", maximum: 1_000 },
+        },
+      });
+      expect(await listSites(harness.managementBaseUrl)).toEqual([]);
+      expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
+    },
+    15_000,
+  );
 });
 
 async function startHarness(
   existingRootDirectory?: string,
   existingPorts?: { artifactPort: number; managementPort: number },
+  configOverrides: Record<string, string> = {},
 ): Promise<JourneyHarness> {
   const rootDirectory =
     existingRootDirectory ??
@@ -237,6 +299,7 @@ async function startHarness(
       ARTIFACT_HOST: "127.0.0.1",
       ARTIFACT_PORT: String(artifactPort),
       ARTIFACT_PUBLIC_BASE_URL: `http://127.0.0.1:${artifactPort}`,
+      ...configOverrides,
     },
     rootDirectory,
   );
@@ -252,6 +315,12 @@ async function startHarness(
     managementPort,
     rootDirectory,
   };
+}
+
+async function listSites(managementBaseUrl: string) {
+  const response = await fetch(`${managementBaseUrl}/api/sites`);
+  expect(response.status).toBe(200);
+  return siteListResponseSchema.parse(await response.json()).sites;
 }
 
 async function closeHarness(application: Application): Promise<void> {

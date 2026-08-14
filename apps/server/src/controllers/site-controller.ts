@@ -29,6 +29,7 @@ const MAX_MULTIPART_PARTS = 20;
 const MAX_FIELD_BYTES = 1024;
 
 type ErrorWithCode = Error & { code?: string };
+type MultipartFileStream = Readable & { truncated?: boolean };
 
 export type SiteControllerOptions = {
   publishingService: Pick<
@@ -51,6 +52,7 @@ class RequestInputError extends Error {
   public constructor(
     readonly code: "INVALID_INPUT" | "INVALID_ARTIFACT" | "LIMIT_EXCEEDED",
     message: string,
+    readonly details?: Record<string, string | number>,
   ) {
     super(message);
     this.name = "RequestInputError";
@@ -74,7 +76,7 @@ export async function registerSiteController(
   });
 
   fastify.setErrorHandler(async (error: unknown, request, reply) => {
-    await handleControllerError(error, request, reply);
+    await handleControllerError(error, request, reply, options.maxUploadBytes);
   });
 
   fastify.get("/health", async (request, reply) => {
@@ -100,6 +102,7 @@ export async function registerSiteController(
       request,
       ["name", "slug"],
       options.multipartStagingDirectory,
+      options.maxUploadBytes,
     );
     try {
       const parsedFields = parseRequestInput(createSiteFieldsSchema, fields);
@@ -128,6 +131,7 @@ export async function registerSiteController(
       request,
       [],
       options.multipartStagingDirectory,
+      options.maxUploadBytes,
     );
     try {
       const response = await options.publishingService.publishDeployment(siteId, {
@@ -158,6 +162,7 @@ async function stageMultipartUpload(
   request: FastifyRequest,
   expectedFields: readonly string[],
   stagingDirectory: string | undefined,
+  maxUploadBytes: number,
 ): Promise<{ fields: Record<string, string>; upload: StagedUpload }> {
   const fields: Record<string, string> = {};
   const seenFields = new Set<string>();
@@ -203,19 +208,17 @@ async function stageMultipartUpload(
         part.file,
         request,
         stagingDirectory,
+        maxUploadBytes,
       );
       if (part.file.truncated) {
-        validationError ??= new RequestInputError(
-          "LIMIT_EXCEEDED",
-          "Upload exceeds the maximum size",
-        );
+        validationError ??= uploadLimitError(maxUploadBytes);
       }
     }
   } catch (error: unknown) {
     if (upload !== undefined) {
       await removeStagedUpload(upload, request);
     }
-    throw mapMultipartError(error);
+    throw mapMultipartError(error, maxUploadBytes);
   }
 
   if (validationError === undefined) {
@@ -251,9 +254,10 @@ async function stageMultipartUpload(
 
 async function writeStagedUpload(
   filename: string,
-  stream: Readable,
+  stream: MultipartFileStream,
   request: FastifyRequest,
   stagingDirectory: string | undefined,
+  maxUploadBytes: number,
 ): Promise<StagedUpload> {
   const stagingRoot = stagingDirectory ?? tmpdir();
   await mkdir(stagingRoot, { recursive: true });
@@ -266,10 +270,12 @@ async function writeStagedUpload(
   const verifyFileEnded = (): void => {
     setImmediate(() => {
       if (!stream.readableEnded) {
-        const error = new RequestInputError(
-          "INVALID_ARTIFACT",
-          "Upload stream was truncated",
-        );
+        const error = stream.truncated
+          ? uploadLimitError(maxUploadBytes)
+          : new RequestInputError(
+              "INVALID_ARTIFACT",
+              "Upload stream was truncated",
+            );
         stream.destroy(error);
         rejectPrematureEnd?.(error);
       }
@@ -308,13 +314,21 @@ async function removeStagedUpload(
   }
 }
 
-function mapMultipartError(error: unknown): unknown {
+function uploadLimitError(maxUploadBytes: number): RequestInputError {
+  return new RequestInputError(
+    "LIMIT_EXCEEDED",
+    `Upload exceeds the maximum size of ${maxUploadBytes} bytes`,
+    { limit: "uploadBytes", maximum: maxUploadBytes },
+  );
+}
+
+function mapMultipartError(error: unknown, maxUploadBytes: number): unknown {
   if (!(error instanceof Error)) {
     return error;
   }
   const code = (error as ErrorWithCode).code;
   if (code === "FST_REQ_FILE_TOO_LARGE") {
-    return new RequestInputError("LIMIT_EXCEEDED", "Upload exceeds the maximum size");
+    return uploadLimitError(maxUploadBytes);
   }
   if (code === "FST_MP_PREMATURE_CLOSE") {
     return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
@@ -346,6 +360,7 @@ async function handleControllerError(
   error: unknown,
   request: FastifyRequest,
   reply: FastifyReply,
+  maxUploadBytes: number,
 ): Promise<void> {
   if (error instanceof RequestInputError) {
     const status =
@@ -354,7 +369,7 @@ async function handleControllerError(
         : error.code === "INVALID_ARTIFACT"
           ? 422
           : 400;
-    await sendError(reply, status, error.code, error.message);
+    await sendError(reply, status, error.code, error.message, error.details);
     return;
   }
   if (error instanceof DomainError) {
@@ -368,9 +383,9 @@ async function handleControllerError(
     return;
   }
 
-  const mappedMultipartError = mapMultipartError(error);
+  const mappedMultipartError = mapMultipartError(error, maxUploadBytes);
   if (mappedMultipartError instanceof RequestInputError) {
-    await handleControllerError(mappedMultipartError, request, reply);
+    await handleControllerError(mappedMultipartError, request, reply, maxUploadBytes);
     return;
   }
 
