@@ -37,25 +37,32 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
   const isCreatePending = useRef(false);
   const isDeletePending = useRef(false);
 
+  const refreshSites = useCallback(
+    async (surfaceError: boolean): Promise<void> => {
+      const requestId = ++latestListRequest.current;
+      setIsLoading(true);
+      setError(null);
+      try {
+        const response = await api.listSites();
+        if (requestId === latestListRequest.current) {
+          setSites(response.sites);
+        }
+      } catch (requestError: unknown) {
+        if (surfaceError && requestId === latestListRequest.current) {
+          setError(toViewModelError(requestError));
+        }
+      } finally {
+        if (requestId === latestListRequest.current) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [api],
+  );
+
   const refresh = useCallback(async (): Promise<void> => {
-    const requestId = ++latestListRequest.current;
-    setIsLoading(true);
-    setError(null);
-    try {
-      const response = await api.listSites();
-      if (requestId === latestListRequest.current) {
-        setSites(response.sites);
-      }
-    } catch (requestError: unknown) {
-      if (requestId === latestListRequest.current) {
-        setError(toViewModelError(requestError));
-      }
-    } finally {
-      if (requestId === latestListRequest.current) {
-        setIsLoading(false);
-      }
-    }
-  }, [api]);
+    await refreshSites(true);
+  }, [refreshSites]);
 
   useEffect(() => {
     void refresh();
@@ -72,7 +79,7 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
       try {
         const site = await api.createSite(input);
         setCreatedSite(site);
-        await refresh();
+        await refreshSites(false);
         return site;
       } catch (requestError: unknown) {
         setError(toViewModelError(requestError));
@@ -82,7 +89,7 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
         setIsCreating(false);
       }
     },
-    [api, refresh],
+    [api, refreshSites],
   );
 
   const deleteSite = useCallback(
@@ -98,7 +105,7 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
         setSites((currentSites) =>
           currentSites.filter((site) => site.id !== siteId),
         );
-        await refresh();
+        await refreshSites(false);
         return true;
       } catch (requestError: unknown) {
         setError(toViewModelError(requestError));
@@ -108,7 +115,7 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
         setDeletingSiteId(null);
       }
     },
-    [api, refresh],
+    [api, refreshSites],
   );
 
   return {

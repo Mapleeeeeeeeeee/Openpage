@@ -170,7 +170,26 @@ describe("useDashboard", () => {
 
     expect(created!).toEqual(siteDetail());
     expect(result.current.createdSite).toEqual(siteDetail());
-    expect(result.current.error?.message).toBe("無法連線至伺服器");
+    expect(result.current.error).toBeNull();
+  });
+
+  it("keeps a successful deletion when the follow-up list refresh fails", async () => {
+    const api = fakeApi();
+    api.listSites
+      .mockResolvedValueOnce({ sites: [siteSummary()] })
+      .mockRejectedValueOnce(new TypeError("refresh failed"));
+    api.deleteSite.mockResolvedValue();
+    const { result } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.sites).toEqual([siteSummary()]));
+
+    let deleted: boolean;
+    await act(async () => {
+      deleted = await result.current.deleteSite(SITE_ID);
+    });
+
+    expect(deleted!).toBe(true);
+    expect(result.current.sites).toEqual([]);
+    expect(result.current.error).toBeNull();
   });
 
   it("keeps the dashboard list unchanged when site creation fails", async () => {

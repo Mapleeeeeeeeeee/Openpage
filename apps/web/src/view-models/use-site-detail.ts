@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { SiteDetailResponse } from "@static-html-publishing/contracts";
 
 import { siteApi, type SiteApi } from "../api/site-api.js";
@@ -18,6 +18,13 @@ export type SiteDetailViewModel = {
   rollback(deploymentId: string): Promise<boolean>;
 };
 
+type SiteDetailOwner = {
+  isActive: boolean;
+  latestDetailRequest: number;
+  latestMutationRequest: number;
+  isMutationPending: boolean;
+};
+
 export function useSiteDetail(
   siteId: string,
   api: SiteApi = siteApi,
@@ -29,118 +36,133 @@ export function useSiteDetail(
   const [rollingBackDeploymentId, setRollingBackDeploymentId] = useState<
     string | null
   >(null);
-  const latestDetailRequest = useRef(0);
-  const latestMutationRequest = useRef(0);
-  const isMutationPending = useRef(false);
-  const activeSiteId = useRef(siteId);
-
-  if (activeSiteId.current !== siteId) {
-    activeSiteId.current = siteId;
-    latestDetailRequest.current += 1;
-    latestMutationRequest.current += 1;
-    isMutationPending.current = false;
-  }
+  const owner = useMemo<SiteDetailOwner>(
+    () => ({
+      isActive: false,
+      latestDetailRequest: 0,
+      latestMutationRequest: 0,
+      isMutationPending: false,
+    }),
+    [api, siteId],
+  );
 
   const refresh = useCallback(async (): Promise<void> => {
-    const requestId = ++latestDetailRequest.current;
+    if (!owner.isActive) {
+      return;
+    }
+    const requestId = ++owner.latestDetailRequest;
     setIsLoading(true);
     setError(null);
     try {
       const response = await api.getSite(siteId);
-      if (requestId === latestDetailRequest.current) {
+      if (owner.isActive && requestId === owner.latestDetailRequest) {
         setSite(response);
       }
     } catch (requestError: unknown) {
-      if (requestId === latestDetailRequest.current) {
+      if (owner.isActive && requestId === owner.latestDetailRequest) {
         setError(toViewModelError(requestError));
       }
     } finally {
-      if (requestId === latestDetailRequest.current) {
+      if (owner.isActive && requestId === owner.latestDetailRequest) {
         setIsLoading(false);
       }
     }
-  }, [api, siteId]);
+  }, [api, owner, siteId]);
 
   useEffect(() => {
+    owner.isActive = true;
     setSite(null);
     setError(null);
     setIsPublishing(false);
     setRollingBackDeploymentId(null);
     void refresh();
-  }, [refresh]);
+    return () => {
+      owner.isActive = false;
+    };
+  }, [owner, refresh]);
 
   const publish = useCallback(
     async (artifact: File): Promise<boolean> => {
-      if (isMutationPending.current) {
+      if (!owner.isActive || owner.isMutationPending) {
         return false;
       }
-      isMutationPending.current = true;
-      const detailRequestId = ++latestDetailRequest.current;
-      const mutationRequestId = ++latestMutationRequest.current;
+      owner.isMutationPending = true;
+      const detailRequestId = ++owner.latestDetailRequest;
+      const mutationRequestId = ++owner.latestMutationRequest;
       setIsPublishing(true);
       setError(null);
       try {
         const response = await api.publishDeployment(siteId, artifact);
         if (
-          detailRequestId === latestDetailRequest.current &&
-          mutationRequestId === latestMutationRequest.current
+          owner.isActive &&
+          detailRequestId === owner.latestDetailRequest &&
+          mutationRequestId === owner.latestMutationRequest
         ) {
           setSite(response);
         }
         return true;
       } catch (requestError: unknown) {
         if (
-          detailRequestId === latestDetailRequest.current &&
-          mutationRequestId === latestMutationRequest.current
+          owner.isActive &&
+          detailRequestId === owner.latestDetailRequest &&
+          mutationRequestId === owner.latestMutationRequest
         ) {
           setError(toViewModelError(requestError));
         }
         return false;
       } finally {
-        if (mutationRequestId === latestMutationRequest.current) {
-          isMutationPending.current = false;
+        if (
+          owner.isActive &&
+          mutationRequestId === owner.latestMutationRequest
+        ) {
+          owner.isMutationPending = false;
           setIsPublishing(false);
         }
       }
     },
-    [api, siteId],
+    [api, owner, siteId],
   );
 
   const rollback = useCallback(
     async (deploymentId: string): Promise<boolean> => {
-      if (isMutationPending.current) {
+      if (!owner.isActive || owner.isMutationPending) {
         return false;
       }
-      isMutationPending.current = true;
-      const detailRequestId = ++latestDetailRequest.current;
-      const mutationRequestId = ++latestMutationRequest.current;
+      owner.isMutationPending = true;
+      const detailRequestId = ++owner.latestDetailRequest;
+      const mutationRequestId = ++owner.latestMutationRequest;
       setRollingBackDeploymentId(deploymentId);
       setError(null);
       try {
         const response = await api.rollback(siteId, deploymentId);
         if (
-          detailRequestId === latestDetailRequest.current &&
-          mutationRequestId === latestMutationRequest.current
+          owner.isActive &&
+          detailRequestId === owner.latestDetailRequest &&
+          mutationRequestId === owner.latestMutationRequest
         ) {
           setSite(response);
         }
         return true;
       } catch (requestError: unknown) {
         if (
-          detailRequestId === latestDetailRequest.current &&
-          mutationRequestId === latestMutationRequest.current
+          owner.isActive &&
+          detailRequestId === owner.latestDetailRequest &&
+          mutationRequestId === owner.latestMutationRequest
         ) {
           setError(toViewModelError(requestError));
         }
         return false;
       } finally {
-        if (mutationRequestId === latestMutationRequest.current) {
-          isMutationPending.current = false;
+        if (
+          owner.isActive &&
+          mutationRequestId === owner.latestMutationRequest
+        ) {
+          owner.isMutationPending = false;
           setRollingBackDeploymentId(null);
         }
       }
     },
-    [api, siteId],
+    [api, owner, siteId],
   );
 
   return {

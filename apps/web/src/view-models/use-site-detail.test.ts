@@ -178,6 +178,48 @@ describe("useSiteDetail", () => {
     expect(result.current.isPublishing).toBe(false);
   });
 
+  it("allows the new site to publish while the previous site's publish is pending", async () => {
+    const api = fakeApi();
+    const oldPublishing = deferred<ReturnType<typeof siteDetail>>();
+    const newSiteId = "49c74efc-85fe-4edf-bba7-f96b13f92eab";
+    const newSite = siteDetail({ id: newSiteId, name: "Release Notes" });
+    const newPublishedSite = siteDetail({
+      id: newSiteId,
+      name: "Published release notes",
+    });
+    api.getSite
+      .mockResolvedValueOnce(siteDetail())
+      .mockResolvedValueOnce(newSite);
+    api.publishDeployment
+      .mockReturnValueOnce(oldPublishing.promise)
+      .mockResolvedValueOnce(newPublishedSite);
+    const { result, rerender } = renderHook(
+      ({ siteId }) => useSiteDetail(siteId, api),
+      { initialProps: { siteId: SITE_ID } },
+    );
+    await waitFor(() => expect(result.current.site).toEqual(siteDetail()));
+
+    let oldPublishResult!: Promise<boolean>;
+    act(() => {
+      oldPublishResult = result.current.publish(
+        new File(["old v2"], "old-v2.html"),
+      );
+    });
+    rerender({ siteId: newSiteId });
+    await waitFor(() => expect(result.current.site).toEqual(newSite));
+
+    await act(async () =>
+      result.current.publish(new File(["new v2"], "new-v2.html")),
+    );
+    expect(result.current.site).toEqual(newPublishedSite);
+
+    oldPublishing.resolve(siteDetail({ name: "Published old site" }));
+    await act(async () => oldPublishResult);
+
+    expect(result.current.site).toEqual(newPublishedSite);
+    expect(result.current.isPublishing).toBe(false);
+  });
+
   it("does not apply a rollback response after navigating to another site", async () => {
     const api = fakeApi();
     const rollingBack = deferred<ReturnType<typeof siteDetail>>();

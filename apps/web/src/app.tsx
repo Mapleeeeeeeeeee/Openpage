@@ -6,11 +6,25 @@ import { SiteDetailPage } from "./views/site-detail-page.js";
 
 type Route = { page: "dashboard" } | { page: "site"; siteId: string };
 
+const UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
 function routeFromPathname(pathname: string): Route {
   const match = /^\/sites\/([^/]+)\/?$/u.exec(pathname);
-  if (match?.[1] !== undefined) {
-    return { page: "site", siteId: decodeURIComponent(match[1]) };
+  if (match?.[1] === undefined) {
+    return { page: "dashboard" };
   }
+
+  try {
+    const siteId = decodeURIComponent(match[1]);
+    if (UUID_PATTERN.test(siteId)) {
+      return { page: "site", siteId };
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof URIError)) {
+      throw error;
+    }
+  }
+
   return { page: "dashboard" };
 }
 
