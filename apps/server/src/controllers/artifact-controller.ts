@@ -68,8 +68,24 @@ export function buildArtifactServer(
   return server;
 }
 
-function redirectToSiteRoot(request: ArtifactRequest, reply: FastifyReply): void {
-  void reply.redirect(`/s/${encodeURIComponent(request.params.slug)}/`, 308);
+async function redirectToSiteRoot(request: ArtifactRequest, reply: FastifyReply): Promise<void> {
+  const destination = `/s/${encodeURIComponent(request.params.slug)}/`;
+  const body = `<!doctype html><html><head><meta charset="utf-8"><title>Redirecting</title></head><body><a href="${destination}">Continue</a></body></html>`;
+
+  reply.code(308).headers({
+    location: destination,
+    "content-type": "text/html; charset=utf-8",
+    "content-disposition": "inline",
+    "content-length": Buffer.byteLength(body),
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+  });
+  if (request.method === "HEAD") {
+    await reply.send();
+    return;
+  }
+  await reply.send(body);
 }
 
 async function serveArtifact(

@@ -40,18 +40,37 @@ describe("artifact server", () => {
     await rm(dataDirectory, { recursive: true, force: true });
   });
 
-  it("redirects the site URL to its trailing-slash root for GET and HEAD", async () => {
+  it("redirects the site URL with an inline HTML fallback for GET and matching headers for HEAD", async () => {
     const server = createServer();
+    const getResponse = await server.inject({ method: "GET", url: "/s/demo" });
+    const headResponse = await server.inject({ method: "HEAD", url: "/s/demo" });
 
-    for (const method of ["GET", "HEAD"] as const) {
-      const response = await server.inject({ method, url: "/s/demo" });
+    expect(getResponse.statusCode).toBe(308);
+    expect(getResponse.headers.location).toBe("/s/demo/");
+    expect(getResponse.headers["content-type"]).toBe("text/html; charset=utf-8");
+    expect(getResponse.headers["content-disposition"]).toBe("inline");
+    expect(getResponse.headers["cache-control"]).toBe("no-store");
+    expect(getResponse.headers["referrer-policy"]).toBe("no-referrer");
+    expect(getResponse.headers["x-content-type-options"]).toBe("nosniff");
+    expect(getResponse.body).toContain('<a href="/s/demo/">Continue</a>');
+    expect(getResponse.body.length).toBeGreaterThan(0);
+    expect(getResponse.headers["content-length"]).toBe(
+      String(Buffer.byteLength(getResponse.body)),
+    );
 
-      expect(response.statusCode).toBe(308);
-      expect(response.headers.location).toBe("/s/demo/");
-      if (method === "HEAD") {
-        expect(response.body).toBe("");
-      }
-    }
+    expect(headResponse.statusCode).toBe(getResponse.statusCode);
+    expect(headResponse.headers.location).toBe(getResponse.headers.location);
+    expect(headResponse.headers["content-type"]).toBe(getResponse.headers["content-type"]);
+    expect(headResponse.headers["content-disposition"]).toBe(
+      getResponse.headers["content-disposition"],
+    );
+    expect(headResponse.headers["content-length"]).toBe(getResponse.headers["content-length"]);
+    expect(headResponse.headers["cache-control"]).toBe(getResponse.headers["cache-control"]);
+    expect(headResponse.headers["referrer-policy"]).toBe(getResponse.headers["referrer-policy"]);
+    expect(headResponse.headers["x-content-type-options"]).toBe(
+      getResponse.headers["x-content-type-options"],
+    );
+    expect(headResponse.body).toBe("");
   });
 
   it("serves the root, nested assets, and directory index with artifact headers", async () => {
