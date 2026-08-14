@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>照片網站 ZIP 範例</title>
+    <link rel="stylesheet" href="./assets/styles.css" />
+    <script src="./assets/app.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <a class="brand" href="./">Northlight Journal</a>
+        <span class="badge">ZIP 網站範例</span>
+      </header>
+
+      <article class="feature-card">
+        <figure>
+          <img src="./assets/photo.png" alt="窗邊木桌上的筆電、咖啡、筆記本與盆栽" />
+        </figure>
+        <div class="content">
+          <p class="eyebrow">Relative Assets</p>
+          <h1>圖片、樣式與互動，都能留在同一包 ZIP。</h1>
+          <p class="summary">這個範例用相對路徑載入 PNG、外部 CSS 與 JavaScript。發布後不需要改寫任何網址，手機和桌面都能使用同一份內容。</p>
+          <div class="meta">
+            <span>圖片：<code>./assets/photo.png</code></span>
+            <span>樣式：<code>./assets/styles.css</code></span>
+          </div>
+          <button id="reveal" type="button">查看 JavaScript 狀態</button>
+          <p id="status" class="status" aria-live="polite">等待互動</p>
+        </div>
+      </article>
+    </main>
+  </body>
+</html>

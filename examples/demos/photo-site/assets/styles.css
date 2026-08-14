@@ -1,0 +1,40 @@
+:root {
+  color-scheme: dark;
+  --bg: #111614;
+  --surface: #1a211e;
+  --text: #f5f4ed;
+  --muted: #aeb8b2;
+  --accent: #d9ee83;
+  --line: #303a35;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(circle at 80% 10%, #29372f, transparent 36rem), var(--bg);
+  color: var(--text);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+main { width: min(1160px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 56px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 64px; }
+.brand { color: var(--text); text-decoration: none; font-weight: 780; letter-spacing: -0.03em; }
+.badge { color: var(--accent); border: 1px solid #62703a; border-radius: 999px; padding: 8px 12px; font-size: 0.78rem; }
+.feature-card { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(320px, 0.92fr); overflow: hidden; border: 1px solid var(--line); border-radius: 30px; background: var(--surface); box-shadow: 0 30px 90px rgba(0, 0, 0, 0.32); }
+figure { margin: 0; min-height: 610px; }
+img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.content { padding: clamp(32px, 5vw, 68px); display: flex; flex-direction: column; justify-content: center; }
+.eyebrow { color: var(--accent); text-transform: uppercase; letter-spacing: 0.14em; font-size: 0.76rem; font-weight: 750; }
+h1 { margin: 16px 0 20px; font-size: clamp(2.3rem, 5vw, 4.5rem); line-height: 0.98; letter-spacing: -0.055em; }
+.summary { color: var(--muted); line-height: 1.75; }
+.meta { display: grid; gap: 8px; margin: 24px 0; color: var(--muted); font-size: 0.84rem; }
+code { color: var(--text); }
+button { align-self: flex-start; border: 0; border-radius: 999px; padding: 12px 18px; color: #172000; background: var(--accent); font: inherit; font-weight: 720; cursor: pointer; }
+.status { min-height: 1.5em; color: var(--accent); margin: 14px 0 0; }
+
+@media (max-width: 780px) {
+  header { margin-bottom: 32px; }
+  .feature-card { grid-template-columns: 1fr; }
+  figure { min-height: 360px; }
+  .content { padding: 30px 24px 36px; }
+}

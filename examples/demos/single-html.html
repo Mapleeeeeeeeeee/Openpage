@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>單檔 HTML 範例</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f3f6fb;
+        --surface: rgba(255, 255, 255, 0.88);
+        --text: #172033;
+        --muted: #5f6b7f;
+        --line: #dce3ee;
+        --accent: #3155d9;
+        --accent-soft: #e7ecff;
+        --shadow: 0 20px 60px rgba(32, 47, 79, 0.12);
+      }
+
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #0c1220;
+        --surface: rgba(22, 31, 50, 0.9);
+        --text: #f2f5fb;
+        --muted: #a8b2c5;
+        --line: #2c3951;
+        --accent: #8ea6ff;
+        --accent-soft: #26345f;
+        --shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+      }
+
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background:
+          radial-gradient(circle at 12% 8%, var(--accent-soft), transparent 35rem),
+          var(--bg);
+        color: var(--text);
+      }
+
+      main { width: min(1080px, calc(100% - 32px)); margin: 0 auto; padding: 32px 0 64px; }
+      header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+      .brand { display: flex; align-items: center; gap: 12px; font-weight: 760; letter-spacing: -0.02em; }
+      .mark { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; color: white; background: var(--accent); }
+      button { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 999px; padding: 10px 14px; cursor: pointer; font: inherit; }
+      .hero { display: grid; grid-template-columns: 1.35fr 0.65fr; gap: 24px; margin-top: 70px; align-items: end; }
+      .eyebrow { color: var(--accent); font-weight: 720; font-size: 0.82rem; letter-spacing: 0.12em; text-transform: uppercase; }
+      h1 { margin: 14px 0 18px; font-size: clamp(2.7rem, 8vw, 6.3rem); line-height: 0.95; letter-spacing: -0.07em; max-width: 850px; }
+      .lead { max-width: 650px; color: var(--muted); line-height: 1.75; font-size: 1.08rem; }
+      .clock { padding: 28px; border: 1px solid var(--line); border-radius: 24px; background: var(--surface); box-shadow: var(--shadow); }
+      .clock small { display: block; color: var(--muted); margin-bottom: 12px; }
+      .clock strong { font-size: clamp(2rem, 5vw, 3.6rem); letter-spacing: -0.05em; }
+      .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 56px; }
+      .card { padding: 24px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); }
+      .card span { color: var(--accent); font-size: 0.76rem; font-weight: 760; }
+      .card h2 { margin: 20px 0 8px; font-size: 1.08rem; }
+      .card p { margin: 0; color: var(--muted); line-height: 1.6; font-size: 0.93rem; }
+
+      @media (max-width: 760px) {
+        main { padding-top: 20px; }
+        .hero { grid-template-columns: 1fr; margin-top: 52px; }
+        .grid { grid-template-columns: 1fr; margin-top: 28px; }
+        .clock { padding: 22px; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand"><span class="mark">1</span> 單檔發布範例</div>
+        <button id="theme-toggle" type="button" aria-label="切換明暗主題">切換主題</button>
+      </header>
+
+      <section class="hero">
+        <div>
+          <div class="eyebrow">Single HTML Artifact</div>
+          <h1>一個檔案，完整呈現。</h1>
+          <p class="lead">這個頁面的 HTML、CSS 與 JavaScript 全部放在同一個檔案。直接上傳 <code>single-html.html</code> 就能發布，不需要 ZIP 或外部資源。</p>
+        </div>
+        <aside class="clock">
+          <small>瀏覽器即時時間</small>
+          <strong id="clock">--:--:--</strong>
+        </aside>
+      </section>
+
+      <section class="grid" aria-label="範例能力">
+        <article class="card"><span>INLINE CSS</span><h2>響應式排版</h2><p>桌面使用多欄版面，窄螢幕會自動轉為單欄。</p></article>
+        <article class="card"><span>INLINE JAVASCRIPT</span><h2>即時互動</h2><p>右上角可以切換主題，時鐘則由頁面內的 JavaScript 更新。</p></article>
+        <article class="card"><span>ZERO DEPENDENCIES</span><h2>不依賴外網</h2><p>字型、樣式與互動都不需要 CDN，離線也能完整顯示。</p></article>
+      </section>
+    </main>
+
+    <script>
+      const root = document.documentElement;
+      const clock = document.querySelector("#clock");
+      const themeToggle = document.querySelector("#theme-toggle");
+
+      function renderClock() {
+        clock.textContent = new Intl.DateTimeFormat("zh-TW", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false
+        }).format(new Date());
+      }
+
+      themeToggle.addEventListener("click", () => {
+        root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+      });
+
+      renderClock();
+      setInterval(renderClock, 1000);
+    </script>
+  </body>
+</html>

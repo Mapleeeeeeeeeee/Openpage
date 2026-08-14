@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>多頁網站範例｜技術細節</title>
+    <link rel="stylesheet" href="../assets/styles.css" />
+    <script src="../assets/app.js" defer></script>
+  </head>
+  <body data-metrics-url="../data/metrics.json">
+    <header><nav class="nav"><a class="brand" href="../">Site Atlas</a><div class="nav-links"><a href="../">總覽</a><a href="./details.html" aria-current="page">技術細節</a></div></nav></header>
+    <main>
+      <p class="eyebrow">Nested Page</p>
+      <h1>子目錄裡的頁面仍能找到共用資源。</h1>
+      <p class="lead">這一頁位於 <code>pages/details.html</code>，因此使用 <code>../</code> 回到網站根目錄，載入共用樣式、JavaScript 與 JSON。</p>
+      <div class="callout">目前 JSON 顯示共有 <strong data-metric="publishedPages">—</strong> 個 HTML 頁面；資料來自 <code>../data/metrics.json</code>。</div>
+      <p id="data-status" class="status" aria-live="polite">正在載入 JSON…</p>
+      <a class="button" href="../">返回首頁</a>
+    </main>
+  </body>
+</html>
