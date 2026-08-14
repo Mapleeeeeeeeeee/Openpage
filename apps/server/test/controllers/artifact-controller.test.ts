@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createReadStream, type ReadStream } from "node:fs";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -116,6 +118,37 @@ describe("artifact server", () => {
     expect(headResponse.headers.etag).toBe(getResponse.headers.etag);
     expectArtifactHeaders(headResponse.headers);
     expect(headResponse.body).toBe("");
+  });
+
+  it("closes the artifact stream before completing a HEAD response", async () => {
+    let openedStream: ReadStream | undefined;
+    const reader: ArtifactReader = {
+      read: async () => {
+        const stream = createReadStream(
+          deploymentFile(FIRST_DEPLOYMENT_ID, "assets/logo.svg"),
+        );
+        openedStream = stream;
+        await once(stream, "open");
+        return {
+          stream,
+          size: Buffer.byteLength(SVG),
+          mtimeMs: 0,
+          contentType: "image/svg+xml; charset=utf-8",
+          etag: '"head-lifecycle"',
+        };
+      },
+    };
+    const server = createServer(reader);
+
+    const response = await server.inject({
+      method: "HEAD",
+      url: "/s/demo/assets/logo.svg",
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(openedStream).toBeDefined();
+    expect(openedStream?.destroyed).toBe(true);
+    expect(openedStream?.closed).toBe(true);
   });
 
   it("changes ETag when the active deployment changes even for identical file metadata", async () => {

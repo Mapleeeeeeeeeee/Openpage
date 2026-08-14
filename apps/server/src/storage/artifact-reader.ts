@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
+import type { Readable } from "node:stream";
 
 import { contentTypeForPath } from "./upload-policy.js";
 
@@ -9,7 +10,7 @@ const ENCODED_PATH_SEPARATOR = /%(?:2f|5c)/iu;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 export type ReadArtifact = {
-  stream: NodeJS.ReadableStream;
+  stream: Readable;
   size: number;
   mtimeMs: number;
   contentType: string;

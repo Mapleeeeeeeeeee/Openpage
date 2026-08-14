@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, type ReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,13 +104,12 @@ export async function registerSiteController(
     );
     try {
       const parsedFields = parseRequestInput(createSiteFieldsSchema, fields);
-      const response = await options.publishingService.createSite({
-        ...parsedFields,
-        upload: {
-          filename: upload.filename,
-          stream: createReadStream(upload.path),
-        },
-      });
+      const response = await withStagedReadStream(upload, async (stream) =>
+        await options.publishingService.createSite({
+          ...parsedFields,
+          upload: { filename: upload.filename, stream },
+        }),
+      );
       return reply.status(201).send(siteDetailResponseSchema.parse(response));
     } finally {
       await removeStagedUpload(upload, request);
@@ -132,10 +131,12 @@ export async function registerSiteController(
       options.maxUploadBytes,
     );
     try {
-      const response = await options.publishingService.publishDeployment(siteId, {
-        filename: upload.filename,
-        stream: createReadStream(upload.path),
-      });
+      const response = await withStagedReadStream(upload, async (stream) =>
+        await options.publishingService.publishDeployment(siteId, {
+          filename: upload.filename,
+          stream,
+        }),
+      );
       return reply.status(201).send(siteDetailResponseSchema.parse(response));
     } finally {
       await removeStagedUpload(upload, request);
@@ -153,6 +154,31 @@ export async function registerSiteController(
     const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
     await options.publishingService.deleteSite(siteId);
     return reply.status(204).send();
+  });
+}
+
+async function withStagedReadStream<T>(
+  upload: StagedUpload,
+  operation: (stream: ReadStream) => Promise<T>,
+): Promise<T> {
+  const stream = createReadStream(upload.path);
+  try {
+    return await operation(stream);
+  } finally {
+    await closeReadStream(stream);
+  }
+}
+
+async function closeReadStream(stream: ReadStream): Promise<void> {
+  if (stream.closed) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    stream.once("close", resolve);
+    stream.destroy();
+    if (stream.closed) {
+      resolve();
+    }
   });
 }
 

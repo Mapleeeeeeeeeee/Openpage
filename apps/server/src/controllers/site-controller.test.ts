@@ -1,3 +1,4 @@
+import type { ReadStream } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { request as createHttpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -320,6 +321,40 @@ describe("management API", () => {
       });
 
       expect(response.statusCode).toBe(400);
+      expect(await readdir(stagingDirectory)).toEqual([]);
+    } finally {
+      await app.close();
+      await rm(stagingDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("closes the staged file stream when artifact validation rejects before consuming it", async () => {
+    const stagingDirectory = await mkdtemp(join(tmpdir(), "management-api-test-"));
+    let stagedStream: ReadStream | undefined;
+    const services = createServices();
+    services.publishingService.createSite.mockImplementationOnce(async (input) => {
+      stagedStream = input.upload.stream as ReadStream;
+      throw new InvalidArtifactError("Unsupported upload filename");
+    });
+    const app = await createApp({
+      ...services,
+      multipartStagingDirectory: stagingDirectory,
+    });
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/sites",
+        ...multipartPayload([
+          { type: "field", name: "name", value: "Review" },
+          { type: "field", name: "slug", value: "review" },
+          { type: "file", name: "artifact", filename: "notes.txt", value: "no" },
+        ]),
+      });
+
+      expect(response.statusCode).toBe(422);
+      expect(stagedStream).toBeDefined();
+      expect(stagedStream?.destroyed).toBe(true);
+      expect(stagedStream?.closed).toBe(true);
       expect(await readdir(stagingDirectory)).toEqual([]);
     } finally {
       await app.close();
