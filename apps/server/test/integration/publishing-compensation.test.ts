@@ -109,7 +109,7 @@ describe("publishing compensation", () => {
         "",
       );
       expect(artifact).not.toBeNull();
-      expect(await readText(artifact!.stream)).toContain("v1 remains current");
+      expect(await readText(artifact!.openStream())).toContain("v1 remains current");
     } finally {
       database.close();
       await rm(rootDirectory, { recursive: true, force: true });

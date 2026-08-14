@@ -10,7 +10,7 @@ const ENCODED_PATH_SEPARATOR = /%(?:2f|5c)/iu;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 export type ReadArtifact = {
-  stream: Readable;
+  openStream: () => Readable;
   size: number;
   mtimeMs: number;
   contentType: string;
@@ -75,7 +75,7 @@ export class FilesystemArtifactReader implements ArtifactReader {
         .update(String(fileStat.mtimeMs))
         .digest("base64url");
       return {
-        stream: createReadStream(candidatePath),
+        openStream: () => createReadStream(candidatePath),
         size: fileStat.size,
         mtimeMs: fileStat.mtimeMs,
         contentType,

@@ -538,12 +538,12 @@ describe("FilesystemArtifactReader", () => {
 
     expect(root).toMatchObject({ size: 4, contentType: "text/html; charset=utf-8" });
     expect(root?.etag).toMatch(/^"[A-Za-z0-9_-]+"$/u);
-    expect(await consume(root?.stream)).toBe("home");
-    expect(await consume(docs?.stream)).toBe("docs");
+    expect(await consume(root?.openStream())).toBe("home");
+    expect(await consume(docs?.openStream())).toBe("docs");
     expect(script).toBeNull();
     const directScript = await reader.read(SITE_ID, DEPLOYMENT_ID, "assets/app.js");
     expect(directScript?.contentType).toBe("text/javascript; charset=utf-8");
-    expect(await consume(directScript?.stream)).toBe("alert(1)");
+    expect(await consume(directScript?.openStream())).toBe("alert(1)");
   });
 
   it("resolves decomposed Unicode URL segments to NFC-normalized uploaded paths", async () => {
@@ -561,7 +561,7 @@ describe("FilesystemArtifactReader", () => {
 
     const artifact = await reader.read(SITE_ID, DEPLOYMENT_ID, "cafe%CC%81/rapport.html");
 
-    expect(await consume(artifact?.stream)).toBe("normalized");
+    expect(await consume(artifact?.openStream())).toBe("normalized");
   });
 
   it.each(["../index.html", "%2e%2e/index.html", "/index.html", "a//index.html", "a\\index.html", "%", "%5cindex.html"])(

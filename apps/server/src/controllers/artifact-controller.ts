@@ -4,8 +4,6 @@ import fastify, {
   type FastifyRequest,
   type FastifyServerOptions,
 } from "fastify";
-import type { Readable } from "node:stream";
-
 import type { SiteQueryService } from "../services/site-query-service.js";
 import type { ArtifactReader, ReadArtifact } from "../storage/artifact-reader.js";
 
@@ -118,24 +116,10 @@ async function serveArtifact(
 
   setArtifactHeaders(reply, artifact);
   if (request.method === "HEAD") {
-    await closeReadable(artifact.stream);
     await reply.send();
     return;
   }
-  await reply.send(artifact.stream);
-}
-
-async function closeReadable(stream: Readable): Promise<void> {
-  if (stream.closed) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    stream.once("close", resolve);
-    stream.destroy();
-    if (stream.closed) {
-      resolve();
-    }
-  });
+  await reply.send(artifact.openStream());
 }
 
 function extractRawArtifactPath(rawUrl: string | undefined): string | null {

@@ -1,10 +1,8 @@
-import { once } from "node:events";
-import { createReadStream, type ReadStream } from "node:fs";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Writable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -120,35 +118,43 @@ describe("artifact server", () => {
     expect(headResponse.body).toBe("");
   });
 
-  it("closes the artifact stream before completing a HEAD response", async () => {
-    let openedStream: ReadStream | undefined;
+  it("does not open an artifact stream for HEAD and opens it once for GET", async () => {
+    let openStreamCalls = 0;
     const reader: ArtifactReader = {
-      read: async () => {
-        const stream = createReadStream(
-          deploymentFile(FIRST_DEPLOYMENT_ID, "assets/logo.svg"),
-        );
-        openedStream = stream;
-        await once(stream, "open");
-        return {
-          stream,
-          size: Buffer.byteLength(SVG),
-          mtimeMs: 0,
-          contentType: "image/svg+xml; charset=utf-8",
-          etag: '"head-lifecycle"',
-        };
-      },
+      read: async () => ({
+        openStream: () => {
+          openStreamCalls += 1;
+          return Readable.from([SVG]);
+        },
+        size: Buffer.byteLength(SVG),
+        mtimeMs: 0,
+        contentType: "image/svg+xml; charset=utf-8",
+        etag: '"head-lifecycle"',
+      }),
     };
     const server = createServer(reader);
 
-    const response = await server.inject({
+    const headResponse = await server.inject({
       method: "HEAD",
       url: "/s/demo/assets/logo.svg",
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(openedStream).toBeDefined();
-    expect(openedStream?.destroyed).toBe(true);
-    expect(openedStream?.closed).toBe(true);
+    expect(headResponse.statusCode).toBe(200);
+    expect(headResponse.headers["content-length"]).toBe(String(Buffer.byteLength(SVG)));
+    expect(headResponse.headers["content-type"]).toBe("image/svg+xml; charset=utf-8");
+    expect(headResponse.body).toBe("");
+    expect(openStreamCalls).toBe(0);
+
+    const getResponse = await server.inject({
+      method: "GET",
+      url: "/s/demo/assets/logo.svg",
+    });
+
+    expect(getResponse.statusCode).toBe(200);
+    expect(getResponse.body).toBe(SVG);
+    expect(getResponse.headers["content-length"]).toBe(String(Buffer.byteLength(SVG)));
+    expect(getResponse.headers["content-type"]).toBe("image/svg+xml; charset=utf-8");
+    expect(openStreamCalls).toBe(1);
   });
 
   it("changes ETag when the active deployment changes even for identical file metadata", async () => {
