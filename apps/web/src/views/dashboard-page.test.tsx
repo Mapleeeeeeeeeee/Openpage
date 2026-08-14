@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { siteSummary } from "../test-fixtures.js";
+import { SITE_ID, siteSummary } from "../test-fixtures.js";
 import type { DashboardViewModel } from "../view-models/use-dashboard.js";
 import { DashboardPage } from "./dashboard-page.js";
 
@@ -20,7 +20,7 @@ describe("DashboardPage", () => {
     const onNavigate = vi.fn();
     render(<DashboardPage viewModel={viewModel()} onNavigate={onNavigate} />);
     fireEvent.click(screen.getByRole("link", { name: /Handbook/u }));
-    expect(onNavigate).toHaveBeenCalledWith(expect.stringMatching(/^\/sites\//u));
+    expect(onNavigate).toHaveBeenCalledWith(`/sites/${SITE_ID}`);
   });
 
   it("requires visible confirmation before deleting", async () => {

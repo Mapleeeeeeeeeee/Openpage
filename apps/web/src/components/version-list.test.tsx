@@ -1,7 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { deployment, SECOND_DEPLOYMENT_ID } from "../test-fixtures.js";
+import {
+  deployment,
+  FIRST_DEPLOYMENT_ID,
+  SECOND_DEPLOYMENT_ID,
+} from "../test-fixtures.js";
 import { VersionList } from "./version-list.js";
 
 afterEach(cleanup);
@@ -26,7 +30,7 @@ describe("VersionList", () => {
     expect(screen.getByRole("heading", { name: "要切換至 v1 嗎？" }).textContent).toBe("要切換至 v1 嗎？");
 
     fireEvent.click(screen.getByRole("button", { name: "切換至 v1" }));
-    await waitFor(() => expect(onRollback).toHaveBeenCalledWith(expect.any(String)));
+    await waitFor(() => expect(onRollback).toHaveBeenCalledWith(FIRST_DEPLOYMENT_ID));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
