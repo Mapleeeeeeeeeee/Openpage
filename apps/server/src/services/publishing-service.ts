@@ -1,0 +1,225 @@
+import { randomUUID } from "node:crypto";
+
+import type { SiteDetailResponse } from "@static-html-publishing/contracts";
+
+import {
+  DeploymentNotFoundError,
+  InvalidArtifactError,
+  LimitExceededError,
+  SiteNotFoundError,
+  SlugConflictDomainError,
+} from "../domain/errors.js";
+import type {
+  CreateSiteInput,
+  IdGenerator,
+  ServiceClock,
+  ServiceLogger,
+} from "../domain/models.js";
+import {
+  SlugConflictError as RepositorySlugConflictError,
+  type SiteRepository,
+} from "../repositories/site-repository.js";
+import {
+  ArtifactStorageError,
+  type ArtifactStorage,
+  type PreparedDeployment,
+  type UploadStream,
+} from "../storage/artifact-storage.js";
+import { SiteQueryService } from "./site-query-service.js";
+
+const systemClock: ServiceClock = { now: () => new Date() };
+const uuidGenerator: IdGenerator = { generate: randomUUID };
+
+export type PublishingServiceOptions = {
+  repository: SiteRepository;
+  storage: ArtifactStorage;
+  artifactPublicBaseUrl: string;
+  clock?: ServiceClock;
+  idGenerator?: IdGenerator;
+  logger?: ServiceLogger;
+};
+
+export class PublishingService {
+  readonly #repository: SiteRepository;
+  readonly #storage: ArtifactStorage;
+  readonly #queries: SiteQueryService;
+  readonly #clock: ServiceClock;
+  readonly #idGenerator: IdGenerator;
+  readonly #logger: ServiceLogger;
+
+  public constructor(options: PublishingServiceOptions) {
+    this.#repository = options.repository;
+    this.#storage = options.storage;
+    this.#queries = new SiteQueryService(
+      options.repository,
+      options.artifactPublicBaseUrl,
+    );
+    this.#clock = options.clock ?? systemClock;
+    this.#idGenerator = options.idGenerator ?? uuidGenerator;
+    this.#logger = options.logger ?? console;
+  }
+
+  public async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
+    const prepared = await this.#prepareUpload(input.upload);
+    const siteId = this.#idGenerator.generate();
+    const deploymentId = this.#idGenerator.generate();
+    const timestamp = this.#clock.now().toISOString();
+
+    await this.#promote(prepared, siteId, deploymentId);
+    try {
+      const site = this.#repository.createWithInitialDeployment({
+        siteId,
+        deploymentId,
+        name: input.name,
+        slug: input.slug,
+        sourceKind: prepared.sourceKind,
+        sourceFilename: prepared.sourceFilename,
+        fileCount: prepared.fileCount,
+        totalBytes: prepared.totalBytes,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      return this.#queries.mapDetail(site);
+    } catch (error: unknown) {
+      await this.#compensatePromotedDeployment(siteId, deploymentId);
+      if (error instanceof RepositorySlugConflictError) {
+        throw new SlugConflictDomainError(input.slug);
+      }
+      throw error;
+    } finally {
+      await this.#discardAfterPromotion(prepared.operationId);
+    }
+  }
+
+  public async publishDeployment(
+    siteId: string,
+    upload: UploadStream,
+  ): Promise<SiteDetailResponse> {
+    if (this.#repository.findDetailById(siteId) === null) {
+      throw new SiteNotFoundError(siteId);
+    }
+
+    const prepared = await this.#prepareUpload(upload);
+    const deploymentId = this.#idGenerator.generate();
+    const timestamp = this.#clock.now().toISOString();
+
+    await this.#promote(prepared, siteId, deploymentId);
+    try {
+      const site = this.#repository.addAndActivateDeployment({
+        siteId,
+        deploymentId,
+        sourceKind: prepared.sourceKind,
+        sourceFilename: prepared.sourceFilename,
+        fileCount: prepared.fileCount,
+        totalBytes: prepared.totalBytes,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      return this.#queries.mapDetail(site);
+    } catch (error: unknown) {
+      await this.#compensatePromotedDeployment(siteId, deploymentId);
+      if (this.#repository.findDetailById(siteId) === null) {
+        throw new SiteNotFoundError(siteId);
+      }
+      throw error;
+    } finally {
+      await this.#discardAfterPromotion(prepared.operationId);
+    }
+  }
+
+  public async rollback(
+    siteId: string,
+    deploymentId: string,
+  ): Promise<SiteDetailResponse> {
+    if (this.#repository.findDetailById(siteId) === null) {
+      throw new SiteNotFoundError(siteId);
+    }
+
+    const site = this.#repository.activateDeployment(
+      siteId,
+      deploymentId,
+      this.#clock.now().toISOString(),
+    );
+    if (site !== null) {
+      return this.#queries.mapDetail(site);
+    }
+    if (this.#repository.findDetailById(siteId) === null) {
+      throw new SiteNotFoundError(siteId);
+    }
+    throw new DeploymentNotFoundError(siteId, deploymentId);
+  }
+
+  public async deleteSite(siteId: string): Promise<void> {
+    if (!this.#repository.delete(siteId)) {
+      throw new SiteNotFoundError(siteId);
+    }
+
+    try {
+      await this.#storage.removeSite(siteId);
+    } catch (error: unknown) {
+      this.#logger.warn(
+        `Site '${siteId}' metadata was deleted, but its artifact cleanup failed`,
+        error,
+      );
+    }
+  }
+
+  async #prepareUpload(upload: UploadStream): Promise<PreparedDeployment> {
+    try {
+      return await this.#storage.prepareUpload(upload);
+    } catch (error: unknown) {
+      if (error instanceof ArtifactStorageError) {
+        if (error.code === "LIMIT_EXCEEDED") {
+          throw new LimitExceededError(error.message);
+        }
+        throw new InvalidArtifactError(error.message);
+      }
+      throw error;
+    }
+  }
+
+  async #promote(
+    prepared: PreparedDeployment,
+    siteId: string,
+    deploymentId: string,
+  ): Promise<void> {
+    try {
+      await this.#storage.promote(prepared, siteId, deploymentId);
+    } catch (error: unknown) {
+      try {
+        await this.#storage.discard(prepared.operationId);
+      } catch (cleanupError: unknown) {
+        this.#logger.warn(
+          `Upload operation '${prepared.operationId}' cleanup failed after promotion failed`,
+          cleanupError,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async #compensatePromotedDeployment(
+    siteId: string,
+    deploymentId: string,
+  ): Promise<void> {
+    try {
+      await this.#storage.removeDeployment(siteId, deploymentId);
+    } catch (error: unknown) {
+      this.#logger.warn(
+        `Deployment '${siteId}/${deploymentId}' cleanup failed after metadata write failed`,
+        error,
+      );
+    }
+  }
+
+  async #discardAfterPromotion(operationId: string): Promise<void> {
+    try {
+      await this.#storage.discard(operationId);
+    } catch (error: unknown) {
+      this.#logger.warn(
+        `Upload operation '${operationId}' cleanup failed after publishing`,
+        error,
+      );
+    }
+  }
+}

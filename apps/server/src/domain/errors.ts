@@ -1,0 +1,53 @@
+import type { ErrorCode } from "@static-html-publishing/contracts";
+
+export type DomainErrorDetails = Record<string, string | number>;
+
+export class DomainError extends Error {
+  public constructor(
+    readonly code: ErrorCode,
+    message: string,
+    readonly details?: DomainErrorDetails,
+  ) {
+    super(message);
+    this.name = "DomainError";
+  }
+}
+
+export class SlugConflictDomainError extends DomainError {
+  public constructor(slug: string) {
+    super("SLUG_CONFLICT", `A site with slug '${slug}' already exists`, { slug });
+    this.name = "SlugConflictDomainError";
+  }
+}
+
+export class SiteNotFoundError extends DomainError {
+  public constructor(siteId: string) {
+    super("SITE_NOT_FOUND", `Site '${siteId}' was not found`, { siteId });
+    this.name = "SiteNotFoundError";
+  }
+}
+
+export class DeploymentNotFoundError extends DomainError {
+  public constructor(siteId: string, deploymentId: string) {
+    super(
+      "DEPLOYMENT_NOT_FOUND",
+      `Deployment '${deploymentId}' was not found for site '${siteId}'`,
+      { siteId, deploymentId },
+    );
+    this.name = "DeploymentNotFoundError";
+  }
+}
+
+export class InvalidArtifactError extends DomainError {
+  public constructor(message: string) {
+    super("INVALID_ARTIFACT", message);
+    this.name = "InvalidArtifactError";
+  }
+}
+
+export class LimitExceededError extends DomainError {
+  public constructor(message: string) {
+    super("LIMIT_EXCEEDED", message);
+    this.name = "LimitExceededError";
+  }
+}
