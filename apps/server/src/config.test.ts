@@ -104,6 +104,28 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ [variable]: value })).toThrow(ZodError);
   });
 
+  it.each(
+    ([
+      ["MANAGEMENT_PUBLIC_URL", "management.example.com:3000"],
+      ["ARTIFACT_PUBLIC_BASE_URL", "artifact.example.com:3001"],
+      ["WEB_DEV_SERVER_URL", "development.example.com:5173"],
+    ] as const).flatMap(([variable, authority]) =>
+      [
+        ` https://${authority}`,
+        `https://${authority} `,
+        `https://${authority}\t`,
+        `https://${authority}\n`,
+        `https://${authority}\r`,
+        `https://${authority.replace(".", " .")}`,
+        `https://${authority.replace(".", "\t.")}`,
+        `https://${authority.replace(".", "\n.")}`,
+        `https://${authority.replace(".", "\r.")}`,
+      ].map((value) => [variable, value] as const),
+    ),
+  )("rejects whitespace anywhere in %s: %j", (variable, value) => {
+    expect(() => loadConfig({ [variable]: value })).toThrow(ZodError);
+  });
+
   it.each([
     ["http://management.example.com/", "https://artifact.example.com/", "http://localhost:5173/"],
     ["https://management.example.com", "http://artifact.example.com", "https://localhost:5173"],
@@ -121,4 +143,16 @@ describe("loadConfig", () => {
       expect(config.webDevelopmentServerUrl).toBe(developmentUrl.replace(/\/$/u, ""));
     },
   );
+
+  it("accepts IPv6 origin roots with explicit ports", () => {
+    const config = loadConfig({
+      MANAGEMENT_PUBLIC_URL: "https://[2001:db8::1]:3100/",
+      ARTIFACT_PUBLIC_BASE_URL: "http://[2001:db8::2]:3200",
+      WEB_DEV_SERVER_URL: "https://[::1]:5173/",
+    });
+
+    expect(config.managementPublicUrl).toBe("https://[2001:db8::1]:3100");
+    expect(config.artifactPublicBaseUrl).toBe("http://[2001:db8::2]:3200");
+    expect(config.webDevelopmentServerUrl).toBe("https://[::1]:5173");
+  });
 });

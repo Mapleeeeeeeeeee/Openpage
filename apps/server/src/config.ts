@@ -11,13 +11,26 @@ const positiveInteger = (defaultValue: number, maximum = Number.MAX_SAFE_INTEGER
   );
 
 const originRootPattern = /^https?:\/\/[^/?#@]+\/?$/iu;
+const whitespacePattern = /\s/u;
 
 const originRootUrl = (defaultValue: string) =>
   z
-    .url()
+    .string()
+    .superRefine((value, context) => {
+      if (whitespacePattern.test(value)) {
+        context.addIssue({
+          code: "custom",
+          message: "URL must not contain whitespace",
+        });
+      }
+    })
+    .pipe(z.url())
     .default(defaultValue)
     .superRefine((value, context) => {
-      const url = new URL(value);
+      const url = URL.parse(value);
+      if (url === null) {
+        return;
+      }
       if (!originRootPattern.test(value)) {
         context.addIssue({
           code: "custom",
@@ -71,16 +84,20 @@ const environmentSchema = z
       });
     }
 
-    const managementUrl = new URL(environment.MANAGEMENT_PUBLIC_URL);
-    const artifactUrl = new URL(environment.ARTIFACT_PUBLIC_BASE_URL);
-    if (managementUrl.origin === artifactUrl.origin) {
+    const managementUrl = URL.parse(environment.MANAGEMENT_PUBLIC_URL);
+    const artifactUrl = URL.parse(environment.ARTIFACT_PUBLIC_BASE_URL);
+    if (managementUrl !== null && artifactUrl !== null && managementUrl.origin === artifactUrl.origin) {
       context.addIssue({
         code: "custom",
         message: "Management and artifact public origins must be different",
         path: ["ARTIFACT_PUBLIC_BASE_URL"],
       });
     }
-    if (managementUrl.hostname === artifactUrl.hostname) {
+    if (
+      managementUrl !== null &&
+      artifactUrl !== null &&
+      managementUrl.hostname === artifactUrl.hostname
+    ) {
       context.addIssue({
         code: "custom",
         message: "Management and artifact public hosts must be different",
