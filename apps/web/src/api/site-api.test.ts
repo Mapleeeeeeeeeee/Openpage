@@ -1,0 +1,153 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  FIRST_DEPLOYMENT_ID,
+  SITE_ID,
+  siteDetail,
+  siteSummary,
+} from "../test-fixtures.js";
+import {
+  ApiError,
+  MALFORMED_RESPONSE_MESSAGE,
+  SiteApiClient,
+  type FetchTransport,
+} from "./site-api.js";
+
+describe("SiteApiClient", () => {
+  it("parses the documented list response", async () => {
+    const fetchTransport = responseFetch(jsonResponse({ sites: [siteSummary()] }));
+    const client = new SiteApiClient("http://localhost:3000/", fetchTransport);
+
+    await expect(client.listSites()).resolves.toEqual({ sites: [siteSummary()] });
+    expect(fetchTransport).toHaveBeenCalledWith(
+      "http://localhost:3000/api/sites",
+      undefined,
+    );
+  });
+
+  it("creates a multipart site request without setting a content type", async () => {
+    const fetchTransport = responseFetch(jsonResponse(siteDetail(), 201));
+    const client = new SiteApiClient("", fetchTransport);
+    const artifact = new File(["<h1>Welcome</h1>"], "welcome.html");
+
+    await client.createSite({ name: "Welcome", slug: "welcome", artifact });
+
+    const [url, init] = firstRequest(fetchTransport);
+    expect(url).toBe("/api/sites");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toBeUndefined();
+    expect(init?.body).toBeInstanceOf(FormData);
+    const body = init?.body as FormData;
+    expect(body.get("name")).toBe("Welcome");
+    expect(body.get("slug")).toBe("welcome");
+    expect(body.get("artifact")).toBe(artifact);
+  });
+
+  it("uses the documented paths and bodies for detail mutations", async () => {
+    const fetchTransport = vi
+      .fn<FetchTransport>()
+      .mockResolvedValueOnce(jsonResponse(siteDetail()))
+      .mockResolvedValueOnce(jsonResponse(siteDetail(), 201))
+      .mockResolvedValueOnce(jsonResponse(siteDetail()));
+    const client = new SiteApiClient("", fetchTransport);
+    const artifact = new File(["updated"], "updated.html");
+
+    await client.getSite(SITE_ID);
+    await client.publishDeployment(SITE_ID, artifact);
+    await client.rollback(SITE_ID, FIRST_DEPLOYMENT_ID);
+
+    expect(fetchTransport.mock.calls[0]?.[0]).toBe(`/api/sites/${SITE_ID}`);
+    const publishInit = fetchTransport.mock.calls[1]?.[1];
+    expect(fetchTransport.mock.calls[1]?.[0]).toBe(
+      `/api/sites/${SITE_ID}/deployments`,
+    );
+    expect((publishInit?.body as FormData).get("artifact")).toBe(artifact);
+    const rollbackInit = fetchTransport.mock.calls[2]?.[1];
+    expect(fetchTransport.mock.calls[2]?.[0]).toBe(
+      `/api/sites/${SITE_ID}/rollback`,
+    );
+    expect(rollbackInit).toMatchObject({
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deploymentId: FIRST_DEPLOYMENT_ID }),
+    });
+  });
+
+  it("accepts only the documented empty delete response", async () => {
+    const fetchTransport = responseFetch(new Response(null, { status: 204 }));
+    const client = new SiteApiClient("", fetchTransport);
+
+    await expect(client.deleteSite(SITE_ID)).resolves.toBeUndefined();
+    expect(fetchTransport).toHaveBeenCalledWith(`/api/sites/${SITE_ID}`, {
+      method: "DELETE",
+    });
+  });
+
+  it("converts a documented HTTP error into ApiError", async () => {
+    const fetchTransport = responseFetch(
+      jsonResponse(
+        {
+          error: {
+            code: "SLUG_CONFLICT",
+            message: "網址識別字已被使用",
+            details: { slug: "handbook" },
+          },
+        },
+        409,
+      ),
+    );
+    const client = new SiteApiClient("", fetchTransport);
+
+    const error = await client.listSites().catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 409,
+      code: "SLUG_CONFLICT",
+      message: "網址識別字已被使用",
+      details: { slug: "handbook" },
+    });
+  });
+
+  it.each([
+    ["invalid JSON", new Response("not-json", { status: 200 })],
+    ["invalid success schema", jsonResponse({ sites: [{ id: "not-a-uuid" }] })],
+    ["invalid error schema", jsonResponse({ message: "missing envelope" }, 500)],
+    ["unexpected delete status", new Response(null, { status: 200 })],
+  ])("preserves the parse cause for %s", async (_case, response) => {
+    const client = new SiteApiClient("", responseFetch(response));
+
+    const error = await (_case === "unexpected delete status"
+      ? client.deleteSite(SITE_ID)
+      : client.listSites()
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      message: MALFORMED_RESPONSE_MESSAGE,
+      code: null,
+    });
+    expect((error as ApiError).cause).toBeDefined();
+  });
+});
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function responseFetch(response: Response) {
+  return vi.fn<FetchTransport>().mockResolvedValue(response);
+}
+
+function firstRequest(
+  fetchTransport: ReturnType<typeof responseFetch>,
+): [RequestInfo | URL, RequestInit | undefined] {
+  const request = fetchTransport.mock.calls[0];
+  if (request === undefined) {
+    throw new Error("Expected fetch to be called");
+  }
+  return [request[0], request[1]];
+}
