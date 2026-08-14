@@ -17,6 +17,7 @@ import {
   SiteNotFoundError,
   SlugConflictDomainError,
 } from "../domain/errors.js";
+import { DEFAULT_UPLOAD_POLICY } from "../storage/upload-policy.js";
 import { registerSiteController, type SiteControllerOptions } from "./site-controller.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
@@ -67,6 +68,7 @@ function createServices(overrides: Partial<SiteControllerOptions> = {}) {
     publishingService,
     queryService,
     healthCheck: vi.fn(),
+    maxUploadBytes: DEFAULT_UPLOAD_POLICY.maxUploadBytes,
     ...overrides,
   } satisfies SiteControllerOptions;
 }

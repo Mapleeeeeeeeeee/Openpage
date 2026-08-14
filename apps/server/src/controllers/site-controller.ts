@@ -23,7 +23,6 @@ import { DomainError } from "../domain/errors.js";
 import type { PublishingService } from "../services/publishing-service.js";
 import type { SiteQueryService } from "../services/site-query-service.js";
 
-const DEFAULT_MAX_UPLOAD_BYTES = 26_214_400;
 const MAX_MULTIPART_FIELDS = 10;
 const MAX_MULTIPART_FILES = 10;
 const MAX_MULTIPART_PARTS = 20;
@@ -38,7 +37,7 @@ export type SiteControllerOptions = {
   >;
   queryService: Pick<SiteQueryService, "listSites" | "getSite">;
   healthCheck: () => void | Promise<void>;
-  maxUploadBytes?: number;
+  maxUploadBytes: number;
   multipartStagingDirectory?: string;
 };
 
@@ -70,7 +69,7 @@ export async function registerSiteController(
       fields: MAX_MULTIPART_FIELDS,
       files: MAX_MULTIPART_FILES,
       parts: MAX_MULTIPART_PARTS,
-      fileSize: options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
+      fileSize: options.maxUploadBytes,
     },
   });
 

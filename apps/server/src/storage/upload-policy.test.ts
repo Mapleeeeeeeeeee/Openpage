@@ -5,6 +5,7 @@ import {
   DEFAULT_UPLOAD_POLICY,
   isAllowedFilePath,
   PathValidationError,
+  PUBLISHED_CONTENT_TYPES,
   validateArchivePath,
   validateUploadPolicy,
 } from "./upload-policy.js";
@@ -31,6 +32,14 @@ describe("validateArchivePath", () => {
 });
 
 describe("published file allowlist", () => {
+  it("uses the immutable content-type registry keys as the complete allowlist", () => {
+    const allowedExtensions = Object.keys(PUBLISHED_CONTENT_TYPES);
+
+    expect(Object.isFrozen(PUBLISHED_CONTENT_TYPES)).toBe(true);
+    expect(allowedExtensions.every((extension) => isAllowedFilePath(`artifact${extension}`))).toBe(true);
+    expect(allowedExtensions.every((extension) => contentTypeForPath(`artifact${extension}`) !== null)).toBe(true);
+  });
+
   it.each([
     ["index.HTML", true],
     ["asset.WOFF2", true],

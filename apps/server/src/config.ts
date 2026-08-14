@@ -2,6 +2,8 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { DEFAULT_UPLOAD_POLICY } from "./storage/upload-policy.js";
+
 const positiveInteger = (defaultValue: number, maximum = Number.MAX_SAFE_INTEGER) =>
   z.preprocess(
     (value) => value ?? defaultValue,
@@ -18,12 +20,12 @@ const environmentSchema = z
     ARTIFACT_PORT: positiveInteger(3_001, 65_535),
     ARTIFACT_PUBLIC_BASE_URL: z.url().default("http://127.0.0.1:3001"),
     APP_DATA_DIR: z.string().trim().min(1).optional(),
-    MAX_UPLOAD_BYTES: positiveInteger(26_214_400),
-    MAX_EXTRACTED_BYTES: positiveInteger(104_857_600),
-    MAX_FILE_BYTES: positiveInteger(26_214_400),
-    MAX_ARCHIVE_ENTRIES: positiveInteger(1_000),
-    MAX_PATH_BYTES: positiveInteger(240),
-    MAX_PATH_DEPTH: positiveInteger(20),
+    MAX_UPLOAD_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxUploadBytes),
+    MAX_EXTRACTED_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxExtractedBytes),
+    MAX_FILE_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxFileBytes),
+    MAX_ARCHIVE_ENTRIES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxArchiveEntries),
+    MAX_PATH_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathBytes),
+    MAX_PATH_DEPTH: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathDepth),
     WEB_DEV_SERVER_URL: z.url().default("http://127.0.0.1:5173"),
   })
   .superRefine((environment, context) => {

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 
 import { loadConfig } from "./config.js";
+import { DEFAULT_UPLOAD_POLICY } from "./storage/upload-policy.js";
 
 describe("loadConfig", () => {
   it("provides safe local defaults and resolves the data directory", () => {
@@ -19,7 +20,12 @@ describe("loadConfig", () => {
       artifactPort: 3_001,
       artifactPublicBaseUrl: "http://127.0.0.1:3001",
       dataDirectory: path.join(workspaceDirectory, "data"),
-      maxUploadBytes: 26_214_400,
+      maxUploadBytes: DEFAULT_UPLOAD_POLICY.maxUploadBytes,
+      maxExtractedBytes: DEFAULT_UPLOAD_POLICY.maxExtractedBytes,
+      maxFileBytes: DEFAULT_UPLOAD_POLICY.maxFileBytes,
+      maxArchiveEntries: DEFAULT_UPLOAD_POLICY.maxArchiveEntries,
+      maxPathBytes: DEFAULT_UPLOAD_POLICY.maxPathBytes,
+      maxPathDepth: DEFAULT_UPLOAD_POLICY.maxPathDepth,
     });
   });
 

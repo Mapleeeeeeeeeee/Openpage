@@ -5,6 +5,8 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
+import type { SourceKind } from "@static-html-publishing/contracts";
+
 import { DEFAULT_UPLOAD_POLICY, type UploadPolicy, validateUploadPolicy } from "./upload-policy.js";
 import { extractZip, ZipValidationError } from "./zip-extractor.js";
 
@@ -18,7 +20,7 @@ export type UploadStream = {
 export type PreparedDeployment = {
   operationId: string;
   contentDirectory: string;
-  sourceKind: "html" | "zip";
+  sourceKind: SourceKind;
   sourceFilename: string;
   fileCount: number;
   totalBytes: number;
@@ -57,7 +59,7 @@ function assertUuid(value: string, fieldName: string): void {
   }
 }
 
-function sourceKindForFilename(filename: string): "html" | "zip" {
+function sourceKindForFilename(filename: string): SourceKind {
   if (filename.length === 0 || filename.length > 255 || filename.includes("\0")) {
     throw new ArtifactStorageError("INVALID_ARTIFACT", "Source filename is invalid");
   }

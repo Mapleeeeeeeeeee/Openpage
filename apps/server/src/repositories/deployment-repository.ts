@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
+import type { SourceKind } from "@static-html-publishing/contracts";
 
-export type SourceKind = "html" | "zip";
+export type { SourceKind } from "@static-html-publishing/contracts";
 
 export type Deployment = {
   id: string;

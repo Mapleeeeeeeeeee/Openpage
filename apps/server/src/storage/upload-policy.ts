@@ -18,62 +18,32 @@ export const DEFAULT_UPLOAD_POLICY: UploadPolicy = {
   maxPathDepth: 20,
 };
 
-export const ALLOWED_EXTENSIONS = new Set([
-  ".html",
-  ".css",
-  ".js",
-  ".mjs",
-  ".json",
-  ".map",
-  ".txt",
-  ".xml",
-  ".csv",
-  ".pdf",
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".gif",
-  ".webp",
-  ".avif",
-  ".svg",
-  ".ico",
-  ".woff",
-  ".woff2",
-  ".ttf",
-  ".otf",
-  ".wasm",
-  ".webmanifest",
-]);
-
-const TEXT_CONTENT_TYPES = new Map([
-  [".html", "text/html; charset=utf-8"],
-  [".css", "text/css; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".mjs", "text/javascript; charset=utf-8"],
-  [".json", "application/json; charset=utf-8"],
-  [".map", "application/json; charset=utf-8"],
-  [".txt", "text/plain; charset=utf-8"],
-  [".xml", "application/xml; charset=utf-8"],
-  [".csv", "text/csv; charset=utf-8"],
-  [".svg", "image/svg+xml; charset=utf-8"],
-  [".webmanifest", "application/manifest+json; charset=utf-8"],
-]);
-
-const BINARY_CONTENT_TYPES = new Map([
-  [".pdf", "application/pdf"],
-  [".png", "image/png"],
-  [".jpg", "image/jpeg"],
-  [".jpeg", "image/jpeg"],
-  [".gif", "image/gif"],
-  [".webp", "image/webp"],
-  [".avif", "image/avif"],
-  [".ico", "image/x-icon"],
-  [".woff", "font/woff"],
-  [".woff2", "font/woff2"],
-  [".ttf", "font/ttf"],
-  [".otf", "font/otf"],
-  [".wasm", "application/wasm"],
-]);
+export const PUBLISHED_CONTENT_TYPES = Object.freeze({
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".svg": "image/svg+xml; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".wasm": "application/wasm",
+} as const);
 
 export type ValidatedArchivePath = {
   relativePath: string;
@@ -143,10 +113,13 @@ export function validateArchivePath(
 
 export function isAllowedFilePath(relativePath: string): boolean {
   const filename = path.posix.basename(relativePath);
-  return !filename.startsWith(".") && ALLOWED_EXTENSIONS.has(path.posix.extname(filename).toLowerCase());
+  return !filename.startsWith(".") && contentTypeForPath(filename) !== null;
 }
 
 export function contentTypeForPath(relativePath: string): string | null {
   const extension = path.posix.extname(relativePath).toLowerCase();
-  return TEXT_CONTENT_TYPES.get(extension) ?? BINARY_CONTENT_TYPES.get(extension) ?? null;
+  if (!Object.hasOwn(PUBLISHED_CONTENT_TYPES, extension)) {
+    return null;
+  }
+  return PUBLISHED_CONTENT_TYPES[extension as keyof typeof PUBLISHED_CONTENT_TYPES];
 }
