@@ -2,12 +2,18 @@
   "name": "static-html-publishing",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "engines": {
     "node": ">=24 <25"
   },
   "packageManager": "pnpm@11.19.0",
   "scripts": {
     "build": "pnpm -r --if-present build",
+    "clean:data": "pnpm build && node --experimental-strip-types scripts/clean-data.ts",
+    "coverage": "pnpm --filter @static-html-publishing/server coverage && pnpm --filter @static-html-publishing/web test:coverage",
+    "dev": "pnpm --filter @static-html-publishing/contracts build && pnpm --parallel --filter @static-html-publishing/server --filter @static-html-publishing/web dev",
+    "seed": "pnpm build && node --experimental-strip-types scripts/seed.ts",
+    "start": "NODE_ENV=production node --env-file-if-exists=.env apps/server/dist/main.js",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test"
   },
