@@ -1,0 +1,126 @@
+import fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from "fastify";
+
+import type { SiteQueryService } from "../services/site-query-service.js";
+import type { ArtifactReader, ReadArtifact } from "../storage/artifact-reader.js";
+
+type ArtifactRouteParams = {
+  slug: string;
+};
+
+type ArtifactRequest = FastifyRequest<{
+  Params: ArtifactRouteParams;
+}>;
+
+export type ArtifactControllerDependencies = {
+  siteQueryService: Pick<SiteQueryService, "findActiveBySlug">;
+  artifactReader: ArtifactReader;
+};
+
+const ARTIFACT_SECURITY_HEADERS = {
+  "cache-control": "no-cache",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+} as const;
+
+export function registerArtifactRoutes(
+  server: FastifyInstance,
+  dependencies: ArtifactControllerDependencies,
+): void {
+  server.route({
+    method: ["HEAD", "GET"],
+    url: "/s/:slug",
+    handler: redirectToSiteRoot,
+  });
+  server.route({
+    method: ["HEAD", "GET"],
+    url: "/s/:slug/*",
+    handler: (request: ArtifactRequest, reply) => serveArtifact(request, reply, dependencies),
+  });
+}
+
+export function buildArtifactServer(
+  dependencies: ArtifactControllerDependencies,
+  options: FastifyServerOptions = {},
+): FastifyInstance {
+  const server = fastify({
+    ...options,
+    routerOptions: {
+      ...options.routerOptions,
+      onBadUrl: (_path, _request, response) => {
+        response.statusCode = 404;
+        response.end();
+      },
+    },
+  });
+  registerArtifactRoutes(server, dependencies);
+  return server;
+}
+
+function redirectToSiteRoot(request: ArtifactRequest, reply: FastifyReply): void {
+  void reply.redirect(`/s/${encodeURIComponent(request.params.slug)}/`, 308);
+}
+
+async function serveArtifact(
+  request: ArtifactRequest,
+  reply: FastifyReply,
+  dependencies: ArtifactControllerDependencies,
+): Promise<void> {
+  const activeSite = dependencies.siteQueryService.findActiveBySlug(request.params.slug);
+  if (activeSite === null) {
+    await sendNotFound(reply);
+    return;
+  }
+
+  const rawArtifactPath = extractRawArtifactPath(request.raw.url);
+  if (rawArtifactPath === null) {
+    await sendNotFound(reply);
+    return;
+  }
+
+  const artifact = await dependencies.artifactReader.read(
+    activeSite.siteId,
+    activeSite.activeDeploymentId,
+    rawArtifactPath,
+  );
+  if (artifact === null) {
+    await sendNotFound(reply);
+    return;
+  }
+
+  setArtifactHeaders(reply, artifact);
+  if (request.method === "HEAD") {
+    await reply.send();
+    return;
+  }
+  await reply.send(artifact.stream);
+}
+
+function extractRawArtifactPath(rawUrl: string | undefined): string | null {
+  if (rawUrl === undefined) {
+    return null;
+  }
+  const queryStart = rawUrl.indexOf("?");
+  const rawPath = queryStart === -1 ? rawUrl : rawUrl.slice(0, queryStart);
+  const slugStart = "/s/".length;
+  const artifactStart = rawPath.indexOf("/", slugStart);
+  if (artifactStart === -1) {
+    return null;
+  }
+  return rawPath.slice(artifactStart + 1);
+}
+
+function setArtifactHeaders(reply: FastifyReply, artifact: ReadArtifact): void {
+  reply.headers(ARTIFACT_SECURITY_HEADERS);
+  reply.header("content-length", artifact.size);
+  reply.header("etag", artifact.etag);
+  reply.type(artifact.contentType);
+}
+
+async function sendNotFound(reply: FastifyReply): Promise<void> {
+  await reply.code(404).send();
+}

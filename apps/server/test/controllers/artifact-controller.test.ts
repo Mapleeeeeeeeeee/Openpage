@@ -1,0 +1,219 @@
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  buildArtifactServer,
+  type ArtifactControllerDependencies,
+} from "../../src/controllers/artifact-controller.js";
+import type { ActiveSite } from "../../src/repositories/site-repository.js";
+import {
+  FilesystemArtifactReader,
+  type ArtifactReader,
+} from "../../src/storage/artifact-reader.js";
+
+const SITE_ID = "11111111-1111-4111-8111-111111111111";
+const FIRST_DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
+const SECOND_DEPLOYMENT_ID = "33333333-3333-4333-8333-333333333333";
+const HTML = '<!doctype html><img src="assets/logo.svg">';
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+
+describe("artifact server", () => {
+  let dataDirectory: string;
+  let activeDeploymentId: string;
+  let servers: FastifyInstance[];
+
+  beforeEach(async () => {
+    dataDirectory = await mkdtemp(path.join(tmpdir(), "artifact-controller-"));
+    activeDeploymentId = FIRST_DEPLOYMENT_ID;
+    servers = [];
+    await createDeployment(FIRST_DEPLOYMENT_ID);
+  });
+
+  afterEach(async () => {
+    await Promise.all(servers.map(async (server) => server.close()));
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+
+  it("redirects the site URL to its trailing-slash root for GET and HEAD", async () => {
+    const server = createServer();
+
+    for (const method of ["GET", "HEAD"] as const) {
+      const response = await server.inject({ method, url: "/s/demo" });
+
+      expect(response.statusCode).toBe(308);
+      expect(response.headers.location).toBe("/s/demo/");
+      if (method === "HEAD") {
+        expect(response.body).toBe("");
+      }
+    }
+  });
+
+  it("serves the root, nested assets, and directory index with artifact headers", async () => {
+    const server = createServer();
+
+    const root = await server.inject({ method: "GET", url: "/s/demo/" });
+    expect(root.statusCode).toBe(200);
+    expect(root.body).toBe(HTML);
+    expect(root.headers["content-type"]).toBe("text/html; charset=utf-8");
+    expectArtifactHeaders(root.headers);
+
+    const asset = await server.inject({
+      method: "GET",
+      url: "/s/demo/assets/logo.svg?cache-bust=1",
+    });
+    expect(asset.statusCode).toBe(200);
+    expect(asset.body).toBe(SVG);
+    expect(asset.headers["content-type"]).toBe("image/svg+xml; charset=utf-8");
+    expectArtifactHeaders(asset.headers);
+
+    const directory = await server.inject({
+      method: "GET",
+      url: "/s/demo/guide/",
+    });
+    expect(directory.statusCode).toBe(200);
+    expect(directory.body).toBe("guide index");
+  });
+
+  it("returns GET headers for HEAD without a response body", async () => {
+    const server = createServer();
+    const getResponse = await server.inject({
+      method: "GET",
+      url: "/s/demo/assets/logo.svg",
+    });
+    const headResponse = await server.inject({
+      method: "HEAD",
+      url: "/s/demo/assets/logo.svg",
+    });
+
+    expect(headResponse.statusCode).toBe(getResponse.statusCode);
+    expect(headResponse.headers["content-type"]).toBe(getResponse.headers["content-type"]);
+    expect(headResponse.headers["content-length"]).toBe(getResponse.headers["content-length"]);
+    expect(headResponse.headers.etag).toBe(getResponse.headers.etag);
+    expectArtifactHeaders(headResponse.headers);
+    expect(headResponse.body).toBe("");
+  });
+
+  it("changes ETag when the active deployment changes even for identical file metadata", async () => {
+    await createDeployment(SECOND_DEPLOYMENT_ID);
+    const sharedMtime = new Date("2026-08-14T08:00:00.000Z");
+    await utimes(deploymentFile(FIRST_DEPLOYMENT_ID, "index.html"), sharedMtime, sharedMtime);
+    await utimes(deploymentFile(SECOND_DEPLOYMENT_ID, "index.html"), sharedMtime, sharedMtime);
+    const server = createServer();
+
+    const firstResponse = await server.inject({ method: "GET", url: "/s/demo/" });
+    activeDeploymentId = SECOND_DEPLOYMENT_ID;
+    const secondResponse = await server.inject({ method: "GET", url: "/s/demo/" });
+
+    expect(firstResponse.headers.etag).toBeDefined();
+    expect(secondResponse.headers.etag).toBeDefined();
+    expect(secondResponse.headers.etag).not.toBe(firstResponse.headers.etag);
+  });
+
+  it.each([
+    ["missing site", "/s/unknown/"],
+    ["missing deployment", "/s/demo/", SECOND_DEPLOYMENT_ID],
+    ["missing file", "/s/demo/missing.html"],
+    ["directory without an index", "/s/demo/assets/"],
+    ["SPA fallback", "/s/demo/application-route"],
+    ["encoded forward slash", "/s/demo/assets%2flogo.svg"],
+    ["encoded backslash", "/s/demo/assets%5Clogo.svg"],
+    ["NUL", "/s/demo/assets/%00secret.js"],
+    ["malformed percent encoding", "/s/demo/assets/%ZZ.js"],
+  ])("returns a uniform 404 for %s", async (_caseName, url, deploymentId) => {
+    if (deploymentId !== undefined) {
+      activeDeploymentId = deploymentId;
+    }
+    const response = await createServer().inject({ method: "GET", url });
+
+    expect(response.statusCode).toBe(404);
+  });
+
+  it("rejects an unnormalized parent path sent over HTTP", async () => {
+    const server = createServer();
+    const address = await server.listen({ host: "127.0.0.1", port: 0 });
+
+    const response = await sendRawHttpRequest(
+      address,
+      "GET /s/demo/../secret.html HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+
+    expect(response).toMatch(/^HTTP\/1\.1 404 /u);
+  });
+
+  it("does not expose management routes, directory listings, or CORS", async () => {
+    const server = createServer();
+
+    const management = await server.inject({ method: "GET", url: "/api/sites" });
+    const directory = await server.inject({ method: "GET", url: "/s/demo/assets/" });
+    const corsPreflight = await server.inject({
+      method: "OPTIONS",
+      url: "/s/demo/",
+      headers: { origin: "http://localhost:3000" },
+    });
+
+    expect(management.statusCode).toBe(404);
+    expect(directory.statusCode).toBe(404);
+    expect(directory.body).not.toContain("logo.svg");
+    expect(corsPreflight.statusCode).toBe(404);
+    expect(corsPreflight.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+
+  function createServer(
+    artifactReader: ArtifactReader = new FilesystemArtifactReader(dataDirectory),
+  ): FastifyInstance {
+    const dependencies: ArtifactControllerDependencies = {
+      artifactReader,
+      siteQueryService: {
+        findActiveBySlug(slug): ActiveSite | null {
+          if (slug.toLowerCase() !== "demo") {
+            return null;
+          }
+          return {
+            siteId: SITE_ID,
+            activeDeploymentId,
+            deploymentKey: `${SITE_ID}/${activeDeploymentId}`,
+          };
+        },
+      },
+    };
+    const server = buildArtifactServer(dependencies);
+    servers.push(server);
+    return server;
+  }
+
+  async function createDeployment(deploymentId: string): Promise<void> {
+    await mkdir(deploymentFile(deploymentId, "assets"), { recursive: true });
+    await mkdir(deploymentFile(deploymentId, "guide"), { recursive: true });
+    await writeFile(deploymentFile(deploymentId, "index.html"), HTML);
+    await writeFile(deploymentFile(deploymentId, "assets/logo.svg"), SVG);
+    await writeFile(deploymentFile(deploymentId, "guide/index.html"), "guide index");
+  }
+
+  function deploymentFile(deploymentId: string, relativePath: string): string {
+    return path.join(dataDirectory, "artifacts", SITE_ID, deploymentId, relativePath);
+  }
+});
+
+function expectArtifactHeaders(headers: Record<string, string | string[] | undefined>): void {
+  expect(headers["x-content-type-options"]).toBe("nosniff");
+  expect(headers["referrer-policy"]).toBe("no-referrer");
+  expect(headers["cache-control"]).toBe("no-cache");
+  expect(headers.etag).toMatch(/^"[A-Za-z0-9_-]+"$/u);
+}
+
+async function sendRawHttpRequest(address: string, request: string): Promise<string> {
+  const url = new URL(address);
+  return await new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const socket = createConnection({ host: url.hostname, port: Number(url.port) });
+    socket.on("connect", () => socket.end(request));
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    socket.on("error", reject);
+  });
+}
