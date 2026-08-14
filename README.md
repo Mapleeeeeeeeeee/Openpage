@@ -1,0 +1,49 @@
+# Static HTML Publishing
+
+公司內網使用的 HTML 發布服務。上傳單一 HTML 或完整網站 ZIP 後，服務會提供固定網址；更新與 rollback 都不會改變分享連結。
+
+MVP 不需要 Git，也沒有登入或權限區分。所有能存取管理介面的人都能建立、更新、rollback 及刪除內容。
+
+## 本機啟動
+
+需求：Node.js 24、pnpm 11。
+
+```bash
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+開啟 [http://localhost:3000](http://localhost:3000)。發布內容由 `http://127.0.0.1:3001` 提供，與管理介面使用不同 origin。
+
+## Production 模式
+
+```bash
+cp .env.example .env
+pnpm install --frozen-lockfile
+pnpm build
+pnpm start
+```
+
+資料預設保存在 `./data`。停止並重新啟動服務不會移除內容或版本紀錄。
+
+## 上傳內容
+
+- 單一 HTML：副檔名必須是 `.html`，系統會將它發布為 `index.html`。
+- 完整網站 ZIP：ZIP 根目錄必須包含 `index.html`；相對路徑的圖片、CSS、JavaScript 及其他允許檔案會保留。
+- ZIP 不接受路徑跳脫、絕對路徑、symlink、未知副檔名或超過安全上限的內容。
+
+預設上限可在 `.env` 調整：上傳 25 MiB、解壓總量 100 MiB、單檔 25 MiB、1,000 個項目、路徑 240 bytes、目錄深度 20 層。
+
+## 常用指令
+
+```bash
+pnpm seed        # 建立可重複執行的 welcome 範例
+pnpm test        # 執行全部測試
+pnpm coverage    # 執行 server 與 web coverage gates
+pnpm acceptance  # 啟動真實 server 並以 curl 驗證完整 Journey
+pnpm clean:data -- --yes  # 刪除本機服務資料
+```
+
+`clean:data` 會刪除目前 `APP_DATA_DIR` 內的資料庫、artifact、暫存與垃圾目錄。未傳入 `--yes` 時只會顯示提示，不會刪除資料。
+
+完整 API 與環境設定請見 [操作手冊](docs/operations/static-html-publishing.md)。
