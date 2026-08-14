@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants as filesystemConstants, createWriteStream } from "node:fs";
-import { copyFile, lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -40,6 +40,7 @@ export interface ArtifactStorage {
   prepareUpload(input: UploadStream): Promise<PreparedDeployment>;
   promote(prepared: PreparedDeployment, siteId: string, deploymentId: string): Promise<void>;
   discard(operationId: string): Promise<void>;
+  removeDeployment(siteId: string, deploymentId: string): Promise<void>;
   removeSite(siteId: string): Promise<void>;
   reconcile(referencedDeployments: ReadonlySet<string>): Promise<void>;
 }
@@ -204,6 +205,23 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
     await rm(this.#operationDirectory(operationId), { recursive: true, force: true });
   }
 
+  async removeDeployment(siteId: string, deploymentId: string): Promise<void> {
+    assertUuid(siteId, "siteId");
+    assertUuid(deploymentId, "deploymentId");
+    const siteDirectory = path.join(this.#artifactsDirectory, siteId);
+    await rm(path.join(siteDirectory, deploymentId), { recursive: true, force: true });
+
+    try {
+      if ((await readdir(siteDirectory)).length === 0) {
+        await rmdir(siteDirectory);
+      }
+    } catch (error: unknown) {
+      if (!hasErrorCode(error, "ENOENT") && !hasErrorCode(error, "ENOTEMPTY")) {
+        throw error;
+      }
+    }
+  }
+
   async removeSite(siteId: string): Promise<void> {
     assertUuid(siteId, "siteId");
     await rm(path.join(this.#artifactsDirectory, siteId), { recursive: true, force: true });
@@ -253,5 +271,9 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
 }
 
 function isMissingPathError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+  return hasErrorCode(error, "ENOENT");
+}
+
+function hasErrorCode(error: unknown, code: string): error is NodeJS.ErrnoException {
+  return error instanceof Error && "code" in error && error.code === code;
 }

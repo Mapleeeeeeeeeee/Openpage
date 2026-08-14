@@ -427,6 +427,37 @@ describe("FilesystemArtifactStorage", () => {
     await expect(stat(path.join(dataDirectory, "artifacts", SITE_ID))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("removes only the requested deployment and cleans the site directory after its last deployment", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const storage = new FilesystemArtifactStorage({ dataDirectory });
+    const siteDirectory = path.join(dataDirectory, "artifacts", SITE_ID);
+    const firstDeployment = path.join(siteDirectory, DEPLOYMENT_ID);
+    const siblingDeployment = path.join(siteDirectory, SECOND_DEPLOYMENT_ID);
+    await mkdir(firstDeployment, { recursive: true });
+    await mkdir(siblingDeployment, { recursive: true });
+    await writeFile(path.join(firstDeployment, "index.html"), "first");
+    await writeFile(path.join(siblingDeployment, "index.html"), "sibling");
+
+    await storage.removeDeployment(SITE_ID, DEPLOYMENT_ID);
+
+    await expect(stat(firstDeployment)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(path.join(siblingDeployment, "index.html"), "utf8")).toBe("sibling");
+    expect(await readdir(siteDirectory)).toEqual([SECOND_DEPLOYMENT_ID]);
+
+    await storage.removeDeployment(SITE_ID, SECOND_DEPLOYMENT_ID);
+
+    await expect(stat(siteDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("treats a missing deployment as removed and validates both IDs", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const storage = new FilesystemArtifactStorage({ dataDirectory });
+
+    await expect(storage.removeDeployment(SITE_ID, DEPLOYMENT_ID)).resolves.toBeUndefined();
+    await expect(storage.removeDeployment("not-a-uuid", DEPLOYMENT_ID)).rejects.toThrow("siteId must be a UUID");
+    await expect(storage.removeDeployment(SITE_ID, "not-a-uuid")).rejects.toThrow("deploymentId must be a UUID");
+  });
+
   it("removes unexpected files and non-UUID directories during reconciliation", async () => {
     const dataDirectory = await makeDataDirectory();
     const storage = new FilesystemArtifactStorage({ dataDirectory });
