@@ -1,11 +1,13 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { request as createHttpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 
-import type {
-  SiteDetailResponse,
-  SiteListResponse,
+import {
+  errorResponseSchema,
+  type SiteDetailResponse,
+  type SiteListResponse,
 } from "@static-html-publishing/contracts";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
@@ -111,6 +113,39 @@ function multipartPayload(parts: readonly MultipartPart[]) {
     headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
     payload: Readable.from(segments),
   };
+}
+
+async function sendRawHttpRequest(
+  port: number,
+  payload: Buffer,
+  boundary: string,
+): Promise<{ statusCode: number | undefined; body: string }> {
+  return await new Promise((resolve, reject) => {
+    const request = createHttpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/api/sites",
+        method: "POST",
+        headers: {
+          "content-type": `multipart/form-data; boundary=${boundary}`,
+          "content-length": payload.length,
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.once("end", () => {
+          resolve({
+            statusCode: response.statusCode,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    request.once("error", reject);
+    request.end(payload);
+  });
 }
 
 describe("management API", () => {
@@ -302,15 +337,20 @@ describe("management API", () => {
       `--${boundary}\r\nContent-Disposition: form-data; name="artifact"; filename="index.html"\r\nContent-Type: text/html\r\n\r\n<h1>cut off`,
     ].join(""));
 
-    const response = await app.inject({
-      method: "POST",
-      url: "/api/sites",
-      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
-      payload,
-    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const address = app.server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Test server did not bind a TCP port");
+    }
+    const response = await sendRawHttpRequest(address.port, payload, boundary);
 
     expect(response.statusCode).toBe(422);
-    expect(response.json().error.code).toBe("INVALID_ARTIFACT");
+    expect(errorResponseSchema.parse(JSON.parse(response.body))).toEqual({
+      error: {
+        code: "INVALID_ARTIFACT",
+        message: "Upload stream was truncated",
+      },
+    });
     expect(services.publishingService.createSite).not.toHaveBeenCalled();
     await app.close();
   });

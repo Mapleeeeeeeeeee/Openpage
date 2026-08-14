@@ -1,9 +1,8 @@
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 
 import multipart from "@fastify/multipart";
 import {
@@ -29,7 +28,6 @@ const MAX_MULTIPART_PARTS = 20;
 const MAX_FIELD_BYTES = 1024;
 
 type ErrorWithCode = Error & { code?: string };
-type MultipartFileStream = Readable & { truncated?: boolean };
 
 export type SiteControllerOptions = {
   publishingService: Pick<
@@ -206,9 +204,7 @@ async function stageMultipartUpload(
       upload = await writeStagedUpload(
         part.filename,
         part.file,
-        request,
         stagingDirectory,
-        maxUploadBytes,
       );
       if (part.file.truncated) {
         validationError ??= uploadLimitError(maxUploadBytes);
@@ -254,49 +250,42 @@ async function stageMultipartUpload(
 
 async function writeStagedUpload(
   filename: string,
-  stream: MultipartFileStream,
-  request: FastifyRequest,
+  stream: Readable,
   stagingDirectory: string | undefined,
-  maxUploadBytes: number,
 ): Promise<StagedUpload> {
   const stagingRoot = stagingDirectory ?? tmpdir();
   await mkdir(stagingRoot, { recursive: true });
   const directory = await mkdtemp(join(stagingRoot, "static-html-upload-"));
   const filePath = join(directory, "upload.bin");
-  let rejectPrematureEnd: ((error: RequestInputError) => void) | undefined;
-  const prematureEnd = new Promise<never>((_resolve, reject) => {
-    rejectPrematureEnd = reject;
-  });
-  const verifyFileEnded = (): void => {
-    setImmediate(() => {
-      if (!stream.readableEnded) {
-        const error = stream.truncated
-          ? uploadLimitError(maxUploadBytes)
-          : new RequestInputError(
-              "INVALID_ARTIFACT",
-              "Upload stream was truncated",
-            );
-        stream.destroy(error);
-        rejectPrematureEnd?.(error);
-      }
-    });
-  };
-  if (request.raw.readableEnded) {
-    verifyFileEnded();
-  } else {
-    request.raw.once("end", verifyFileEnded);
-  }
   try {
-    await Promise.race([
-      pipeline(stream, createWriteStream(filePath, { flags: "wx", mode: 0o600 })),
-      prematureEnd,
-    ]);
+    const fileHandle = await open(filePath, "wx", 0o600);
+    let position = 0;
+    try {
+      for await (const chunk of stream) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        let offset = 0;
+        while (offset < buffer.length) {
+          const { bytesWritten } = await fileHandle.write(
+            buffer,
+            offset,
+            buffer.length - offset,
+            position,
+          );
+          if (bytesWritten === 0) {
+            throw new Error("Could not write multipart upload bytes");
+          }
+          offset += bytesWritten;
+          position += bytesWritten;
+        }
+      }
+      await fileHandle.sync();
+    } finally {
+      await fileHandle.close();
+    }
     return { filename, path: filePath, directory };
   } catch (error: unknown) {
     await rm(directory, { recursive: true, force: true });
     throw error;
-  } finally {
-    request.raw.off("end", verifyFileEnded);
   }
 }
 
@@ -331,6 +320,9 @@ function mapMultipartError(error: unknown, maxUploadBytes: number): unknown {
     return uploadLimitError(maxUploadBytes);
   }
   if (code === "FST_MP_PREMATURE_CLOSE") {
+    return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
+  }
+  if (code === "ERR_STREAM_PREMATURE_CLOSE") {
     return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
   }
   if (error.message.includes("terminated early")) {

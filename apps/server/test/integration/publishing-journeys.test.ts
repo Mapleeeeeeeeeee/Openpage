@@ -1,5 +1,6 @@
 import { deflateRawSync } from "node:zlib";
 import { mkdtemp, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { request as createHttpRequest } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -237,25 +238,26 @@ describe("publishing journeys", () => {
     "identifies an archive-entry limit over the public API without leaving a site",
     async () => {
       const harness = await startHarness();
-      const archive = createZip([
-        { name: "index.html", content: "ok" },
-        ...Array.from({ length: 1_000 }, (_, index) => ({
-          name: `asset-${index}.txt`,
-          content: "",
-        })),
-      ]);
-      const form = new FormData();
-      form.append("name", "Too many entries");
-      form.append("slug", "too-many-entries");
-      form.append("artifact", new Blob([Uint8Array.from(archive)]), "site.zip");
+      const archive = padZipToSize(
+        createZip([
+          { name: "index.html", content: "ok" },
+          ...Array.from({ length: 1_000 }, (_, index) => ({
+            name: `file-${index}.txt`,
+            content: "",
+          })),
+        ]),
+        152_001,
+      );
 
-      const response = await fetch(`${harness.managementBaseUrl}/api/sites`, {
-        method: "POST",
-        body: form,
-      });
+      const response = await postCurlShapedMultipart(
+        harness.managementBaseUrl,
+        "Too many entries",
+        "too-many-entries",
+        archive,
+      );
 
-      expect(response.status).toBe(413);
-      expect(errorResponseSchema.parse(await response.json())).toEqual({
+      expect(response.statusCode).toBe(413);
+      expect(errorResponseSchema.parse(JSON.parse(response.body))).toEqual({
         error: {
           code: "LIMIT_EXCEEDED",
           message: "Archive exceeds the entry count limit of 1000",
@@ -264,6 +266,37 @@ describe("publishing journeys", () => {
       });
       expect(await listSites(harness.managementBaseUrl)).toEqual([]);
       expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
+    },
+    15_000,
+  );
+
+  it(
+    "accepts exactly 1000 archive entries from a curl-shaped multipart request",
+    async () => {
+      const harness = await startHarness();
+      const archive = padZipToSize(
+        createZip([
+          { name: "index.html", content: "ok" },
+          ...Array.from({ length: 999 }, (_, index) => ({
+            name: `file-${index}.txt`,
+            content: "",
+          })),
+        ]),
+        152_001,
+      );
+
+      const response = await postCurlShapedMultipart(
+        harness.managementBaseUrl,
+        "Exact entry boundary",
+        "exact-entry-boundary",
+        archive,
+      );
+
+      expect(response.statusCode).toBe(201);
+      expect(siteDetailResponseSchema.parse(JSON.parse(response.body))).toMatchObject({
+        slug: "exact-entry-boundary",
+        deployments: [{ fileCount: 1_000, isActive: true }],
+      });
     },
     15_000,
   );
@@ -321,6 +354,51 @@ async function listSites(managementBaseUrl: string) {
   const response = await fetch(`${managementBaseUrl}/api/sites`);
   expect(response.status).toBe(200);
   return siteListResponseSchema.parse(await response.json()).sites;
+}
+
+async function postCurlShapedMultipart(
+  managementBaseUrl: string,
+  name: string,
+  slug: string,
+  archive: Buffer,
+): Promise<{ statusCode: number | undefined; body: string }> {
+  const boundary = "------------------------curl-shaped-boundary";
+  const body = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\n${name}\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="slug"\r\n\r\n${slug}\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="artifact"; filename="site.zip"\r\n` +
+        "Content-Type: application/zip\r\n\r\n",
+    ),
+    archive,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const url = new URL("/api/sites", managementBaseUrl);
+
+  return await new Promise((resolve, reject) => {
+    const request = createHttpRequest(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "content-type": `multipart/form-data; boundary=${boundary}`,
+          "content-length": body.length,
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.once("end", () => {
+          resolve({
+            statusCode: response.statusCode,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    request.once("error", reject);
+    request.end(body);
+  });
 }
 
 async function closeHarness(application: Application): Promise<void> {
@@ -447,6 +525,16 @@ function createZip(entries: readonly ZipEntry[]): Buffer {
   endRecord.writeUInt32LE(centralDirectory.length, 12);
   endRecord.writeUInt32LE(localOffset, 16);
   return Buffer.concat([...localRecords, centralDirectory, endRecord]);
+}
+
+function padZipToSize(archive: Buffer, targetBytes: number): Buffer {
+  const commentBytes = targetBytes - archive.length;
+  if (commentBytes < 0 || commentBytes > 0xffff) {
+    throw new Error("Target ZIP size cannot be represented by an EOCD comment");
+  }
+  const paddedArchive = Buffer.from(archive);
+  paddedArchive.writeUInt16LE(commentBytes, paddedArchive.length - 2);
+  return Buffer.concat([paddedArchive, Buffer.alloc(commentBytes)]);
 }
 
 function crc32(input: Buffer): number {
