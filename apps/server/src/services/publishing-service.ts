@@ -95,7 +95,7 @@ export class PublishingService {
     siteId: string,
     upload: UploadStream,
   ): Promise<SiteDetailResponse> {
-    if (this.#repository.findDetailById(siteId) === null) {
+    if (!this.#repository.exists(siteId)) {
       throw new SiteNotFoundError(siteId);
     }
 
@@ -118,7 +118,7 @@ export class PublishingService {
       return this.#queries.mapDetail(site);
     } catch (error: unknown) {
       await this.#compensatePromotedDeployment(siteId, deploymentId);
-      if (this.#repository.findDetailById(siteId) === null) {
+      if (!this.#repository.exists(siteId)) {
         throw new SiteNotFoundError(siteId);
       }
       throw error;
@@ -131,7 +131,7 @@ export class PublishingService {
     siteId: string,
     deploymentId: string,
   ): Promise<SiteDetailResponse> {
-    if (this.#repository.findDetailById(siteId) === null) {
+    if (!this.#repository.exists(siteId)) {
       throw new SiteNotFoundError(siteId);
     }
 
@@ -143,7 +143,7 @@ export class PublishingService {
     if (site !== null) {
       return this.#queries.mapDetail(site);
     }
-    if (this.#repository.findDetailById(siteId) === null) {
+    if (!this.#repository.exists(siteId)) {
       throw new SiteNotFoundError(siteId);
     }
     throw new DeploymentNotFoundError(siteId, deploymentId);

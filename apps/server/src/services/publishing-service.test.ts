@@ -76,6 +76,7 @@ describe("PublishingService", () => {
       SECOND_DEPLOYMENT_ID,
     ]);
     await createInitialSite(context);
+    context.repository.resetReadCounts();
 
     const result = await context.service.publishDeployment(SITE_ID, htmlUpload());
 
@@ -98,6 +99,8 @@ describe("PublishingService", () => {
         `${SITE_ID}/${SECOND_DEPLOYMENT_ID}`,
       ]),
     );
+    expect(context.repository.existenceReadCount).toBe(1);
+    expect(context.repository.detailReadCount).toBe(0);
   });
 
   it("keeps the old deployment active when preparing an update fails", async () => {
@@ -226,6 +229,8 @@ describe("PublishingService", () => {
     ).rejects.toBeInstanceOf(SiteNotFoundError);
 
     expect(context.storage.preparedOperations).toEqual(new Set());
+    expect(context.repository.existenceReadCount).toBe(1);
+    expect(context.repository.detailReadCount).toBe(0);
   });
 
   it("rolls back by changing the active pointer without adding a deployment", async () => {
@@ -236,6 +241,7 @@ describe("PublishingService", () => {
     ]);
     await createInitialSite(context);
     await context.service.publishDeployment(SITE_ID, htmlUpload());
+    context.repository.resetReadCounts();
 
     const result = await context.service.rollback(SITE_ID, FIRST_DEPLOYMENT_ID);
 
@@ -245,6 +251,8 @@ describe("PublishingService", () => {
       expect.objectContaining({ id: FIRST_DEPLOYMENT_ID }),
     ]);
     expect(context.storage.activeKeys).toHaveLength(2);
+    expect(context.repository.existenceReadCount).toBe(1);
+    expect(context.repository.detailReadCount).toBe(0);
   });
 
   it("returns the same state when rollback targets the active deployment", async () => {
@@ -282,6 +290,9 @@ describe("PublishingService", () => {
     await expect(
       context.service.publishDeployment(SITE_ID, htmlUpload()),
     ).rejects.toBeInstanceOf(SiteNotFoundError);
+
+    expect(context.repository.existenceReadCount).toBe(2);
+    expect(context.repository.detailReadCount).toBe(0);
   });
 
   it("reports a site removed during rollback as missing", async () => {
@@ -292,6 +303,9 @@ describe("PublishingService", () => {
     await expect(
       context.service.rollback(SITE_ID, SECOND_DEPLOYMENT_ID),
     ).rejects.toBeInstanceOf(SiteNotFoundError);
+
+    expect(context.repository.existenceReadCount).toBe(2);
+    expect(context.repository.detailReadCount).toBe(0);
   });
 
   it("makes a deleted site unqueryable before attempting filesystem cleanup", async () => {
@@ -301,6 +315,8 @@ describe("PublishingService", () => {
 
     await context.service.deleteSite(SITE_ID);
 
+    expect(context.repository.existenceReadCount).toBe(0);
+    expect(context.repository.detailReadCount).toBe(0);
     expect(context.repository.findDetailById(SITE_ID)).toBeNull();
     expect(context.storage.activeKeys).toEqual(
       new Set([`${SITE_ID}/${FIRST_DEPLOYMENT_ID}`]),
@@ -538,6 +554,8 @@ class InMemoryArtifactStorage implements ArtifactStorage {
 
 class InMemorySiteRepository implements SiteRepository {
   readonly #sites = new Map<string, SiteDetail>();
+  existenceReadCount = 0;
+  detailReadCount = 0;
   createError: unknown;
   addError: unknown;
   deleteBeforeAddError = false;
@@ -547,9 +565,20 @@ class InMemorySiteRepository implements SiteRepository {
     return [...this.#sites.values()].map(({ deployments: _deployments, ...site }) => site);
   }
 
+  exists(siteId: string): boolean {
+    this.existenceReadCount += 1;
+    return this.#sites.has(siteId);
+  }
+
   findDetailById(siteId: string): SiteDetail | null {
+    this.detailReadCount += 1;
     const site = this.#sites.get(siteId);
     return site === undefined ? null : structuredClone(site);
+  }
+
+  resetReadCounts(): void {
+    this.existenceReadCount = 0;
+    this.detailReadCount = 0;
   }
 
   findActiveBySlug(slug: string): ActiveSite | null {

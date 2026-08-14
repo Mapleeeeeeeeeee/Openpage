@@ -49,6 +49,7 @@ export type AddDeploymentRecord = DeploymentRecord & {
 
 export interface SiteRepository {
   list(): SiteSummary[];
+  exists(siteId: string): boolean;
   findDetailById(siteId: string): SiteDetail | null;
   findActiveBySlug(slug: string): ActiveSite | null;
   createWithInitialDeployment(input: CreateSiteRecord): SiteDetail;
@@ -94,6 +95,10 @@ export class SqliteSiteRepository implements SiteRepository {
   readonly #database: Database.Database;
   readonly #deploymentRepository: SqliteDeploymentRepository;
   readonly #listSitesStatement: Database.Statement<[], SiteRow>;
+  readonly #siteExistsStatement: Database.Statement<
+    [string],
+    { site_exists: 1 }
+  >;
   readonly #findSiteByIdStatement: Database.Statement<[string], SiteRow>;
   readonly #findActiveBySlugStatement: Database.Statement<
     [string],
@@ -125,6 +130,10 @@ export class SqliteSiteRepository implements SiteRepository {
       FROM sites
       ORDER BY updated_at DESC
     `);
+    this.#siteExistsStatement = database.prepare<
+      [string],
+      { site_exists: 1 }
+    >("SELECT 1 AS site_exists FROM sites WHERE id = ?");
     this.#findSiteByIdStatement = database.prepare<[string], SiteRow>(`
       SELECT id, name, slug, active_deployment_id, created_at, updated_at
       FROM sites
@@ -176,6 +185,10 @@ export class SqliteSiteRepository implements SiteRepository {
 
   public list(): SiteSummary[] {
     return this.#listSitesStatement.all().map(mapSiteRow);
+  }
+
+  public exists(siteId: string): boolean {
+    return this.#siteExistsStatement.get(siteId) !== undefined;
   }
 
   public findDetailById(siteId: string): SiteDetail | null {

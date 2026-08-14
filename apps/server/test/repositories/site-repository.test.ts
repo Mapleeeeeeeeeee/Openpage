@@ -234,6 +234,8 @@ describe("SqliteSiteRepository", () => {
         updatedAt: createdAt,
       },
     ]);
+    expect(repository.exists("site-1")).toBe(true);
+    expect(repository.exists("missing-site")).toBe(false);
     expect(repository.findActiveBySlug("quarterly-report")).toEqual({
       siteId: "site-1",
       activeDeploymentId: "deployment-1",
@@ -476,6 +478,7 @@ describe("SqliteSiteRepository", () => {
 
     expect(repository.delete("site-1")).toBe(true);
     expect(repository.delete("site-1")).toBe(false);
+    expect(repository.exists("site-1")).toBe(false);
     expect(repository.findDetailById("site-1")).toBeNull();
     expect(repository.findActiveBySlug("quarterly-report")).toBeNull();
     expect(
