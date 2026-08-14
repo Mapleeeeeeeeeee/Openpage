@@ -109,7 +109,11 @@ export class FilesystemArtifactReader implements ArtifactReader {
       return null;
     }
     const hasDirectorySuffix = decodedPath.endsWith("/");
-    const segments = (hasDirectorySuffix ? decodedPath.slice(0, -1) : decodedPath).split("/");
+    const rawSegments = (hasDirectorySuffix ? decodedPath.slice(0, -1) : decodedPath).split("/");
+    if (rawSegments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+      return null;
+    }
+    const segments = rawSegments.map((segment) => segment.normalize("NFC"));
     if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
       return null;
     }

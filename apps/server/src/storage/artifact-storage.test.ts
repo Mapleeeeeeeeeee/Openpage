@@ -529,6 +529,24 @@ describe("FilesystemArtifactReader", () => {
     expect(await consume(directScript?.stream)).toBe("alert(1)");
   });
 
+  it("resolves decomposed Unicode URL segments to NFC-normalized uploaded paths", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const { storage, prepared } = await prepare(
+      dataDirectory,
+      "site.zip",
+      createZip([
+        { name: "index.html", content: "home" },
+        { name: "caf\u00e9/rapport.html", content: "normalized" },
+      ]),
+    );
+    await storage.promote(prepared, SITE_ID, DEPLOYMENT_ID);
+    const reader = new FilesystemArtifactReader(dataDirectory);
+
+    const artifact = await reader.read(SITE_ID, DEPLOYMENT_ID, "cafe%CC%81/rapport.html");
+
+    expect(await consume(artifact?.stream)).toBe("normalized");
+  });
+
   it.each(["../index.html", "%2e%2e/index.html", "/index.html", "a//index.html", "a\\index.html", "%", "%5cindex.html"])(
     "returns null for unsafe raw path %s",
     async (rawPath) => {

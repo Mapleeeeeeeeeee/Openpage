@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -163,8 +164,44 @@ describe("artifact server", () => {
     expect(corsPreflight.headers["access-control-allow-origin"]).toBeUndefined();
   });
 
+  it("logs unexpected reader errors with the request ID without exposing details to clients", async () => {
+    const logChunks: string[] = [];
+    const logStream = new Writable({
+      write(chunk, _encoding, callback) {
+        logChunks.push(String(chunk));
+        callback();
+      },
+    });
+    const filesystemError = Object.assign(
+      new Error(`EACCES: permission denied, open '${path.join(dataDirectory, "artifacts", SITE_ID, "secret.html")}'`),
+      { code: "EACCES" },
+    );
+    const artifactReader: ArtifactReader = {
+      read: async () => {
+        throw filesystemError;
+      },
+    };
+    const server = createServer(artifactReader, {
+      logger: { level: "error", stream: logStream },
+    });
+
+    const response = await server.inject({ method: "GET", url: "/s/demo/secret.html" });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: "Internal Server Error" });
+    expect(response.body).not.toContain(filesystemError.message);
+    expect(response.body).not.toContain(filesystemError.code);
+    expect(response.body).not.toContain(dataDirectory);
+    const logs = logChunks.join("");
+    expect(logs).toContain(filesystemError.message);
+    expect(logs).toContain(filesystemError.code);
+    expect(logs).toContain(dataDirectory);
+    expect(logs).toContain('"requestId":"req-1"');
+  });
+
   function createServer(
     artifactReader: ArtifactReader = new FilesystemArtifactReader(dataDirectory),
+    options: Parameters<typeof buildArtifactServer>[1] = {},
   ): FastifyInstance {
     const dependencies: ArtifactControllerDependencies = {
       artifactReader,
@@ -181,7 +218,7 @@ describe("artifact server", () => {
         },
       },
     };
-    const server = buildArtifactServer(dependencies);
+    const server = buildArtifactServer(dependencies, options);
     servers.push(server);
     return server;
   }

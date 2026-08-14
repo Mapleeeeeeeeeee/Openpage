@@ -57,6 +57,13 @@ export function buildArtifactServer(
       },
     },
   });
+  server.setErrorHandler(async (error: unknown, request, reply) => {
+    request.log.error(
+      { err: error, requestId: request.id },
+      "Unexpected artifact server error",
+    );
+    await reply.code(500).send({ error: "Internal Server Error" });
+  });
   registerArtifactRoutes(server, dependencies);
   return server;
 }
