@@ -8,6 +8,7 @@
   },
   "packageManager": "pnpm@11.19.0",
   "scripts": {
+    "acceptance": "bash scripts/acceptance.sh",
     "build": "pnpm -r --if-present build",
     "clean:data": "pnpm build && node --experimental-strip-types scripts/clean-data.ts",
     "coverage": "pnpm --filter @static-html-publishing/server coverage && pnpm --filter @static-html-publishing/web test:coverage",
