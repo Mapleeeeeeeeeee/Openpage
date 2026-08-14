@@ -30,6 +30,24 @@
           <p id="status" class="status" aria-live="polite">等待互動</p>
         </div>
       </article>
+
+      <section class="api-demo" aria-labelledby="api-demo-title">
+        <div>
+          <p class="eyebrow">Cross-origin Fetch</p>
+          <h2 id="api-demo-title">讓外部 JavaScript 呼叫公開 API</h2>
+          <p class="summary">
+            這段互動由 <code>./assets/app.js</code> 向
+            <a href="https://naas.isalman.dev/no">No-as-a-Service</a>
+            發出跨來源請求。API 允許 CORS，但需要網路連線；第三方服務也可能暫時無法使用。
+          </p>
+          <button id="get-reason" type="button">取得一個拒絕理由</button>
+        </div>
+        <div id="reason-panel" class="reason-panel" aria-live="polite" aria-busy="false">
+          <span class="reason-label">API 回應</span>
+          <p id="reason">載入 JavaScript 後會自動取得內容，也可以按按鈕重試。</p>
+          <noscript>請啟用 JavaScript，才能向外部 API 取得內容。</noscript>
+        </div>
+      </section>
     </main>
   </body>
 </html>

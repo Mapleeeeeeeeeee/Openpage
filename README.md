@@ -36,12 +36,12 @@ pnpm start
 
 ## Demo 可直接上傳驗證三種網站組合
 
-範例位於 `examples/demos/`，內容不依賴 CDN 或外部 API。
+範例位於 `examples/demos/`。所有版面與圖片都從上傳內容載入；照片網站另用公開 API 示範跨來源 `fetch`。
 
 | 檔案 | 上傳類型 | 展示內容 |
 |---|---|---|
 | `single-html.html` | 單一 HTML | Inline CSS、inline JavaScript、響應式版面、主題切換與即時時鐘 |
-| `photo-site.zip` | ZIP | HTML 以相對路徑引用 PNG、外部 CSS 與外部 JavaScript |
+| `photo-site.zip` | ZIP | HTML 以相對路徑引用 PNG、CSS 與 JavaScript；JavaScript 呼叫 No-as-a-Service 公開 API，呈現 loading、成功與錯誤狀態 |
 | `multi-page.zip` | ZIP | 巢狀頁面導覽、共用 CSS/JavaScript，以及各頁使用正確相對路徑 fetch JSON |
 
 修改來源後，在專案根目錄重建 ZIP：
@@ -52,6 +52,8 @@ pnpm start
 ```
 
 ZIP 根目錄會直接包含 `index.html`，不會多包一層資料夾。服務啟動後可用管理介面上傳，或用 API 建立範例：
+
+照片網站會從瀏覽器呼叫 `https://naas.isalman.dev/no`。這項互動需要網路與第三方 API 的 CORS 支援。官方目前列出的 rate limit 是每個 IP 每分鐘 120 次；API 網址、rate limit 與可用性由第三方管理，可能會變更或停止服務。即使 API 無法連線，ZIP 內的 HTML、PNG、CSS 與 JavaScript 仍可載入。
 
 ```bash
 curl --fail-with-body \
