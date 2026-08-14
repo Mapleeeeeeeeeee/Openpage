@@ -1,0 +1,429 @@
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+import multipart from "@fastify/multipart";
+import {
+  createSiteFieldsSchema,
+  errorResponseSchema,
+  healthResponseSchema,
+  rollbackRequestSchema,
+  siteDetailResponseSchema,
+  siteIdParamsSchema,
+  siteListResponseSchema,
+  type ErrorCode,
+} from "@static-html-publishing/contracts";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+
+import { DomainError } from "../domain/errors.js";
+import type { PublishingService } from "../services/publishing-service.js";
+import type { SiteQueryService } from "../services/site-query-service.js";
+
+const DEFAULT_MAX_UPLOAD_BYTES = 26_214_400;
+const MAX_MULTIPART_FIELDS = 10;
+const MAX_MULTIPART_FILES = 10;
+const MAX_MULTIPART_PARTS = 20;
+const MAX_FIELD_BYTES = 1024;
+
+type ErrorWithCode = Error & { code?: string };
+
+export type SiteControllerOptions = {
+  publishingService: Pick<
+    PublishingService,
+    "createSite" | "publishDeployment" | "rollback" | "deleteSite"
+  >;
+  queryService: Pick<SiteQueryService, "listSites" | "getSite">;
+  healthCheck: () => void | Promise<void>;
+  maxUploadBytes?: number;
+  multipartStagingDirectory?: string;
+};
+
+type StagedUpload = {
+  filename: string;
+  path: string;
+  directory: string;
+};
+
+class RequestInputError extends Error {
+  public constructor(
+    readonly code: "INVALID_INPUT" | "INVALID_ARTIFACT" | "LIMIT_EXCEEDED",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RequestInputError";
+  }
+}
+
+export async function registerSiteController(
+  fastify: FastifyInstance,
+  options: SiteControllerOptions,
+): Promise<void> {
+  await fastify.register(multipart, {
+    attachFieldsToBody: false,
+    throwFileSizeLimit: true,
+    limits: {
+      fieldSize: MAX_FIELD_BYTES,
+      fields: MAX_MULTIPART_FIELDS,
+      files: MAX_MULTIPART_FILES,
+      parts: MAX_MULTIPART_PARTS,
+      fileSize: options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
+    },
+  });
+
+  fastify.setErrorHandler(async (error: unknown, request, reply) => {
+    await handleControllerError(error, request, reply);
+  });
+
+  fastify.get("/health", async (request, reply) => {
+    try {
+      await options.healthCheck();
+      return reply.status(200).send(healthResponseSchema.parse({ status: "ok" }));
+    } catch (error: unknown) {
+      request.log.error(
+        { err: error, requestId: request.id },
+        "Management health check failed",
+      );
+      return sendError(reply, 503, "INTERNAL_ERROR", "Service unavailable");
+    }
+  });
+
+  fastify.get("/api/sites", async (_request, reply) => {
+    const response = siteListResponseSchema.parse(options.queryService.listSites());
+    return reply.status(200).send(response);
+  });
+
+  fastify.post("/api/sites", async (request, reply) => {
+    const { fields, upload } = await stageMultipartUpload(
+      request,
+      ["name", "slug"],
+      options.multipartStagingDirectory,
+    );
+    try {
+      const parsedFields = parseRequestInput(createSiteFieldsSchema, fields);
+      const response = await options.publishingService.createSite({
+        ...parsedFields,
+        upload: {
+          filename: upload.filename,
+          stream: createReadStream(upload.path),
+        },
+      });
+      return reply.status(201).send(siteDetailResponseSchema.parse(response));
+    } finally {
+      await removeStagedUpload(upload, request);
+    }
+  });
+
+  fastify.get("/api/sites/:siteId", async (request, reply) => {
+    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
+    const response = siteDetailResponseSchema.parse(options.queryService.getSite(siteId));
+    return reply.status(200).send(response);
+  });
+
+  fastify.post("/api/sites/:siteId/deployments", async (request, reply) => {
+    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
+    const { upload } = await stageMultipartUpload(
+      request,
+      [],
+      options.multipartStagingDirectory,
+    );
+    try {
+      const response = await options.publishingService.publishDeployment(siteId, {
+        filename: upload.filename,
+        stream: createReadStream(upload.path),
+      });
+      return reply.status(201).send(siteDetailResponseSchema.parse(response));
+    } finally {
+      await removeStagedUpload(upload, request);
+    }
+  });
+
+  fastify.post("/api/sites/:siteId/rollback", async (request, reply) => {
+    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
+    const { deploymentId } = parseRequestInput(rollbackRequestSchema, request.body);
+    const response = await options.publishingService.rollback(siteId, deploymentId);
+    return reply.status(200).send(siteDetailResponseSchema.parse(response));
+  });
+
+  fastify.delete("/api/sites/:siteId", async (request, reply) => {
+    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
+    await options.publishingService.deleteSite(siteId);
+    return reply.status(204).send();
+  });
+}
+
+async function stageMultipartUpload(
+  request: FastifyRequest,
+  expectedFields: readonly string[],
+  stagingDirectory: string | undefined,
+): Promise<{ fields: Record<string, string>; upload: StagedUpload }> {
+  const fields: Record<string, string> = {};
+  const seenFields = new Set<string>();
+  let upload: StagedUpload | undefined;
+  let validationError: RequestInputError | undefined;
+
+  try {
+    for await (const part of request.parts()) {
+      if (part.type === "field") {
+        if (
+          !expectedFields.includes(part.fieldname) ||
+          seenFields.has(part.fieldname)
+        ) {
+          validationError ??= new RequestInputError(
+            "INVALID_INPUT",
+            `Unexpected or duplicate multipart field '${part.fieldname}'`,
+          );
+          continue;
+        }
+        seenFields.add(part.fieldname);
+        if (part.valueTruncated || typeof part.value !== "string") {
+          validationError ??= new RequestInputError(
+            "INVALID_INPUT",
+            `Multipart field '${part.fieldname}' is invalid`,
+          );
+          continue;
+        }
+        fields[part.fieldname] = part.value;
+        continue;
+      }
+
+      if (part.fieldname !== "artifact" || upload !== undefined) {
+        part.file.resume();
+        validationError ??= new RequestInputError(
+          "INVALID_INPUT",
+          `Unexpected or duplicate multipart file '${part.fieldname}'`,
+        );
+        continue;
+      }
+
+      upload = await writeStagedUpload(
+        part.filename,
+        part.file,
+        request,
+        stagingDirectory,
+      );
+      if (part.file.truncated) {
+        validationError ??= new RequestInputError(
+          "LIMIT_EXCEEDED",
+          "Upload exceeds the maximum size",
+        );
+      }
+    }
+  } catch (error: unknown) {
+    if (upload !== undefined) {
+      await removeStagedUpload(upload, request);
+    }
+    throw mapMultipartError(error);
+  }
+
+  if (validationError === undefined) {
+    for (const fieldName of expectedFields) {
+      if (!seenFields.has(fieldName)) {
+        validationError = new RequestInputError(
+          "INVALID_INPUT",
+          `Missing multipart field '${fieldName}'`,
+        );
+        break;
+      }
+    }
+  }
+  if (validationError === undefined && upload === undefined) {
+    validationError = new RequestInputError(
+      "INVALID_INPUT",
+      "Missing multipart file 'artifact'",
+    );
+  }
+
+  if (validationError !== undefined || upload === undefined) {
+    if (upload !== undefined) {
+      await removeStagedUpload(upload, request);
+    }
+    throw (
+      validationError ??
+      new RequestInputError("INVALID_INPUT", "Missing multipart file 'artifact'")
+    );
+  }
+
+  return { fields, upload };
+}
+
+async function writeStagedUpload(
+  filename: string,
+  stream: Readable,
+  request: FastifyRequest,
+  stagingDirectory: string | undefined,
+): Promise<StagedUpload> {
+  const stagingRoot = stagingDirectory ?? tmpdir();
+  await mkdir(stagingRoot, { recursive: true });
+  const directory = await mkdtemp(join(stagingRoot, "static-html-upload-"));
+  const filePath = join(directory, "upload.bin");
+  let rejectPrematureEnd: ((error: RequestInputError) => void) | undefined;
+  const prematureEnd = new Promise<never>((_resolve, reject) => {
+    rejectPrematureEnd = reject;
+  });
+  const verifyFileEnded = (): void => {
+    setImmediate(() => {
+      if (!stream.readableEnded) {
+        const error = new RequestInputError(
+          "INVALID_ARTIFACT",
+          "Upload stream was truncated",
+        );
+        stream.destroy(error);
+        rejectPrematureEnd?.(error);
+      }
+    });
+  };
+  if (request.raw.readableEnded) {
+    verifyFileEnded();
+  } else {
+    request.raw.once("end", verifyFileEnded);
+  }
+  try {
+    await Promise.race([
+      pipeline(stream, createWriteStream(filePath, { flags: "wx", mode: 0o600 })),
+      prematureEnd,
+    ]);
+    return { filename, path: filePath, directory };
+  } catch (error: unknown) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  } finally {
+    request.raw.off("end", verifyFileEnded);
+  }
+}
+
+async function removeStagedUpload(
+  upload: StagedUpload,
+  request: FastifyRequest,
+): Promise<void> {
+  try {
+    await rm(upload.directory, { recursive: true, force: true });
+  } catch (error: unknown) {
+    request.log.warn(
+      { err: error, requestId: request.id },
+      "Multipart staging cleanup failed",
+    );
+  }
+}
+
+function mapMultipartError(error: unknown): unknown {
+  if (!(error instanceof Error)) {
+    return error;
+  }
+  const code = (error as ErrorWithCode).code;
+  if (code === "FST_REQ_FILE_TOO_LARGE") {
+    return new RequestInputError("LIMIT_EXCEEDED", "Upload exceeds the maximum size");
+  }
+  if (code === "FST_MP_PREMATURE_CLOSE") {
+    return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
+  }
+  if (error.message.includes("terminated early")) {
+    return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
+  }
+  if (
+    code === "FST_INVALID_MULTIPART_CONTENT_TYPE" ||
+    code === "FST_PARTS_LIMIT" ||
+    code === "FST_FILES_LIMIT" ||
+    code === "FST_FIELDS_LIMIT" ||
+    code === "FST_PROTO_VIOLATION"
+  ) {
+    return new RequestInputError("INVALID_INPUT", "Multipart request is invalid");
+  }
+  return error;
+}
+
+function parseRequestInput<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw new RequestInputError("INVALID_INPUT", "Request input is invalid");
+  }
+  return parsed.data;
+}
+
+async function handleControllerError(
+  error: unknown,
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<void> {
+  if (error instanceof RequestInputError) {
+    const status =
+      error.code === "LIMIT_EXCEEDED"
+        ? 413
+        : error.code === "INVALID_ARTIFACT"
+          ? 422
+          : 400;
+    await sendError(reply, status, error.code, error.message);
+    return;
+  }
+  if (error instanceof DomainError) {
+    await sendError(
+      reply,
+      statusForDomainError(error.code),
+      error.code,
+      error.message,
+      error.details,
+    );
+    return;
+  }
+
+  const mappedMultipartError = mapMultipartError(error);
+  if (mappedMultipartError instanceof RequestInputError) {
+    await handleControllerError(mappedMultipartError, request, reply);
+    return;
+  }
+
+  if (
+    error instanceof Error &&
+    ((error as ErrorWithCode).code === "FST_ERR_CTP_EMPTY_JSON_BODY" ||
+      (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_JSON_BODY")
+  ) {
+    await sendError(reply, 400, "INVALID_INPUT", "Request input is invalid");
+    return;
+  }
+
+  request.log.error(
+    { err: error, requestId: request.id },
+    "Unexpected management API error",
+  );
+  await sendError(reply, 500, "INTERNAL_ERROR", "Internal server error");
+}
+
+function statusForDomainError(
+  code: ErrorCode,
+): 400 | 404 | 409 | 413 | 422 | 500 {
+  switch (code) {
+    case "SITE_NOT_FOUND":
+    case "DEPLOYMENT_NOT_FOUND":
+      return 404;
+    case "SLUG_CONFLICT":
+      return 409;
+    case "LIMIT_EXCEEDED":
+      return 413;
+    case "INVALID_ARTIFACT":
+      return 422;
+    case "INVALID_INPUT":
+      return 400;
+    case "INTERNAL_ERROR":
+      return 500;
+  }
+}
+
+async function sendError(
+  reply: FastifyReply,
+  status: number,
+  code: ErrorCode,
+  message: string,
+  details?: Record<string, string | number>,
+): Promise<void> {
+  const body = errorResponseSchema.parse({
+    error: {
+      code,
+      message,
+      ...(details === undefined ? {} : { details }),
+    },
+  });
+  await reply.status(status).send(body);
+}
