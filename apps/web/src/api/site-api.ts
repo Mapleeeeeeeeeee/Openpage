@@ -55,9 +55,12 @@ export class SiteApiClient implements SiteApi {
   readonly #baseUrl: string;
   readonly #fetch: FetchTransport;
 
-  public constructor(baseUrl = "", fetchTransport: FetchTransport = fetch) {
+  public constructor(
+    baseUrl = "",
+    fetchTransport: FetchTransport = globalThis.fetch,
+  ) {
     this.#baseUrl = baseUrl.replace(/\/$/u, "");
-    this.#fetch = fetchTransport;
+    this.#fetch = fetchTransport.bind(globalThis);
   }
 
   public async listSites(): Promise<SiteListResponse> {

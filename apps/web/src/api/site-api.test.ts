@@ -14,6 +14,32 @@ import {
 } from "./site-api.js";
 
 describe("SiteApiClient", () => {
+  it("calls the default fetch transport with the global receiver", async () => {
+    const receiverAwareFetch = vi.fn<FetchTransport>(function (
+      this: typeof globalThis,
+    ) {
+      if (this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      return Promise.resolve(jsonResponse({ sites: [siteSummary()] }));
+    });
+    vi.stubGlobal("fetch", receiverAwareFetch);
+
+    try {
+      const client = new SiteApiClient("http://localhost:3000/");
+
+      await expect(client.listSites()).resolves.toEqual({
+        sites: [siteSummary()],
+      });
+      expect(receiverAwareFetch).toHaveBeenCalledWith(
+        "http://localhost:3000/api/sites",
+        undefined,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("parses the documented list response", async () => {
     const fetchTransport = responseFetch(jsonResponse({ sites: [siteSummary()] }));
     const client = new SiteApiClient("http://localhost:3000/", fetchTransport);
