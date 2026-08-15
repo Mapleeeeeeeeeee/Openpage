@@ -1,95 +1,59 @@
-# 獨立 Demo Showcase
+# 單一 Demo Artifact Site
 
-## 背景與問題
+## Demo 收斂成一個真實發布站
 
-目前三組 Demo 以一般 artifact records 發布，因此和使用者真正發布的內容混在 Dashboard 清單。Demo 的目的應是說明系統能力與提供範例下載，不應占用 artifact、deployment 或版本歷史。
+目前三組 Demo 各自以一般 site 發布，和使用者內容在 Dashboard 中占相同比重。Demo 會保留給所有人查看，但改成一個 slug 為 `demo` 的 site，固定網址為 `http://127.0.0.1:3001/s/demo/`。
 
-## 使用者角色
+`/s/` 是 artifact server 的 site route prefix；`demo` 是這個 site 的 slug。三種範例收在同一份 ZIP：首頁總覽、純 HTML、照片與外部 CSS/JavaScript、多頁面與 JSON fetch。
 
-- 內部使用者：第一次接觸服務時，想在一個地方理解支援能力並取得範例檔。
-- 內容發布者：希望 Dashboard 只顯示自己真正發布的內容。
+Dashboard 會把 `demo` 從一般卡片清單分開，顯示成精簡的「功能 Demo」入口。Demo 仍可由所有能連到 artifact server 的人直接瀏覽，不需要登入。
 
-## 需求情境
+## 使用者從一個入口查看三種能力
 
-- 內部使用者：When 我想了解服務能力, I want to 打開獨立 Demo 頁面, so I can 在同一頁查看所有範例與下載測試檔。
-- 內容發布者：When 我回到 Dashboard, I want to 只看到正式發布內容, so I can 不受內建 Demo 干擾。
+### Journey 1：從 Dashboard 查看 Demo
 
-## 設計意圖
+1. 使用者打開 Dashboard。
+2. 頁面以精簡入口顯示「功能 Demo」，不把它當成一般發布卡片。
+3. 使用者開啟入口後前往 `/s/demo/`。
+4. Demo 首頁列出三種能力並可進入巢狀頁面。
 
-- Demo 使用獨立 `/demo` route，不建立 site 或 deployment → 因為展示內容不是使用者資料。
-- 所有展示收斂成單一頁面 → 因為使用者不應在多個 Demo artifacts 間切換。
-- 保留可下載的 HTML 與 ZIP → 因為 Demo 同時是可重複操作的測試素材。
-- 第三方 API Demo 明確標示外部依賴與失敗狀態 → 因為 CORS、網路或服務可用性不由本系統控制。
+### Journey 2：驗證實際 artifact 能力
 
-## User Journey
+1. 使用者開啟 `/s/demo/examples/pure-html/`，看到單一 HTML 可承載的樣式與互動。
+2. 使用者開啟 `/s/demo/examples/photo-site/`，看到 HTML 正確引用相對 PNG、外部 CSS 與 JavaScript；JavaScript 可呼叫允許 CORS 的第三方 No-as-a-Service API。
+3. 使用者開啟 `/s/demo/examples/multi-page/`，可進入巢狀頁面並由相對路徑讀取同源 JSON。
+4. 所有頁面都能返回 Demo 首頁，網址與相對資源在重新整理後仍有效。
 
-### Journey 1：查看完整展示
+### Journey 3：管理一般發布內容
 
-前置條件：管理介面可用。
+1. Dashboard 一般內容區只呈現非 `demo` 的 sites。
+2. Demo 入口保持精簡，不隨版本數量擴張。
+3. 使用者建立、更新、rollback 或刪除一般 site 的流程不變。
 
-1. 使用者從管理介面進入 Demo → 系統導向 `/demo`。
-2. 頁面以單一長頁呈現純 HTML、相對圖片、外部 CSS／JS、同源 JSON、多頁面路徑與跨來源 API 範例。
-3. 使用者操作 No-as-a-Service 範例 → 頁面顯示 loading、成功或錯誤狀態。
+## Demo 不能取得管理能力
 
-### Journey 2：取得可上傳範例
+- 第三方 API 無法連線時，只顯示可重試錯誤，其他 Demo 仍可使用。
+- 外部 API 文字只能以文字節點顯示，不得注入 HTML。
+- Demo ZIP 遵循既有副檔名、Zip Slip、檔案數、路徑深度與解壓大小限制。
+- Demo 不從 artifact origin 呼叫 management API；artifact server 不開 CORS，也不暴露 management routes。
+- Dashboard 不提供 Demo 的 update、rollback 或 delete 操作。Demo 更新由 seed 指令維護。
 
-前置條件：使用者位於 `/demo`。
+## 這次不做的項目
 
-1. 使用者選擇單一 HTML 或 ZIP 範例。
-2. 系統下載對應檔案 → 使用者可回 Dashboard 自行上傳。
-
-### Journey 3：管理正式內容
-
-前置條件：Dashboard 已存在使用者發布內容。
-
-1. 使用者打開 Dashboard → 清單只顯示資料庫中的正式內容。
-2. 內建 Demo 不會出現在清單，也不會建立版本紀錄。
-
-## 替代流程
-
-- 第三方 API 無法連線時，其他 Demo 內容仍可使用，該區塊顯示可重試的錯誤狀態。
-- JavaScript 未執行時，頁面仍呈現靜態說明與下載入口。
-
-## 錯誤情境
-
-### 系統錯誤
-
-- Demo 靜態資產缺失時，不影響 Dashboard 或 artifact server。
-- 第三方 API 回傳非預期格式時，不插入 HTML，只顯示一般錯誤訊息。
-
-### 使用者誤操作
-
-- 使用者重新整理 `/demo` 時，route 必須可直接載入。
-- 未知 route 不應誤顯示 Demo。
-
-### 惡意行為
-
-- 外部 API 文字必須以文字方式輸出，不得作為 HTML 注入。
-- Demo 不得取得管理 API 的寫入能力或改變 artifact records。
-
-## Out of Scope
-
-- 影片格式與 HTTP Range Requests。
-- Demo 內容的資料庫版本、rollback、rename 或 delete。
+- 影片與 HTTP Range Requests。
+- 新增登入或權限模型。
 - 保證第三方 No-as-a-Service 永久可用。
-- 為 allowlist 每一個副檔名製作獨立展示。
+- 保留舊三個 Demo artifact URLs。
+- 為 Demo 新增資料庫欄位或 site kind migration。
 
-## 整合點
+## 驗收條件
 
-- 前端既有 pathname router 與導覽列。
-- Production build 與 Vite dev server 的靜態資產。
-- `examples/demos/` 中已驗證的 HTML／ZIP 下載檔。
-- No-as-a-Service 公開 CORS endpoint。
-
-## Acceptance Criteria
-
-- Given 管理介面已開啟 / When 使用者進入 Demo / Then 系統以單一 `/demo` 頁呈現所有核心內容範例。
-- Given 使用者位於 Dashboard / When 頁面載入 / Then 內建 Demo 不會出現在已發布內容清單。
-- Given 使用者位於 Demo / When 選擇範例下載 / Then 可取得可重新上傳的單一 HTML 或 ZIP。
-- Given 第三方 API 可用 / When 使用者要求新的拒絕理由 / Then 頁面顯示 API 回傳文字與完成狀態。
-- Given 第三方 API 失敗 / When 請求結束 / Then 頁面顯示可重試錯誤且其他展示保持可用。
-- Given 使用者直接開啟或重新整理 `/demo` / When management server 回應 / Then Demo 頁可正常載入。
-- Given Demo 頁載入與互動 / When 查詢 site list / Then 不會新增、更新或刪除任何 site／deployment。
+- Given 服務已啟動 / When 使用者開啟 Dashboard / Then 只看到一個精簡 Demo 入口與一般發布內容區。
+- Given 使用者開啟 Demo 入口 / When artifact server 回應 / Then 固定 URL 是 `/s/demo/`，並能進入三個巢狀範例。
+- Given Photo Demo 載入 / When 瀏覽器解析頁面 / Then 相對 PNG、CSS、JavaScript 可用，第三方 API 成功或顯示可重試錯誤。
+- Given Multi-page Demo 載入 / When 使用者進入巢狀頁並重新整理 / Then 頁面與相對 JSON 仍可讀取。
+- Given Dashboard 有 site `123` / When Demo 收斂完成 / Then `123` 仍存在，舊三筆 Demo records 已移除。
+- Given 使用者操作一般 site / When create、publish、rollback 或 delete / Then 行為與既有版本一致。
 
 ## 開放問題
 
