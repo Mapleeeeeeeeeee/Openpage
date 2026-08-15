@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true,
+    "paths": {
+      "@static-html-publishing/contracts": [
+        "./packages/contracts/src/index.ts"
+      ]
+    },
+    "types": ["node"]
+  },
+  "include": ["scripts/**/*.ts"]
+}

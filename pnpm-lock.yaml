@@ -8,6 +8,12 @@ importers:
 
   .:
     devDependencies:
+      '@static-html-publishing/contracts':
+        specifier: workspace:*
+        version: link:packages/contracts
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
       typescript:
         specifier: 7.0.2
         version: 7.0.2
