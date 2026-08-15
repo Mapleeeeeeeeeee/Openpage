@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { isOwnedDemoSite } from "@static-html-publishing/contracts";
+
 import { ArtifactActions } from "../components/artifact-actions.js";
 import { ConfirmationDialog } from "../components/confirmation-dialog.js";
 import { UploadForm } from "../components/upload-form.js";
@@ -13,8 +15,8 @@ type DashboardPageProps = {
 export function DashboardPage({ viewModel, onNavigate }: DashboardPageProps): React.JSX.Element {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [siteToDelete, setSiteToDelete] = useState<{ id: string; name: string } | null>(null);
-  const demoSite = viewModel.sites.find((site) => site.slug === "demo");
-  const sites = viewModel.sites.filter((site) => site.slug !== "demo");
+  const demoSite = viewModel.sites.find(isOwnedDemoSite);
+  const sites = viewModel.sites.filter((site) => !isOwnedDemoSite(site));
 
   const confirmDelete = async (): Promise<void> => {
     if (siteToDelete === null) return;

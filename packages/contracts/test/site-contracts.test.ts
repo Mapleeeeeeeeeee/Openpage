@@ -62,6 +62,7 @@ describe("site response contracts", () => {
     id: siteId,
     name: "Welcome",
     slug: "welcome",
+    isSystem: false,
     artifactUrl: "http://127.0.0.1:3001/s/welcome/",
     activeDeploymentId: deploymentId,
     createdAt: "2026-08-14T08:30:00.000Z",

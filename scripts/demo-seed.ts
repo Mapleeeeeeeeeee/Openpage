@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 
-const DEMO_NAME = "Publishing capability demo";
-const DEMO_SLUG = "demo";
+import {
+  DEMO_SITE_IDENTITY,
+  isOwnedDemoSite,
+} from "@static-html-publishing/contracts";
 
 type Upload = {
   filename: string;
@@ -12,6 +14,8 @@ type Upload = {
 type SiteSummary = {
   artifactUrl: string;
   id: string;
+  isSystem: boolean;
+  name: string;
   slug: string;
 };
 
@@ -32,7 +36,7 @@ export type DemoSeedDependencies = {
     getSite(siteId: string): SiteDetail;
   };
   publishingService: {
-    createSite(input: {
+    createSystemSite(input: {
       name: string;
       slug: string;
       upload: Upload;
@@ -54,15 +58,21 @@ export async function ensureDemoSite(
   const sourceFilename = `demo-site.${fingerprint}.zip`;
   const existing = dependencies.queryService
     .listSites()
-    .sites.find((site) => site.slug === DEMO_SLUG);
+    .sites.find((site) => site.slug === DEMO_SITE_IDENTITY.slug);
 
   if (existing === undefined) {
-    const created = await dependencies.publishingService.createSite({
-      name: DEMO_NAME,
-      slug: DEMO_SLUG,
+    const created = await dependencies.publishingService.createSystemSite({
+      name: DEMO_SITE_IDENTITY.name,
+      slug: DEMO_SITE_IDENTITY.slug,
       upload: uploadFor(artifactPath, sourceFilename),
     });
     return { action: "created", artifactUrl: created.artifactUrl };
+  }
+
+  if (!isOwnedDemoSite(existing)) {
+    throw new Error(
+      `Refusing to modify existing site with slug '${DEMO_SITE_IDENTITY.slug}' because it is not the system Demo`,
+    );
   }
 
   const detail = dependencies.queryService.getSite(existing.id);

@@ -1,4 +1,8 @@
 export {
+  DEMO_SITE_IDENTITY,
+  isOwnedDemoSite,
+} from "./demo-identity.js";
+export {
   errorCodeSchema,
   errorDetailsSchema,
   errorResponseSchema,

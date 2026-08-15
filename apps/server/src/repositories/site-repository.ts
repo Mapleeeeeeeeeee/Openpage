@@ -10,6 +10,7 @@ export type SiteSummary = {
   id: string;
   name: string;
   slug: string;
+  isSystem: boolean;
   activeDeploymentId: string;
   createdAt: string;
   updatedAt: string;
@@ -38,6 +39,7 @@ export type CreateSiteRecord = DeploymentRecord & {
   siteId: string;
   name: string;
   slug: string;
+  isSystem: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -81,6 +83,7 @@ type SiteRow = {
   id: string;
   name: string;
   slug: string;
+  is_system: 0 | 1;
   active_deployment_id: string;
   created_at: string;
   updated_at: string;
@@ -105,7 +108,7 @@ export class SqliteSiteRepository implements SiteRepository {
     { site_id: string; active_deployment_id: string }
   >;
   readonly #insertSiteStatement: Database.Statement<
-    [string, string, string, string, string, string]
+    [string, string, string, number, string, string, string]
   >;
   readonly #insertDeploymentStatement: Database.Statement<
     [string, string, number, SourceKind, string, number, number, string]
@@ -126,7 +129,7 @@ export class SqliteSiteRepository implements SiteRepository {
     this.#database = database;
     this.#deploymentRepository = new SqliteDeploymentRepository(database);
     this.#listSitesStatement = database.prepare<[], SiteRow>(`
-      SELECT id, name, slug, active_deployment_id, created_at, updated_at
+      SELECT id, name, slug, is_system, active_deployment_id, created_at, updated_at
       FROM sites
       ORDER BY updated_at DESC
     `);
@@ -135,7 +138,7 @@ export class SqliteSiteRepository implements SiteRepository {
       { site_exists: 1 }
     >("SELECT 1 AS site_exists FROM sites WHERE id = ?");
     this.#findSiteByIdStatement = database.prepare<[string], SiteRow>(`
-      SELECT id, name, slug, active_deployment_id, created_at, updated_at
+      SELECT id, name, slug, is_system, active_deployment_id, created_at, updated_at
       FROM sites
       WHERE id = ?
     `);
@@ -149,8 +152,8 @@ export class SqliteSiteRepository implements SiteRepository {
     `);
     this.#insertSiteStatement = database.prepare(`
       INSERT INTO sites (
-        id, name, slug, active_deployment_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?)
+        id, name, slug, is_system, active_deployment_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
     this.#insertDeploymentStatement = database.prepare(`
       INSERT INTO deployments (
@@ -226,6 +229,7 @@ export class SqliteSiteRepository implements SiteRepository {
           input.siteId,
           input.name,
           input.slug,
+          input.isSystem ? 1 : 0,
           input.deploymentId,
           input.createdAt,
           input.updatedAt,
@@ -330,6 +334,7 @@ function mapSiteRow(row: SiteRow): SiteSummary {
     id: row.id,
     name: row.name,
     slug: row.slug,
+    isSystem: row.is_system === 1,
     activeDeploymentId: row.active_deployment_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

@@ -60,6 +60,17 @@ export class PublishingService {
   }
 
   public async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
+    return await this.#createSite(input, false);
+  }
+
+  public async createSystemSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
+    return await this.#createSite(input, true);
+  }
+
+  async #createSite(
+    input: CreateSiteInput,
+    isSystem: boolean,
+  ): Promise<SiteDetailResponse> {
     const prepared = await this.#prepareUpload(input.upload);
     const siteId = this.#idGenerator.generate();
     const deploymentId = this.#idGenerator.generate();
@@ -72,6 +83,7 @@ export class PublishingService {
         deploymentId,
         name: input.name,
         slug: input.slug,
+        isSystem,
         sourceKind: prepared.sourceKind,
         sourceFilename: prepared.sourceFilename,
         fileCount: prepared.fileCount,

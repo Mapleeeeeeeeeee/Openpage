@@ -42,6 +42,7 @@ describe("PublishingService", () => {
     const result = await context.service.createSite({
       name: "Handbook",
       slug: "handbook",
+      isSystem: false,
       upload: htmlUpload(),
     });
 
@@ -67,6 +68,24 @@ describe("PublishingService", () => {
       new Set([`${SITE_ID}/${FIRST_DEPLOYMENT_ID}`]),
     );
     expect(context.storage.preparedOperations).toEqual(new Set());
+  });
+
+  it("marks only sites created through the internal system path", async () => {
+    const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
+
+    const result = await context.service.createSystemSite({
+      name: "Publishing capability demo",
+      slug: "demo",
+      upload: htmlUpload(),
+    });
+
+    expect(result).toMatchObject({
+      id: SITE_ID,
+      name: "Publishing capability demo",
+      slug: "demo",
+      isSystem: true,
+    });
+    expect(context.repository.findDetailById(SITE_ID)?.isSystem).toBe(true);
   });
 
   it("publishes a new active deployment and preserves the previous deployment", async () => {
@@ -603,6 +622,7 @@ class InMemorySiteRepository implements SiteRepository {
       id: input.siteId,
       name: input.name,
       slug: input.slug,
+      isSystem: input.isSystem,
       activeDeploymentId: input.deploymentId,
       createdAt: input.createdAt,
       updatedAt: input.updatedAt,

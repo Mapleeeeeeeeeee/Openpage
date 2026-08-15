@@ -46,7 +46,7 @@ describe("database bootstrap", () => {
       testDatabase.database
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all(),
-    ).toEqual([{ version: 1 }]);
+    ).toEqual([{ version: 1 }, { version: 2 }]);
     expect(testDatabase.database.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(testDatabase.database.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(testDatabase.database.pragma("synchronous", { simple: true })).toBe(2);
@@ -62,7 +62,7 @@ describe("database bootstrap", () => {
       reopenedDatabase
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all(),
-    ).toEqual([{ version: 1 }]);
+    ).toEqual([{ version: 1 }, { version: 2 }]);
   });
 
   it("defers the initial active-deployment foreign key until transaction commit", () => {
@@ -207,6 +207,7 @@ describe("SqliteSiteRepository", () => {
       id: "site-1",
       name: "Quarterly Report",
       slug: "quarterly-report",
+      isSystem: false,
       activeDeploymentId: "deployment-1",
       createdAt,
       updatedAt: createdAt,
@@ -229,6 +230,7 @@ describe("SqliteSiteRepository", () => {
         id: "site-1",
         name: "Quarterly Report",
         slug: "quarterly-report",
+        isSystem: false,
         activeDeploymentId: "deployment-1",
         createdAt,
         updatedAt: createdAt,
@@ -244,6 +246,24 @@ describe("SqliteSiteRepository", () => {
     expect(repository.listReferencedDeploymentKeys()).toEqual(
       new Set(["site-1/deployment-1"]),
     );
+  });
+
+  it("round-trips the system marker through detail and list queries", () => {
+    const { repository } = createTestDatabase();
+    const systemSite = {
+      ...initialSite(),
+      isSystem: true,
+      name: "Publishing capability demo",
+      slug: "demo",
+    };
+
+    const created = repository.createWithInitialDeployment(systemSite);
+
+    expect(created.isSystem).toBe(true);
+    expect(repository.findDetailById(systemSite.siteId)?.isSystem).toBe(true);
+    expect(repository.list()).toEqual([
+      expect.objectContaining({ id: systemSite.siteId, isSystem: true }),
+    ]);
   });
 
   it("enforces case-insensitive slug uniqueness and lookup", () => {
@@ -585,6 +605,7 @@ function initialSite(): CreateSiteRecord {
     siteId: "site-1",
     name: "Quarterly Report",
     slug: "quarterly-report",
+    isSystem: false,
     deploymentId: "deployment-1",
     sourceKind: "html",
     sourceFilename: "report.html",

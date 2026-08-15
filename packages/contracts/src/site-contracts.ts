@@ -50,6 +50,7 @@ export const siteSummaryResponseSchema = z.object({
   id: siteIdSchema,
   name: siteNameSchema,
   slug: slugSchema,
+  isSystem: z.boolean(),
   artifactUrl: z.url(),
   activeDeploymentId: deploymentIdSchema,
   createdAt: utcDateTimeSchema,

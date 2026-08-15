@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { DEMO_SITE_IDENTITY } from "@static-html-publishing/contracts";
+
 import {
   ensureDemoSite,
   type DemoSeedDependencies,
@@ -29,8 +31,8 @@ describe("ensureDemoSite", () => {
       action: "created",
       artifactUrl: "http://artifact.test/s/demo/",
     });
-    expect(dependencies.publishingService.createSite).toHaveBeenCalledOnce();
-    expect(dependencies.publishingService.createSite).toHaveBeenCalledWith({
+    expect(dependencies.publishingService.createSystemSite).toHaveBeenCalledOnce();
+    expect(dependencies.publishingService.createSystemSite).toHaveBeenCalledWith({
       name: "Publishing capability demo",
       slug: "demo",
       upload: expect.objectContaining({
@@ -38,7 +40,7 @@ describe("ensureDemoSite", () => {
           "demo-site.d1c24bdcdf9427fa685404fc161aea3a0f59b2df5787bd4411398464f7e63116.zip",
       }),
     });
-    const input = vi.mocked(dependencies.publishingService.createSite).mock
+    const input = vi.mocked(dependencies.publishingService.createSystemSite).mock
       .calls[0]?.[0];
     await expect(readStream(input?.upload.stream)).resolves.toEqual("demo-v1");
     expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
@@ -58,7 +60,7 @@ describe("ensureDemoSite", () => {
       artifactUrl: "http://artifact.test/s/demo/",
     });
     expect(dependencies.queryService.getSite).toHaveBeenCalledWith("demo-id");
-    expect(dependencies.publishingService.createSite).not.toHaveBeenCalled();
+    expect(dependencies.publishingService.createSystemSite).not.toHaveBeenCalled();
     expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
   });
 
@@ -87,7 +89,36 @@ describe("ensureDemoSite", () => {
       dependencies.publishingService.publishDeployment,
     ).mock.calls[0]?.[1];
     await expect(readStream(upload?.stream)).resolves.toEqual("demo-v2");
-    expect(dependencies.publishingService.createSite).not.toHaveBeenCalled();
+    expect(dependencies.publishingService.createSystemSite).not.toHaveBeenCalled();
+  });
+
+  it("refuses a system record that does not match the Demo identity", async () => {
+    const artifact = await createArtifact("seed-content");
+    const dependencies = mockDependencies({
+      existingName: "Team demo",
+      existingSourceFilename: `demo-site.${"0".repeat(64)}.zip`,
+    });
+
+    await expect(ensureDemoSite(dependencies, artifact.path)).rejects.toThrow(
+      "Refusing to modify existing site with slug 'demo' because it is not the system Demo",
+    );
+    expect(dependencies.queryService.getSite).not.toHaveBeenCalled();
+    expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
+  });
+
+  it("refuses a canonical-looking user site even with fingerprint-shaped upload metadata", async () => {
+    const artifact = await createArtifact("seed-content");
+    const dependencies = mockDependencies({
+      existingName: DEMO_SITE_IDENTITY.name,
+      existingSourceFilename: `demo-site.${"a".repeat(64)}.zip`,
+      existingIsSystem: false,
+    });
+
+    await expect(ensureDemoSite(dependencies, artifact.path)).rejects.toThrow(
+      "Refusing to modify existing site with slug 'demo' because it is not the system Demo",
+    );
+    expect(dependencies.queryService.getSite).not.toHaveBeenCalled();
+    expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
   });
 
   it("fails explicitly when an existing demo site has no active deployment", async () => {
@@ -110,6 +141,8 @@ async function createArtifact(content: string): Promise<{ path: string }> {
 }
 
 function mockDependencies(options?: {
+  existingIsSystem?: boolean;
+  existingName?: string;
   existingSourceFilename?: string | null;
 }): DemoSeedDependencies {
   const hasExistingSite = options?.existingSourceFilename !== undefined;
@@ -121,6 +154,8 @@ function mockDependencies(options?: {
               {
                 artifactUrl: "http://artifact.test/s/demo/",
                 id: "demo-id",
+                isSystem: options?.existingIsSystem ?? true,
+                name: options?.existingName ?? DEMO_SITE_IDENTITY.name,
                 slug: "demo",
               },
             ]
@@ -139,7 +174,7 @@ function mockDependencies(options?: {
       })),
     },
     publishingService: {
-      createSite: vi.fn(async () => ({
+      createSystemSite: vi.fn(async () => ({
         artifactUrl: "http://artifact.test/s/demo/",
       })),
       publishDeployment: vi.fn(async () => ({

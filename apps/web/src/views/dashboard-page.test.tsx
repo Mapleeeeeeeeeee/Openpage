@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { DEMO_SITE_IDENTITY } from "@static-html-publishing/contracts";
+
 import { SITE_ID, siteSummary } from "../test-fixtures.js";
 import type { DashboardViewModel } from "../view-models/use-dashboard.js";
 import { DashboardPage } from "./dashboard-page.js";
@@ -56,7 +58,8 @@ describe("DashboardPage", () => {
   it("presents the reserved demo as a compact external entry without management actions", () => {
     const demo = siteSummary({
       id: "demo-site-id",
-      name: "Publishing capabilities",
+      isSystem: true,
+      name: DEMO_SITE_IDENTITY.name,
       slug: "demo",
       artifactUrl: "http://127.0.0.1:3001/s/demo/",
     });
@@ -67,7 +70,27 @@ describe("DashboardPage", () => {
     expect(demoLink.getAttribute("target")).toBe("_blank");
     expect(screen.getByText("1 個項目").textContent).toBe("1 個項目");
     expect(screen.getAllByRole("button", { name: "刪除" })).toHaveLength(1);
-    expect(screen.queryByRole("link", { name: /Publishing capabilities/u })).toBeNull();
+    expect(screen.queryByRole("link", { name: new RegExp(DEMO_SITE_IDENTITY.name, "u") })).toBeNull();
+  });
+
+  it("keeps an unmarked canonical Demo identity manageable", () => {
+    const userDemo = siteSummary({
+      id: "user-demo-id",
+      isSystem: false,
+      name: DEMO_SITE_IDENTITY.name,
+      slug: "demo",
+      artifactUrl: "http://127.0.0.1:3001/s/demo/",
+    });
+    render(<DashboardPage viewModel={viewModel({ sites: [userDemo] })} onNavigate={vi.fn()} />);
+
+    expect(screen.queryByRole("link", { name: /功能 Demo/u })).toBeNull();
+    expect(
+      screen.getByRole("link", {
+        name: new RegExp(DEMO_SITE_IDENTITY.name, "u"),
+      }),
+    ).not.toBeNull();
+    expect(screen.getByText("1 個項目").textContent).toBe("1 個項目");
+    expect(screen.getByRole("button", { name: "刪除" })).not.toBeNull();
   });
 
   it("keeps demo-prefixed user sites in the ordinary site list", () => {
@@ -79,7 +102,12 @@ describe("DashboardPage", () => {
   });
 
   it("shows the ordinary-content empty state when the demo is the only site", () => {
-    const demo = siteSummary({ slug: "demo", artifactUrl: "http://127.0.0.1:3001/s/demo/" });
+    const demo = siteSummary({
+      name: DEMO_SITE_IDENTITY.name,
+      slug: "demo",
+      isSystem: true,
+      artifactUrl: "http://127.0.0.1:3001/s/demo/",
+    });
     render(<DashboardPage viewModel={viewModel({ sites: [demo] })} onNavigate={vi.fn()} />);
 
     expect(screen.getByRole("link", { name: /功能 Demo/u })).not.toBeNull();
@@ -88,10 +116,24 @@ describe("DashboardPage", () => {
     expect(screen.queryByRole("button", { name: "刪除" })).toBeNull();
   });
 
-  it("does not render stale demo content while the first list is loading", () => {
-    render(<DashboardPage viewModel={viewModel({ sites: [], isLoading: true })} onNavigate={vi.fn()} />);
+  it("keeps the owned demo visible while refreshing an already-loaded site list", () => {
+    const demo = siteSummary({
+      ...DEMO_SITE_IDENTITY,
+      isSystem: true,
+      artifactUrl: "http://127.0.0.1:3001/s/demo/",
+    });
+    const { rerender } = render(
+      <DashboardPage viewModel={viewModel({ sites: [demo] })} onNavigate={vi.fn()} />,
+    );
 
-    expect(screen.queryByRole("link", { name: /功能 Demo/u })).toBeNull();
+    rerender(
+      <DashboardPage
+        viewModel={viewModel({ sites: [demo], isLoading: true })}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: /功能 Demo/u })).not.toBeNull();
     expect(screen.getByRole("status").textContent).toContain("正在載入內容");
   });
 });

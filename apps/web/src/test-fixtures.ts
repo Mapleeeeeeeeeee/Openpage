@@ -31,6 +31,7 @@ export function siteSummary(
     id: SITE_ID,
     name: "Handbook",
     slug: "handbook",
+    isSystem: false,
     artifactUrl: "http://127.0.0.1:3001/s/handbook/",
     activeDeploymentId: FIRST_DEPLOYMENT_ID,
     createdAt: "2026-08-14T08:30:00.000Z",
