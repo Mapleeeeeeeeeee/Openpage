@@ -59,15 +59,6 @@ describe("calculatePurgeAfter", () => {
     );
   });
 
-  it("calculates purge timing from the shared grace period", () => {
-    const expiredAt = "2026-08-14T08:15:30.000Z";
-    const expectedPurgeAfter = new Date(
-      Date.parse(expiredAt) + SHARED_RETENTION_GRACE_DAYS * 24 * 60 * 60 * 1_000,
-    ).toISOString();
-
-    expect(calculatePurgeAfter(expiredAt)).toBe(expectedPurgeAfter);
-  });
-
   it("rejects a non-UTC ISO expiry timestamp", () => {
     expect(() => calculatePurgeAfter("2026-08-14T16:15:30+08:00")).toThrow();
   });

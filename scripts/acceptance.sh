@@ -2,18 +2,17 @@
 set -euo pipefail
 
 workspace_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$workspace_directory/scripts/lib/process-cleanup.sh"
 temporary_directory="$(mktemp -d)"
 data_directory="$temporary_directory/data"
 fixture_directory="$temporary_directory/fixtures"
 server_log="$temporary_directory/server.log"
+server_ready_file="$temporary_directory/server-ready.json"
 server_pid=""
 
 cleanup() {
-  if [[ -n "$server_pid" ]] && kill -0 "$server_pid" 2>/dev/null; then
-    kill "$server_pid" 2>/dev/null || true
-    wait "$server_pid" 2>/dev/null || true
-  fi
-  rm -rf "$temporary_directory"
+  terminate_process_bounded "$server_pid" 50 0.1
+  rm -rf "$temporary_directory" || true
 }
 trap cleanup EXIT INT TERM
 
@@ -24,10 +23,6 @@ fail() {
     sed -n '1,200p' "$server_log" >&2
   fi
   exit 1
-}
-
-free_port() {
-  node -e 'const server = require("node:net").createServer(); server.listen(0, "127.0.0.1", () => { const address = server.address(); if (typeof address === "string" || address === null) process.exit(1); console.log(address.port); server.close(); });'
 }
 
 json_value() {
@@ -43,6 +38,14 @@ if (value === undefined || value === null) {
   process.exit(1);
 }
 process.stdout.write(String(value));
+NODE
+}
+
+map_artifact_url() {
+  node - "$1" "$2" <<'NODE'
+const [publicUrl, actualOrigin] = process.argv.slice(2);
+const parsed = new URL(publicUrl);
+process.stdout.write(new URL(`${parsed.pathname}${parsed.search}${parsed.hash}`, actualOrigin).toString());
 NODE
 }
 
@@ -225,40 +228,36 @@ writeFileSync(
 );
 NODE
 
-management_port="$(free_port)"
-artifact_port="$(free_port)"
-while [[ "$artifact_port" == "$management_port" ]]; do
-  artifact_port="$(free_port)"
-done
-management_base_url="http://127.0.0.1:$management_port"
-
 (
   cd "$workspace_directory"
   exec env \
     NODE_ENV=production \
     APP_DATA_DIR="$data_directory" \
     MANAGEMENT_HOST=127.0.0.1 \
-    MANAGEMENT_PORT="$management_port" \
-    MANAGEMENT_PUBLIC_URL="http://localhost:$management_port" \
+    MANAGEMENT_PUBLIC_URL="http://management.example.test:3000" \
     ARTIFACT_HOST=127.0.0.1 \
-    ARTIFACT_PORT="$artifact_port" \
-    ARTIFACT_PUBLIC_BASE_URL="http://127.0.0.1:$artifact_port" \
-    pnpm start
+    ARTIFACT_PUBLIC_BASE_URL="http://artifacts.example.test:3001" \
+    ACCEPTANCE_READY_FILE="$server_ready_file" \
+    node --experimental-strip-types scripts/acceptance-server.ts
 ) >"$server_log" 2>&1 &
 server_pid=$!
 
 is_ready=false
 for _attempt in $(seq 1 100); do
-  if curl -fsS "$management_base_url/health" >/dev/null 2>&1; then
+  if [[ -f "$server_ready_file" ]]; then
     is_ready=true
     break
   fi
   if ! kill -0 "$server_pid" 2>/dev/null; then
-    fail "pnpm start exited before the health endpoint became ready"
+    fail "acceptance server exited before publishing its listener addresses"
   fi
   sleep 0.1
 done
-[[ "$is_ready" == true ]] || fail "health endpoint did not become ready"
+[[ "$is_ready" == true ]] || fail "acceptance server did not publish its listener addresses"
+management_base_url="$(json_value "$server_ready_file" managementOrigin)"
+artifact_origin="$(json_value "$server_ready_file" artifactOrigin)"
+artifact_public_base_url="$(json_value "$server_ready_file" artifactPublicBaseUrl)"
+curl -fsS "$management_base_url/health" >/dev/null || fail "health endpoint did not become ready"
 
 create_body="$temporary_directory/create.json"
 create_status="$(curl -sS -o "$create_body" -w '%{http_code}' \
@@ -270,6 +269,8 @@ assert_status "$create_status" 201 "create HTML site"
 site_id="$(json_value "$create_body" id)"
 version_one_id="$(json_value "$create_body" deployments.0.id)"
 artifact_url="$(json_value "$create_body" artifactUrl)"
+[[ "$artifact_url" == "$artifact_public_base_url/s/acceptance-site/" ]] || fail "create response did not preserve the configured public artifact URL"
+artifact_request_url="$(map_artifact_url "$artifact_url" "$artifact_origin")"
 assert_json "$create_body" 'document.deployments.length === 1 && document.deployments[0].versionNumber === 1 && document.deployments[0].isActive === true' "create response did not contain active version 1"
 assert_finite_retention "$create_body" 14 "create site"
 
@@ -291,7 +292,7 @@ retention_1_status="$(curl -sS -o "$retention_1_body" -w '%{http_code}' \
 assert_status "$retention_1_status" 200 "set 1-day retention"
 assert_finite_retention "$retention_1_body" 1 "set 1-day retention"
 
-artifact_head_status="$(curl -sS -o /dev/null -w '%{http_code}' -I "$artifact_url")"
+artifact_head_status="$(curl -sS -o /dev/null -w '%{http_code}' -I "$artifact_request_url")"
 assert_status "$artifact_head_status" 200 "HEAD version 1 artifact"
 after_access_body="$temporary_directory/after-artifact-access.json"
 after_access_status="$(curl -sS -o "$after_access_body" -w '%{http_code}' \
@@ -330,7 +331,7 @@ assert_json "$restore_active_body" \
   "restore active site did not use SITE_NOT_EXPIRED"
 
 artifact_body="$temporary_directory/artifact-v1.html"
-artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_url")"
+artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_request_url")"
 assert_status "$artifact_status" 200 "fetch version 1 artifact"
 assert_contains "$artifact_body" acceptance-v1 "version 1 artifact"
 
@@ -343,11 +344,11 @@ published_artifact_url="$(json_value "$publish_body" artifactUrl)"
 [[ "$published_artifact_url" == "$artifact_url" ]] || fail "version 2 changed the fixed artifact URL"
 assert_json "$publish_body" 'document.deployments.length === 2 && document.deployments[0].versionNumber === 2 && document.deployments[0].isActive === true && document.deployments[1].versionNumber === 1 && document.deployments[1].isActive === false' "publish response did not contain two versions with version 2 active"
 
-artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_url")"
+artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_request_url")"
 assert_status "$artifact_status" 200 "fetch version 2 artifact"
 assert_contains "$artifact_body" acceptance-v2 "version 2 artifact"
 asset_body="$temporary_directory/logo.svg"
-asset_status="$(curl -sS -o "$asset_body" -w '%{http_code}' "${artifact_url}assets/logo.svg")"
+asset_status="$(curl -sS -o "$asset_body" -w '%{http_code}' "${artifact_request_url}assets/logo.svg")"
 assert_status "$asset_status" 200 "fetch nested ZIP asset"
 assert_contains "$asset_body" acceptance-logo "nested ZIP asset"
 
@@ -360,7 +361,7 @@ rollback_status="$(curl -sS -o "$rollback_body" -w '%{http_code}' \
   "$management_base_url/api/sites/$site_id/rollback")"
 assert_status "$rollback_status" 200 "rollback to version 1"
 assert_json "$rollback_body" "document.artifactUrl === '$artifact_url' && document.deployments.length === 2 && document.deployments.filter((deployment) => deployment.isActive).length === 1 && document.deployments.find((deployment) => deployment.id === '$version_one_id').isActive === true" "rollback did not activate only version 1 or preserve history"
-artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_url")"
+artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_request_url")"
 assert_status "$artifact_status" 200 "fetch rolled-back artifact"
 assert_contains "$artifact_body" acceptance-v1 "rolled-back artifact"
 
@@ -369,7 +370,7 @@ delete_status="$(curl -sS -o "$delete_body" -w '%{http_code}' \
   -X DELETE "$management_base_url/api/sites/$site_id")"
 assert_status "$delete_status" 204 "delete site"
 [[ ! -s "$delete_body" ]] || fail "delete response body was not empty"
-artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_url")"
+artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_request_url")"
 assert_status "$artifact_status" 404 "fetch deleted artifact URL"
 list_body="$temporary_directory/list.json"
 list_status="$(curl -sS -o "$list_body" -w '%{http_code}' "$management_base_url/api/sites")"

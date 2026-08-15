@@ -8,9 +8,12 @@ import { describe, expect, it } from "vitest";
 
 import { createApplicationResources } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
+import type { ServiceClock } from "../../src/domain/models.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
 import { openDatabase } from "../../src/repositories/database.js";
+import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
 import { PublishingService } from "../../src/services/publishing-service.js";
+import { SiteRetentionService } from "../../src/services/site-retention-service.js";
 import { FilesystemArtifactReader } from "../../src/storage/artifact-reader.js";
 import {
   type ArtifactStorage,
@@ -187,6 +190,126 @@ describe("publishing compensation", () => {
       await rm(rootDirectory, { recursive: true, force: true });
     }
   });
+
+  it("reconciles a retention-purge orphan after metadata deletion succeeds but artifact cleanup fails", async () => {
+    const rootDirectory = await mkdtemp(
+      path.join(tmpdir(), "retention-purge-reconciliation-"),
+    );
+    const dataDirectory = path.join(rootDirectory, "data");
+    const config = loadConfig(
+      {
+        NODE_ENV: "test",
+        APP_DATA_DIR: dataDirectory,
+        DEFAULT_SITE_RETENTION_DAYS: "1",
+      },
+      rootDirectory,
+    );
+    const clock = new MutableClock("2026-08-16T00:00:00.000Z");
+    const initialResources = await createApplicationResources(
+      config,
+      { migrationsDirectory },
+      { clock },
+    );
+    let restartedResources: Awaited<
+      ReturnType<typeof createApplicationResources>
+    > | null = null;
+
+    try {
+      const retentionService = new SiteRetentionService({
+        repository: initialResources.repository,
+        storage: new RemoveSiteFailureStorage(initialResources.storage),
+        queryService: initialResources.queryService,
+        mutationCoordinator: initialResources.mutationCoordinator,
+        clock,
+        logger: { warn: () => undefined, error: () => undefined },
+      });
+      const created = await initialResources.publishingService.createSite({
+        name: "Retention purge reconciliation integration",
+        slug: "retention-purge-reconciliation",
+        upload: htmlUpload("index.html", "retention orphan content"),
+      });
+      const artifactDirectory = path.join(
+        dataDirectory,
+        "artifacts",
+        created.id,
+      );
+      const artifactAccess = new ArtifactAccessService({
+        repository: initialResources.repository,
+        artifactReader: new FilesystemArtifactReader(dataDirectory),
+        clock,
+      });
+
+      clock.set("2026-08-17T00:00:00.000Z");
+      await expect(retentionService.sweep()).resolves.toEqual({
+        expiredSites: 1,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      });
+      expect(
+        initialResources.repository.findDetailById(created.id),
+      ).toMatchObject({
+        lifecycle: {
+          status: "expired",
+          expiredAt: "2026-08-17T00:00:00.000Z",
+          purgeAfter: "2026-08-20T00:00:00.000Z",
+        },
+      });
+
+      clock.set("2026-08-20T00:00:00.000Z");
+      await expect(retentionService.sweep()).resolves.toEqual({
+        expiredSites: 0,
+        purgedSites: 1,
+        artifactCleanupFailures: 1,
+      });
+      expect(initialResources.repository.findDetailById(created.id)).toBeNull();
+      expect(
+        initialResources.repository.findArtifactCandidateBySlug(
+          "retention-purge-reconciliation",
+        ),
+      ).toBeNull();
+      await expect(
+        artifactAccess.resolve("retention-purge-reconciliation", ""),
+      ).resolves.toBeNull();
+      expect(
+        initialResources.database
+          .prepare("SELECT COUNT(*) AS count FROM sites WHERE id = ?")
+          .get(created.id),
+      ).toEqual({ count: 0 });
+      expect((await stat(artifactDirectory)).isDirectory()).toBe(true);
+
+      initialResources.database.close();
+      restartedResources = await createApplicationResources(
+        config,
+        { migrationsDirectory },
+        { clock },
+      );
+
+      expect(restartedResources.repository.findDetailById(created.id)).toBeNull();
+      expect(
+        restartedResources.repository.findArtifactCandidateBySlug(
+          "retention-purge-reconciliation",
+        ),
+      ).toBeNull();
+      await expect(stat(artifactDirectory)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const restartedArtifactAccess = new ArtifactAccessService({
+        repository: restartedResources.repository,
+        artifactReader: new FilesystemArtifactReader(dataDirectory),
+        clock,
+      });
+      await expect(
+        restartedArtifactAccess.resolve("retention-purge-reconciliation", ""),
+      ).resolves.toBeNull();
+    } finally {
+      if (restartedResources !== null) {
+        restartedResources.database.close();
+      } else if (initialResources.database.open) {
+        initialResources.database.close();
+      }
+      await rm(rootDirectory, { recursive: true, force: true });
+    }
+  });
 });
 
 class RemoveSiteFailureStorage implements ArtifactStorage {
@@ -218,6 +341,22 @@ class RemoveSiteFailureStorage implements ArtifactStorage {
 
   reconcile(referencedDeployments: ReadonlySet<string>): Promise<void> {
     return this.delegate.reconcile(referencedDeployments);
+  }
+}
+
+class MutableClock implements ServiceClock {
+  #current: Date;
+
+  public constructor(timestamp: string) {
+    this.#current = new Date(timestamp);
+  }
+
+  public now(): Date {
+    return new Date(this.#current);
+  }
+
+  public set(timestamp: string): void {
+    this.#current = new Date(timestamp);
   }
 }
 

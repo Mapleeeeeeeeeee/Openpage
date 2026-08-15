@@ -9,7 +9,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,7 +38,8 @@ type ZipEntry = {
 
 type RetentionHarness = {
   application: Application;
-  artifactBaseUrl: string;
+  artifactOrigin: string;
+  artifactPublicBaseUrl: string;
   clock: MutableClock;
   dataDirectory: string;
   managementBaseUrl: string;
@@ -212,7 +213,9 @@ describe("site retention lifecycle journeys", () => {
     const assetUrl = new URL("assets/logo.svg", created.artifactUrl);
 
     harness.clock.set("2026-08-16T00:10:00.000Z");
-    const redirect = await fetch(unslashedUrl, { redirect: "manual" });
+    const redirect = await fetch(artifactRequestUrl(harness, unslashedUrl), {
+      redirect: "manual",
+    });
     expect(redirect.status).toBe(308);
     expect(redirect.headers.get("location")).toBe("/s/retention-access/");
     expect(await redirect.text()).toContain("/s/retention-access/");
@@ -223,8 +226,25 @@ describe("site retention lifecycle journeys", () => {
       "2026-08-30T00:10:00.000Z",
     );
 
+    harness.clock.set("2026-08-16T00:15:00.000Z");
+    const redirectHead = await fetch(
+      artifactRequestUrl(harness, unslashedUrl),
+      { method: "HEAD", redirect: "manual" },
+    );
+    expect(redirectHead.status).toBe(308);
+    expect(redirectHead.headers.get("location")).toBe(
+      "/s/retention-access/",
+    );
+    expect(await redirectHead.text()).toBe("");
+    await expectActiveLifecycle(
+      harness,
+      created.id,
+      "2026-08-16T00:15:00.000Z",
+      "2026-08-30T00:15:00.000Z",
+    );
+
     harness.clock.set("2026-08-16T00:20:00.000Z");
-    const html = await fetch(created.artifactUrl);
+    const html = await fetch(artifactRequestUrl(harness, created.artifactUrl));
     expect(html.status).toBe(200);
     expect(await html.text()).toBe(
       '<!doctype html><p>nested-retention</p><img src="assets/logo.svg">',
@@ -237,7 +257,7 @@ describe("site retention lifecycle journeys", () => {
     );
 
     harness.clock.set("2026-08-16T00:30:00.000Z");
-    const asset = await fetch(assetUrl);
+    const asset = await fetch(artifactRequestUrl(harness, assetUrl));
     expect(asset.status).toBe(200);
     expect(await asset.text()).toBe(
       '<svg xmlns="http://www.w3.org/2000/svg"><text>nested-logo</text></svg>',
@@ -250,7 +270,9 @@ describe("site retention lifecycle journeys", () => {
     );
 
     harness.clock.set("2026-08-16T00:40:00.000Z");
-    const assetHead = await fetch(assetUrl, { method: "HEAD" });
+    const assetHead = await fetch(artifactRequestUrl(harness, assetUrl), {
+      method: "HEAD",
+    });
     expect(assetHead.status).toBe(200);
     expect(assetHead.headers.get("content-type")).toBe(
       "image/svg+xml; charset=utf-8",
@@ -265,7 +287,10 @@ describe("site retention lifecycle journeys", () => {
 
     harness.clock.set("2026-08-16T00:50:00.000Z");
     const missing = await fetch(
-      new URL("assets/missing.svg", created.artifactUrl),
+      artifactRequestUrl(
+        harness,
+        new URL("assets/missing.svg", created.artifactUrl),
+      ),
     );
     expect(missing.status).toBe(404);
     expect(await missing.text()).toBe("");
@@ -275,7 +300,10 @@ describe("site retention lifecycle journeys", () => {
 
     harness.clock.set("2026-08-16T01:00:00.000Z");
     const missingHead = await fetch(
-      new URL("assets/missing.svg", created.artifactUrl),
+      artifactRequestUrl(
+        harness,
+        new URL("assets/missing.svg", created.artifactUrl),
+      ),
       { method: "HEAD" },
     );
     expect(missingHead.status).toBe(404);
@@ -367,7 +395,10 @@ describe("site retention lifecycle journeys", () => {
     ];
     for (const method of ["GET", "HEAD"] as const) {
       for (const url of artifactUrls) {
-        const response = await fetch(url, { method, redirect: "manual" });
+        const response = await fetch(artifactRequestUrl(harness, url), {
+          method,
+          redirect: "manual",
+        });
         expect(response.status).toBe(404);
         expect(await response.text()).toBe("");
       }
@@ -481,7 +512,9 @@ describe("site retention lifecycle journeys", () => {
       lastActivityAt: "2026-08-20T00:09:59.999Z",
       expiresAt: "2026-08-21T00:09:59.999Z",
     });
-    const restoredArtifact = await fetch(restored.artifactUrl);
+    const restoredArtifact = await fetch(
+      artifactRequestUrl(harness, restored.artifactUrl),
+    );
     expect(restoredArtifact.status).toBe(200);
     expect(await restoredArtifact.text()).toBe(
       "<!doctype html><p>restore-version-two</p>",
@@ -575,7 +608,7 @@ describe("site retention lifecycle journeys", () => {
       updated.artifactUrl,
       new URL("assets/old.json", updated.artifactUrl).toString(),
     ]) {
-      const response = await fetch(url);
+      const response = await fetch(artifactRequestUrl(harness, url));
       expect(response.status).toBe(404);
       expect(await response.text()).toBe("");
     }
@@ -599,7 +632,9 @@ describe("site retention lifecycle journeys", () => {
     expect((await listSites(harness)).filter((site) => site.slug === recreated.slug)).toEqual([
       expect.objectContaining({ id: recreated.id }),
     ]);
-    const recreatedArtifact = await fetch(recreated.artifactUrl);
+    const recreatedArtifact = await fetch(
+      artifactRequestUrl(harness, recreated.artifactUrl),
+    );
     expect(recreatedArtifact.status).toBe(200);
     expect(await recreatedArtifact.text()).toBe(
       "<!doctype html><p>new-unrelated-content</p>",
@@ -619,26 +654,26 @@ async function startHarness(): Promise<RetentionHarness> {
     path.join(webDistributionDirectory, "index.html"),
     "<!doctype html><p>retention journey dashboard</p>",
   );
-  const [managementPort, artifactPort] = await Promise.all([
-    findAvailablePort(),
-    findAvailablePort(),
-  ]);
-  const managementBaseUrl = `http://127.0.0.1:${managementPort}`;
-  const artifactBaseUrl = `http://127.0.0.1:${artifactPort}`;
-  const config = loadConfig(
+  const artifactPublicBaseUrl = "http://artifacts.example.test:3001";
+  const loadedConfig = loadConfig(
     {
       NODE_ENV: "production",
       APP_DATA_DIR: dataDirectory,
       MANAGEMENT_HOST: "127.0.0.1",
-      MANAGEMENT_PORT: String(managementPort),
-      MANAGEMENT_PUBLIC_URL: `http://localhost:${managementPort}`,
+      MANAGEMENT_PORT: "3000",
+      MANAGEMENT_PUBLIC_URL: "http://management.example.test:3000",
       ARTIFACT_HOST: "127.0.0.1",
-      ARTIFACT_PORT: String(artifactPort),
-      ARTIFACT_PUBLIC_BASE_URL: artifactBaseUrl,
+      ARTIFACT_PORT: "3001",
+      ARTIFACT_PUBLIC_BASE_URL: artifactPublicBaseUrl,
       RETENTION_SWEEP_INTERVAL_SECONDS: "86400",
     },
     rootDirectory,
   );
+  const config = {
+    ...loadedConfig,
+    managementPort: 0,
+    artifactPort: 0,
+  };
   const paths: ApplicationPaths = {
     migrationsDirectory,
     webDistributionDirectory,
@@ -649,16 +684,23 @@ async function startHarness(): Promise<RetentionHarness> {
     retentionTimer: new InertSchedulerTimer(),
     retentionLogger: new SilentRetentionLogger(),
   });
+  await application.start();
+  const managementBaseUrl = listenerOrigin(
+    application.managementServer.server.address(),
+  );
+  const artifactOrigin = listenerOrigin(
+    application.artifactServer.server.address(),
+  );
   const harness: RetentionHarness = {
     application,
-    artifactBaseUrl,
+    artifactOrigin,
+    artifactPublicBaseUrl,
     clock,
     dataDirectory,
     managementBaseUrl,
     rootDirectory,
   };
   openHarnesses.add(harness);
-  await application.start();
   return harness;
 }
 
@@ -711,7 +753,7 @@ async function createSite(
   expect(response.status).toBe(201);
   const created = siteDetailResponseSchema.parse(await response.json());
   expect(created.artifactUrl).toBe(
-    `${harness.artifactBaseUrl}/s/${slug}/`,
+    `${harness.artifactPublicBaseUrl}/s/${slug}/`,
   );
   return created;
 }
@@ -898,26 +940,23 @@ function databaseCount(
   return row.count;
 }
 
-async function findAvailablePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        server.close();
-        reject(new Error("Could not allocate an ephemeral TCP port"));
-        return;
-      }
-      server.close((error) => {
-        if (error !== undefined) {
-          reject(error);
-          return;
-        }
-        resolve(address.port);
-      });
-    });
-  });
+function listenerOrigin(address: string | AddressInfo | null): string {
+  if (address === null || typeof address === "string") {
+    throw new Error("Expected the test server to listen on a TCP address");
+  }
+  return `http://127.0.0.1:${address.port}`;
+}
+
+function artifactRequestUrl(
+  harness: RetentionHarness,
+  publicUrl: string | URL,
+): URL {
+  const parsed = new URL(publicUrl);
+  expect(parsed.origin).toBe(harness.artifactPublicBaseUrl);
+  return new URL(
+    `${parsed.pathname}${parsed.search}${parsed.hash}`,
+    harness.artifactOrigin,
+  );
 }
 
 class MutableClock implements ServiceClock {

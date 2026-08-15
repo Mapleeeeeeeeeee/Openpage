@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -179,6 +179,131 @@ describe("runtime composition", () => {
       expect(timer.lastIntervalMilliseconds).toBe(60_000);
     } finally {
       await application.close();
+    }
+  });
+
+  it("drives expiry and permanent purge through periodic scheduler ticks in the real application", async () => {
+    const fixture = await createFixture({
+      defaultSiteRetentionDays: 1,
+      useEphemeralPorts: true,
+    });
+    const clock = new MutableClock("2026-08-16T00:00:00.000Z");
+    const expiryTimer = new ManualSchedulerTimer();
+    const application = await createApplication(fixture.config, fixture.paths, {
+      clock,
+      retentionTimer: expiryTimer,
+    });
+    const site = await application.publishingService.createSite({
+      name: "Periodic lifecycle fixture",
+      slug: "periodic-lifecycle-fixture",
+      upload: {
+        filename: "index.html",
+        stream: Readable.from("<h1>retained during grace</h1>"),
+      },
+    });
+    const artifactDirectory = path.join(
+      fixture.config.dataDirectory,
+      "artifacts",
+      site.id,
+    );
+
+    try {
+      await application.start();
+      clock.set("2026-08-17T00:00:00.000Z");
+      expiryTimer.fire();
+      await application.retentionScheduler.stop();
+
+      const expiredDetail = await application.managementServer.inject({
+        method: "GET",
+        url: `/api/sites/${site.id}`,
+      });
+      expect(expiredDetail.statusCode).toBe(200);
+      expect(expiredDetail.json()).toMatchObject({
+        id: site.id,
+        retention: { mode: "finite", days: 1 },
+        lifecycle: {
+          status: "expired",
+          lastActivityAt: "2026-08-16T00:00:00.000Z",
+          expiredAt: "2026-08-17T00:00:00.000Z",
+          purgeAfter: "2026-08-20T00:00:00.000Z",
+        },
+      });
+      const expiredArtifact = await application.artifactServer.inject({
+        method: "GET",
+        url: "/s/periodic-lifecycle-fixture/",
+      });
+      expect(expiredArtifact.statusCode).toBe(404);
+      expect(expiredArtifact.body).toBe("");
+      expect((await stat(artifactDirectory)).isDirectory()).toBe(true);
+      expect(
+        await readFile(
+          path.join(artifactDirectory, site.activeDeploymentId, "index.html"),
+          "utf8",
+        ),
+      ).toBe("<h1>retained during grace</h1>");
+    } finally {
+      await application.close();
+    }
+
+    const purgeTimer = new ManualSchedulerTimer();
+    const restartedApplication = await createApplication(
+      fixture.config,
+      fixture.paths,
+      { clock, retentionTimer: purgeTimer },
+    );
+    try {
+      await restartedApplication.start();
+      expect(
+        restartedApplication.queryService.getSite(site.id).lifecycle.status,
+      ).toBe("expired");
+
+      clock.set("2026-08-20T00:00:00.000Z");
+      purgeTimer.fire();
+      await restartedApplication.retentionScheduler.stop();
+
+      const purgedDetail = await restartedApplication.managementServer.inject({
+        method: "GET",
+        url: `/api/sites/${site.id}`,
+      });
+      expect(purgedDetail.statusCode).toBe(404);
+      expect(
+        restartedApplication.repository.findDetailById(site.id),
+      ).toBeNull();
+      expect(
+        restartedApplication.database
+          .prepare("SELECT COUNT(*) AS count FROM sites WHERE id = ?")
+          .get(site.id),
+      ).toEqual({ count: 0 });
+      expect(
+        restartedApplication.database
+          .prepare(
+            "SELECT COUNT(*) AS count FROM site_retention WHERE site_id = ?",
+          )
+          .get(site.id),
+      ).toEqual({ count: 0 });
+      expect(
+        restartedApplication.database
+          .prepare(
+            "SELECT COUNT(*) AS count FROM deployments WHERE site_id = ?",
+          )
+          .get(site.id),
+      ).toEqual({ count: 0 });
+      expect(
+        restartedApplication.repository.findArtifactCandidateBySlug(
+          "periodic-lifecycle-fixture",
+        ),
+      ).toBeNull();
+      const purgedArtifact = await restartedApplication.artifactServer.inject({
+        method: "GET",
+        url: "/s/periodic-lifecycle-fixture/",
+      });
+      expect(purgedArtifact.statusCode).toBe(404);
+      expect(purgedArtifact.body).toBe("");
+      await expect(stat(artifactDirectory)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await restartedApplication.close();
     }
   });
 

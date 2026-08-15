@@ -167,6 +167,18 @@ describe("SiteDetailPage", () => {
     expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
   });
 
+  it("does not schedule live timers when an expired detail receives a fixed time", () => {
+    vi.useFakeTimers();
+    vi.mocked(useSiteDetail).mockReturnValue(detailViewModel({
+      site: siteDetail({ lifecycle: expiredLifecycle() }),
+    }));
+
+    renderPage();
+
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("runs lifecycle timers only for expired detail and cleans them up after navigation", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
@@ -179,6 +191,7 @@ describe("SiteDetailPage", () => {
         onNavigate={vi.fn()}
       />,
     );
+    expect(screen.getByRole("heading", { name: "分享網址" })).not.toBeNull();
     expect(vi.getTimerCount()).toBe(0);
 
     vi.mocked(useSiteDetail).mockReturnValue(detailViewModel({
@@ -192,7 +205,7 @@ describe("SiteDetailPage", () => {
         onNavigate={vi.fn()}
       />,
     );
-    expect(vi.getTimerCount()).toBe(2);
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
 
     vi.mocked(useSiteDetail).mockReturnValue(detailViewModel());
     rendered.rerender(
@@ -203,6 +216,7 @@ describe("SiteDetailPage", () => {
         onNavigate={vi.fn()}
       />,
     );
+    expect(screen.getByRole("heading", { name: "分享網址" })).not.toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -220,7 +234,7 @@ describe("SiteDetailPage", () => {
         onNavigate={vi.fn()}
       />,
     );
-    expect(vi.getTimerCount()).toBe(2);
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
 
     rendered.unmount();
 

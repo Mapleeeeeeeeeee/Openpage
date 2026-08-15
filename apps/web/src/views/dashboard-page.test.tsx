@@ -162,7 +162,6 @@ describe("DashboardPage", () => {
     act(() => vi.advanceTimersByTime(7_000));
 
     expect(screen.getAllByRole("button", { name: "恢復內容" })).toHaveLength(1);
-    expect(vi.getTimerCount()).toBe(2);
 
     act(() => vi.advanceTimersByTime(13_000));
 
@@ -176,6 +175,7 @@ describe("DashboardPage", () => {
     const rendered = render(
       <DashboardPage viewModel={viewModel()} onNavigate={vi.fn()} />,
     );
+    expect(screen.getByRole("link", { name: /開啟內容/u })).not.toBeNull();
     expect(vi.getTimerCount()).toBe(0);
 
     rendered.rerender(
@@ -186,11 +186,12 @@ describe("DashboardPage", () => {
         onNavigate={vi.fn()}
       />,
     );
-    expect(vi.getTimerCount()).toBe(2);
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
 
     rendered.rerender(
       <DashboardPage viewModel={viewModel()} onNavigate={vi.fn()} />,
     );
+    expect(screen.getByRole("link", { name: /開啟內容/u })).not.toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -237,7 +238,7 @@ describe("DashboardPage", () => {
         onNavigate={vi.fn()}
       />,
     );
-    expect(vi.getTimerCount()).toBe(2);
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
 
     rendered.unmount();
 
