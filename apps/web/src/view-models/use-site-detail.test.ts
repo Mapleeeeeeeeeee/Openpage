@@ -6,8 +6,10 @@ import {
   FIRST_DEPLOYMENT_ID,
   SECOND_DEPLOYMENT_ID,
   SITE_ID,
+  activeLifecycle,
   deferred,
   deployment,
+  expiredLifecycle,
   siteDetail,
 } from "../test-fixtures.js";
 import { useSiteDetail } from "./use-site-detail.js";
@@ -55,6 +57,7 @@ describe("useSiteDetail", () => {
       duplicateResult = result.current.publish(artifact);
     });
     expect(result.current.isPublishing).toBe(true);
+    expect(result.current.pendingMutation).toEqual({ kind: "publish" });
     await expect(duplicateResult).resolves.toBe(false);
     publishing.resolve(updated);
     await act(async () => firstResult);
@@ -62,6 +65,7 @@ describe("useSiteDetail", () => {
     expect(api.publishDeployment).toHaveBeenCalledTimes(1);
     expect(result.current.site).toEqual(updated);
     expect(result.current.isPublishing).toBe(false);
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("rolls back using the server-provided active markers", async () => {
@@ -87,6 +91,10 @@ describe("useSiteDetail", () => {
       rollbackResult = result.current.rollback(FIRST_DEPLOYMENT_ID);
     });
     expect(result.current.rollingBackDeploymentId).toBe(FIRST_DEPLOYMENT_ID);
+    expect(result.current.pendingMutation).toEqual({
+      kind: "rollback",
+      deploymentId: FIRST_DEPLOYMENT_ID,
+    });
     await expect(result.current.publish(new File(["v3"], "v3.html"))).resolves.toBe(
       false,
     );
@@ -318,6 +326,158 @@ describe("useSiteDetail", () => {
 
     expect(result.current.site).toEqual(rolledBack);
   });
+
+  it("updates retention and replaces the detail with the exact server response", async () => {
+    const api = fakeApi();
+    const update = deferred<ReturnType<typeof siteDetail>>();
+    const updated = siteDetail({
+      retention: { mode: "finite", days: 30 },
+      lifecycle: activeLifecycle({
+        lastActivityAt: "2026-08-16T09:00:00.000Z",
+        expiresAt: "2026-09-15T09:00:00.000Z",
+      }),
+    });
+    api.getSite.mockResolvedValue(siteDetail());
+    api.updateRetention.mockReturnValue(update.promise);
+    const { result } = renderHook(() => useSiteDetail(SITE_ID, api));
+    await waitFor(() => expect(result.current.site).toEqual(siteDetail()));
+
+    let updateResult!: Promise<boolean>;
+    act(() => {
+      updateResult = result.current.updateRetention({ mode: "finite", days: 30 });
+    });
+    expect(result.current.pendingMutation).toEqual({ kind: "retention" });
+    update.resolve(updated);
+    await act(async () => updateResult);
+
+    expect(result.current.site).toEqual(updated);
+    expect(result.current.pendingMutation).toBeNull();
+    expect(result.current.error).toBeNull();
+  });
+
+  it("restores an expired detail without deriving a second lifecycle state", async () => {
+    const expired = siteDetail({ lifecycle: expiredLifecycle() });
+    const restored = siteDetail({
+      lifecycle: activeLifecycle({
+        lastActivityAt: "2026-08-16T09:00:00.000Z",
+        expiresAt: "2026-08-30T09:00:00.000Z",
+      }),
+    });
+    const restoration = deferred<typeof restored>();
+    const api = fakeApi();
+    api.getSite.mockResolvedValue(expired);
+    api.restore.mockReturnValue(restoration.promise);
+    const { result } = renderHook(() => useSiteDetail(SITE_ID, api));
+    await waitFor(() => expect(result.current.site).toEqual(expired));
+
+    let restoreResult!: Promise<boolean>;
+    act(() => {
+      restoreResult = result.current.restore();
+    });
+    expect(result.current.pendingMutation).toEqual({ kind: "restore" });
+    restoration.resolve(restored);
+    await act(async () => restoreResult);
+
+    expect(result.current.site).toEqual(restored);
+    expect(result.current.site?.lifecycle.status).toBe("active");
+    expect(result.current.pendingMutation).toBeNull();
+  });
+
+  it("prevents every other mutation while a retention update is pending", async () => {
+    const api = fakeApi();
+    const update = deferred<ReturnType<typeof siteDetail>>();
+    api.getSite.mockResolvedValue(siteDetail());
+    api.updateRetention.mockReturnValue(update.promise);
+    const { result } = renderHook(() => useSiteDetail(SITE_ID, api));
+    await waitFor(() => expect(result.current.site).toEqual(siteDetail()));
+
+    let updateResult!: Promise<boolean>;
+    act(() => {
+      updateResult = result.current.updateRetention({ mode: "forever" });
+    });
+    const blockedResults = await Promise.all([
+      result.current.publish(new File(["v2"], "v2.html")),
+      result.current.rollback(FIRST_DEPLOYMENT_ID),
+      result.current.restore(),
+      result.current.updateRetention({ mode: "finite", days: 7 }),
+    ]);
+
+    expect(blockedResults).toEqual([false, false, false, false]);
+    expect(result.current.pendingMutation).toEqual({ kind: "retention" });
+    update.resolve(siteDetail({
+      retention: { mode: "forever" },
+      lifecycle: activeLifecycle({ expiresAt: null }),
+    }));
+    await act(async () => updateResult);
+    expect(result.current.pendingMutation).toBeNull();
+  });
+
+  it("keeps the prior detail and surfaces the API error when restore fails", async () => {
+    const expired = siteDetail({ lifecycle: expiredLifecycle() });
+    const restoreError = new Error("restore failed");
+    const api = fakeApi();
+    api.getSite.mockResolvedValue(expired);
+    api.restore.mockRejectedValue(restoreError);
+    const { result } = renderHook(() => useSiteDetail(SITE_ID, api));
+    await waitFor(() => expect(result.current.site).toEqual(expired));
+
+    const restored = await act(async () => result.current.restore());
+
+    expect(restored).toBe(false);
+    expect(result.current.site).toEqual(expired);
+    expect(result.current.error).toEqual({
+      message: "發生未預期的錯誤",
+      originalError: restoreError,
+    });
+    expect(result.current.pendingMutation).toBeNull();
+  });
+
+  it("does not apply a restore response after navigating to another site", async () => {
+    const expired = siteDetail({ lifecycle: expiredLifecycle() });
+    const restoration = deferred<ReturnType<typeof siteDetail>>();
+    const newSiteId = "49c74efc-85fe-4edf-bba7-f96b13f92eab";
+    const newSite = siteDetail({ id: newSiteId, name: "Release Notes" });
+    const api = fakeApi();
+    api.getSite
+      .mockResolvedValueOnce(expired)
+      .mockResolvedValueOnce(newSite);
+    api.restore.mockReturnValue(restoration.promise);
+    const { result, rerender } = renderHook(
+      ({ siteId }) => useSiteDetail(siteId, api),
+      { initialProps: { siteId: SITE_ID } },
+    );
+    await waitFor(() => expect(result.current.site).toEqual(expired));
+
+    let restoreResult!: Promise<boolean>;
+    act(() => {
+      restoreResult = result.current.restore();
+    });
+    rerender({ siteId: newSiteId });
+    await waitFor(() => expect(result.current.site).toEqual(newSite));
+    restoration.resolve(siteDetail());
+    await act(async () => restoreResult);
+
+    expect(result.current.site).toEqual(newSite);
+    expect(result.current.pendingMutation).toBeNull();
+  });
+
+  it("does not apply a retention response after unmount", async () => {
+    const update = deferred<ReturnType<typeof siteDetail>>();
+    const api = fakeApi();
+    api.getSite.mockResolvedValue(siteDetail());
+    api.updateRetention.mockReturnValue(update.promise);
+    const { result, unmount } = renderHook(() => useSiteDetail(SITE_ID, api));
+    await waitFor(() => expect(result.current.site).toEqual(siteDetail()));
+
+    let updateResult!: Promise<boolean>;
+    act(() => {
+      updateResult = result.current.updateRetention({ mode: "finite", days: 30 });
+    });
+    unmount();
+    update.resolve(siteDetail({ retention: { mode: "finite", days: 30 } }));
+
+    await expect(updateResult).resolves.toBe(true);
+  });
 });
 
 function fakeApi() {
@@ -327,6 +487,8 @@ function fakeApi() {
     getSite: vi.fn<SiteApi["getSite"]>(),
     publishDeployment: vi.fn<SiteApi["publishDeployment"]>(),
     rollback: vi.fn<SiteApi["rollback"]>(),
+    updateRetention: vi.fn<SiteApi["updateRetention"]>(),
+    restore: vi.fn<SiteApi["restore"]>(),
     deleteSite: vi.fn<SiteApi["deleteSite"]>(),
   };
 }

@@ -3,12 +3,14 @@ import { useId, useState } from "react";
 type CreateUploadFormProps = {
   mode: "create";
   isBusy: boolean;
+  isDisabled?: boolean;
   onSubmit(input: { name: string; slug: string; artifact: File }): Promise<unknown>;
 };
 
 type UpdateUploadFormProps = {
   mode: "update";
   isBusy: boolean;
+  isDisabled?: boolean;
   onSubmit(artifact: File): Promise<unknown>;
 };
 
@@ -36,7 +38,7 @@ export function UploadForm(props: UploadFormProps): React.JSX.Element {
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (artifact === null) return;
+    if (props.isBusy || props.isDisabled || artifact === null) return;
 
     if (props.mode === "create") {
       await props.onSubmit({ name: name.trim(), slug, artifact });
@@ -55,6 +57,7 @@ export function UploadForm(props: UploadFormProps): React.JSX.Element {
             <input
               id={nameInputId}
               autoComplete="off"
+              disabled={props.isDisabled}
               maxLength={120}
               name="name"
               placeholder="例如：設計系統指南"
@@ -75,6 +78,7 @@ export function UploadForm(props: UploadFormProps): React.JSX.Element {
                 id={slugInputId}
                 aria-describedby="slug-help"
                 autoComplete="off"
+                disabled={props.isDisabled}
                 maxLength={63}
                 name="slug"
                 pattern="[a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?"
@@ -106,6 +110,7 @@ export function UploadForm(props: UploadFormProps): React.JSX.Element {
           id={fileInputId}
           accept=".html,.zip,text/html,application/zip"
           className="sr-only"
+          disabled={props.isDisabled}
           name="artifact"
           required
           type="file"
@@ -126,7 +131,7 @@ export function UploadForm(props: UploadFormProps): React.JSX.Element {
       <div className="form-actions">
         <button
           className="button button--primary"
-          disabled={props.isBusy || artifact === null}
+          disabled={props.isBusy || props.isDisabled || artifact === null}
           type="submit"
         >
           {props.isBusy ? "發布中…" : props.mode === "create" ? "建立並發布" : "發布新版本"}

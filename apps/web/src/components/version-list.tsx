@@ -6,19 +6,27 @@ import { formatBytes } from "./upload-form.js";
 
 type VersionListProps = {
   deployments: DeploymentResponse[];
+  isDisabled?: boolean;
   rollingBackDeploymentId: string | null;
   onRollback(deploymentId: string): Promise<boolean>;
 };
 
 export function VersionList({
   deployments,
+  isDisabled = false,
   rollingBackDeploymentId,
   onRollback,
 }: VersionListProps): React.JSX.Element {
   const [selectedDeployment, setSelectedDeployment] = useState<DeploymentResponse | null>(null);
 
   const confirmRollback = async (): Promise<void> => {
-    if (selectedDeployment === null) return;
+    if (
+      selectedDeployment === null ||
+      isDisabled ||
+      rollingBackDeploymentId !== null
+    ) {
+      return;
+    }
     const succeeded = await onRollback(selectedDeployment.id);
     if (succeeded) setSelectedDeployment(null);
   };
@@ -43,7 +51,11 @@ export function VersionList({
             <time dateTime={deployment.createdAt}>{formatDate(deployment.createdAt)}</time>
             <button
               className="button button--quiet"
-              disabled={deployment.isActive || rollingBackDeploymentId !== null}
+              disabled={
+                isDisabled ||
+                deployment.isActive ||
+                rollingBackDeploymentId !== null
+              }
               type="button"
               onClick={() => setSelectedDeployment(deployment)}
             >
@@ -56,7 +68,9 @@ export function VersionList({
         <ConfirmationDialog
           confirmLabel={`切換至 v${selectedDeployment.versionNumber}`}
           description="固定網址會立即顯示這個版本，其他版本仍會保留。"
-          isBusy={rollingBackDeploymentId === selectedDeployment.id}
+          isBusy={
+            isDisabled || rollingBackDeploymentId === selectedDeployment.id
+          }
           title={`要切換至 v${selectedDeployment.versionNumber} 嗎？`}
           onCancel={() => setSelectedDeployment(null)}
           onConfirm={() => void confirmRollback()}

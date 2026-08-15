@@ -4,13 +4,26 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError, type SiteApi } from "../api/site-api.js";
 import {
   SITE_ID,
+  activeLifecycle,
   deferred,
+  expiredLifecycle,
   siteDetail,
   siteSummary,
 } from "../test-fixtures.js";
 import { useDashboard } from "./use-dashboard.js";
 
 describe("useDashboard", () => {
+  it("keeps expired sites in the owner list", async () => {
+    const expiredSite = siteSummary({ lifecycle: expiredLifecycle() });
+    const api = fakeApi();
+    api.listSites.mockResolvedValue({ sites: [expiredSite] });
+
+    const { result } = renderHook(() => useDashboard(api));
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.sites).toEqual([expiredSite]);
+  });
+
   it("loads the current sites on mount", async () => {
     const api = fakeApi();
     api.listSites.mockResolvedValue({ sites: [siteSummary()] });
@@ -247,6 +260,110 @@ describe("useDashboard", () => {
     expect(result.current.sites).toEqual([]);
     expect(result.current.isLoading).toBe(false);
   });
+
+  it("restores an expired site once and replaces its list entry with the server state", async () => {
+    const expiredSite = siteSummary({ lifecycle: expiredLifecycle() });
+    const restoredLifecycle = activeLifecycle({
+      lastActivityAt: "2026-08-16T09:00:00.000Z",
+      expiresAt: "2026-08-30T09:00:00.000Z",
+    });
+    const restoredDetail = siteDetail({ lifecycle: restoredLifecycle });
+    const restoration = deferred<typeof restoredDetail>();
+    const api = fakeApi();
+    api.listSites.mockResolvedValue({ sites: [expiredSite] });
+    api.restore.mockReturnValue(restoration.promise);
+    const { result } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.sites).toEqual([expiredSite]));
+
+    let firstResult!: Promise<boolean>;
+    let duplicateResult!: Promise<boolean>;
+    act(() => {
+      firstResult = result.current.restore(SITE_ID);
+      duplicateResult = result.current.restore(SITE_ID);
+    });
+    expect(result.current.restoringSiteId).toBe(SITE_ID);
+    await expect(duplicateResult).resolves.toBe(false);
+    restoration.resolve(restoredDetail);
+    await act(async () => firstResult);
+
+    expect(result.current.sites).toEqual([
+      siteSummary({ lifecycle: restoredLifecycle }),
+    ]);
+    expect(result.current.restoringSiteId).toBeNull();
+    expect(result.current.error).toBeNull();
+  });
+
+  it("keeps the expired list entry when restore fails", async () => {
+    const expiredSite = siteSummary({ lifecycle: expiredLifecycle() });
+    const conflict = new ApiError(
+      "Site 尚未過期",
+      409,
+      "SITE_NOT_EXPIRED",
+      null,
+    );
+    const api = fakeApi();
+    api.listSites.mockResolvedValue({ sites: [expiredSite] });
+    api.restore.mockRejectedValue(conflict);
+    const { result } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.sites).toEqual([expiredSite]));
+
+    await act(async () => result.current.restore(SITE_ID));
+
+    expect(result.current.sites).toEqual([expiredSite]);
+    expect(result.current.error).toEqual({
+      message: "Site 尚未過期",
+      originalError: conflict,
+    });
+    expect(result.current.restoringSiteId).toBeNull();
+  });
+
+  it("does not let an older list response undo a successful restore", async () => {
+    const expiredSite = siteSummary({ lifecycle: expiredLifecycle() });
+    const restored = siteDetail({
+      lifecycle: activeLifecycle({
+        lastActivityAt: "2026-08-16T09:00:00.000Z",
+        expiresAt: "2026-08-30T09:00:00.000Z",
+      }),
+    });
+    const olderRefresh = deferred<{ sites: ReturnType<typeof siteSummary>[] }>();
+    const api = fakeApi();
+    api.listSites
+      .mockResolvedValueOnce({ sites: [expiredSite] })
+      .mockReturnValueOnce(olderRefresh.promise);
+    api.restore.mockResolvedValue(restored);
+    const { result } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.sites).toEqual([expiredSite]));
+
+    let refreshResult!: Promise<void>;
+    act(() => {
+      refreshResult = result.current.refresh();
+    });
+    await act(async () => result.current.restore(SITE_ID));
+    olderRefresh.resolve({ sites: [expiredSite] });
+    await act(async () => refreshResult);
+
+    expect(result.current.sites[0]?.lifecycle).toEqual(restored.lifecycle);
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it("does not apply a restore response after the dashboard owner unmounts", async () => {
+    const expiredSite = siteSummary({ lifecycle: expiredLifecycle() });
+    const restoration = deferred<ReturnType<typeof siteDetail>>();
+    const api = fakeApi();
+    api.listSites.mockResolvedValue({ sites: [expiredSite] });
+    api.restore.mockReturnValue(restoration.promise);
+    const { result, unmount } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.sites).toEqual([expiredSite]));
+
+    let restoreResult!: Promise<boolean>;
+    act(() => {
+      restoreResult = result.current.restore(SITE_ID);
+    });
+    unmount();
+    restoration.resolve(siteDetail());
+
+    await expect(restoreResult).resolves.toBe(true);
+  });
 });
 
 function fakeApi() {
@@ -256,6 +373,8 @@ function fakeApi() {
     getSite: vi.fn<SiteApi["getSite"]>(),
     publishDeployment: vi.fn<SiteApi["publishDeployment"]>(),
     rollback: vi.fn<SiteApi["rollback"]>(),
+    updateRetention: vi.fn<SiteApi["updateRetention"]>(),
+    restore: vi.fn<SiteApi["restore"]>(),
     deleteSite: vi.fn<SiteApi["deleteSite"]>(),
   };
 }

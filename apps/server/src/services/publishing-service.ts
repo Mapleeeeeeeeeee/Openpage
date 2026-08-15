@@ -6,8 +6,10 @@ import {
   DeploymentNotFoundError,
   InvalidArtifactError,
   LimitExceededError,
+  SiteExpiredError,
   SiteNotFoundError,
   SlugConflictDomainError,
+  SystemSiteImmutableError,
 } from "../domain/errors.js";
 import type {
   CreateSiteInput,
@@ -130,7 +132,7 @@ export class PublishingService {
 
       await this.#promote(prepared, siteId, deploymentId);
       try {
-        const site = this.#repository.addAndActivateDeployment({
+        const result = this.#repository.addAndActivateDeployment({
           siteId,
           deploymentId,
           sourceKind: prepared.sourceKind,
@@ -140,9 +142,21 @@ export class PublishingService {
           createdAt: timestamp,
           updatedAt: timestamp,
         });
-        return this.#queries.mapDetail(site);
+        if (result.kind === "missing") {
+          throw new SiteNotFoundError(siteId);
+        }
+        if (result.kind === "expired") {
+          throw new SiteExpiredError(siteId);
+        }
+        return this.#queries.mapDetail(result.site);
       } catch (error: unknown) {
         await this.#compensatePromotedDeployment(siteId, deploymentId);
+        if (
+          error instanceof SiteNotFoundError ||
+          error instanceof SiteExpiredError
+        ) {
+          throw error;
+        }
         if (!this.#repository.exists(siteId)) {
           throw new SiteNotFoundError(siteId);
         }
@@ -157,28 +171,33 @@ export class PublishingService {
     siteId: string,
     deploymentId: string,
   ): Promise<SiteDetailResponse> {
-    if (!this.#repository.exists(siteId)) {
-      throw new SiteNotFoundError(siteId);
-    }
-
-    const site = this.#repository.activateDeployment(
-      siteId,
-      deploymentId,
-      this.#clock.now().toISOString(),
-    );
-    if (site !== null) {
-      return this.#queries.mapDetail(site);
-    }
-    if (!this.#repository.exists(siteId)) {
-      throw new SiteNotFoundError(siteId);
-    }
-    throw new DeploymentNotFoundError(siteId, deploymentId);
+    return await this.#mutationCoordinator.runExclusive(async () => {
+      const result = this.#repository.activateDeployment(
+        siteId,
+        deploymentId,
+        this.#clock.now().toISOString(),
+      );
+      if (result.kind === "updated") {
+        return this.#queries.mapDetail(result.site);
+      }
+      if (result.kind === "expired") {
+        throw new SiteExpiredError(siteId);
+      }
+      if (!this.#repository.exists(siteId)) {
+        throw new SiteNotFoundError(siteId);
+      }
+      throw new DeploymentNotFoundError(siteId, deploymentId);
+    });
   }
 
   public async deleteSite(siteId: string): Promise<void> {
     await this.#mutationCoordinator.runExclusive(async () => {
-      if (!this.#repository.delete(siteId)) {
+      const result = this.#repository.delete(siteId);
+      if (result.kind === "missing") {
         throw new SiteNotFoundError(siteId);
+      }
+      if (result.kind === "system") {
+        throw new SystemSiteImmutableError(siteId);
       }
 
       try {

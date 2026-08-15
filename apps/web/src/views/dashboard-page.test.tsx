@@ -1,19 +1,23 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEMO_SITE_IDENTITY } from "@static-html-publishing/contracts";
 
-import { SITE_ID, siteSummary } from "../test-fixtures.js";
+import { expiredLifecycle, SITE_ID, siteSummary } from "../test-fixtures.js";
 import type { DashboardViewModel } from "../view-models/use-dashboard.js";
 import { DashboardPage } from "./dashboard-page.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 function viewModel(overrides: Partial<DashboardViewModel> = {}): DashboardViewModel {
   return {
     sites: [siteSummary()], createdSite: null, error: null, isLoading: false,
     isCreating: false, deletingSiteId: null, refresh: vi.fn(), createSite: vi.fn(),
-    deleteSite: vi.fn().mockResolvedValue(true), ...overrides,
+    deleteSite: vi.fn().mockResolvedValue(true), restoringSiteId: null,
+    restore: vi.fn().mockResolvedValue(true), ...overrides,
   };
 }
 
@@ -23,6 +27,119 @@ describe("DashboardPage", () => {
     render(<DashboardPage viewModel={viewModel()} onNavigate={onNavigate} />);
     fireEvent.click(screen.getByRole("link", { name: /Handbook/u }));
     expect(onNavigate).toHaveBeenCalledWith(`/sites/${SITE_ID}`);
+  });
+
+  it("shows finite retention, activity, expiry, and the artifact action for an active site", () => {
+    render(
+      <DashboardPage
+        now={new Date("2026-08-16T08:30:00.000Z")}
+        viewModel={viewModel()}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("保留 14 天")).not.toBeNull();
+    expect(screen.getByText(/最後活動/u)).not.toBeNull();
+    expect(screen.getByText(/預計到期/u)).not.toBeNull();
+    expect(screen.getByText("使用中")).not.toBeNull();
+    expect(screen.getByRole("link", { name: /開啟內容/u })).not.toBeNull();
+  });
+
+  it("shows forever without an expiry countdown", () => {
+    render(
+      <DashboardPage
+        viewModel={viewModel({
+          sites: [siteSummary({
+            retention: { mode: "forever" },
+            lifecycle: {
+              status: "active",
+              lastActivityAt: "2026-08-14T08:30:00.000Z",
+              expiresAt: null,
+            },
+          })],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("永不過期")).not.toBeNull();
+    expect(screen.queryByText(/預計到期/u)).toBeNull();
+  });
+
+  it("offers restore before the purge deadline and never offers the artifact URL", () => {
+    const restore = vi.fn().mockResolvedValue(true);
+    render(
+      <DashboardPage
+        now={new Date("2026-08-16T08:30:00.000Z")}
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle: expiredLifecycle() })],
+          restore,
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("已過期")).not.toBeNull();
+    expect(screen.getByText(/永久刪除於/u)).not.toBeNull();
+    expect(screen.getByText("尚可恢復 1 天")).not.toBeNull();
+    expect(screen.queryByRole("link", { name: /開啟內容/u })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "恢復內容" }));
+    expect(restore).toHaveBeenCalledWith(SITE_ID);
+    expect(screen.getByRole("button", { name: "刪除" })).not.toBeNull();
+  });
+
+  it.each([
+    "2026-08-17T08:30:00.000Z",
+    "2026-08-17T08:30:00.001Z",
+  ])("waits for permanent deletion without restore at or after %s", (now) => {
+    render(
+      <DashboardPage
+        now={new Date(now)}
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle: expiredLifecycle() })],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("等待永久刪除")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
+    expect(screen.getByRole("button", { name: "刪除" })).not.toBeNull();
+  });
+
+  it("stops offering restore after the purge deadline passes while the page remains open", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
+    render(
+      <DashboardPage
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle: expiredLifecycle() })],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
+
+    act(() => vi.advanceTimersByTime(60_000));
+
+    expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
+    expect(screen.getByText("等待永久刪除")).not.toBeNull();
+  });
+
+  it("disables conflicting actions and announces restore progress", () => {
+    render(
+      <DashboardPage
+        now={new Date("2026-08-16T08:30:00.000Z")}
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle: expiredLifecycle() })],
+          restoringSiteId: SITE_ID,
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "恢復中…" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "刪除" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("requires visible confirmation before deleting", async () => {

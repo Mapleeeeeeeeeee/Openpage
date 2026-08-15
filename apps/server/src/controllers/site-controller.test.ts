@@ -17,8 +17,11 @@ import {
   DeploymentNotFoundError,
   InvalidArtifactError,
   LimitExceededError,
+  SiteExpiredError,
+  SiteNotExpiredError,
   SiteNotFoundError,
   SlugConflictDomainError,
+  SystemSiteImmutableError,
 } from "../domain/errors.js";
 import { DEFAULT_UPLOAD_POLICY } from "../storage/upload-policy.js";
 import { registerSiteController, type SiteControllerOptions } from "./site-controller.js";
@@ -26,6 +29,7 @@ import { registerSiteController, type SiteControllerOptions } from "./site-contr
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
 const CREATED_AT = "2026-08-14T04:00:00.000Z";
+const EXPIRES_AT = "2026-08-28T04:00:00.000Z";
 
 const siteDetail: SiteDetailResponse = {
   id: SITE_ID,
@@ -36,6 +40,12 @@ const siteDetail: SiteDetailResponse = {
   activeDeploymentId: DEPLOYMENT_ID,
   createdAt: CREATED_AT,
   updatedAt: CREATED_AT,
+  retention: { mode: "finite", days: 14 },
+  lifecycle: {
+    status: "active",
+    lastActivityAt: CREATED_AT,
+    expiresAt: EXPIRES_AT,
+  },
   deployments: [
     {
       id: DEPLOYMENT_ID,
@@ -67,10 +77,15 @@ function createServices(overrides: Partial<SiteControllerOptions> = {}) {
     listSites: vi.fn((): SiteListResponse => ({ sites: [siteDetail] })),
     getSite: vi.fn(() => siteDetail),
   } satisfies SiteControllerOptions["queryService"];
+  const retentionService = {
+    updatePolicy: vi.fn(async () => siteDetail),
+    restore: vi.fn(async () => siteDetail),
+  } satisfies SiteControllerOptions["retentionService"];
 
   return {
     publishingService,
     queryService,
+    retentionService,
     healthCheck: vi.fn(),
     maxUploadBytes: DEFAULT_UPLOAD_POLICY.maxUploadBytes,
     ...overrides,
@@ -202,6 +217,12 @@ describe("management API", () => {
           activeDeploymentId: DEPLOYMENT_ID,
           createdAt: CREATED_AT,
           updatedAt: CREATED_AT,
+          retention: { mode: "finite", days: 14 },
+          lifecycle: {
+            status: "active",
+            lastActivityAt: CREATED_AT,
+            expiresAt: EXPIRES_AT,
+          },
         },
       ],
     });
@@ -209,6 +230,205 @@ describe("management API", () => {
     expect(detailResponse.json()).toEqual(siteDetail);
     await app.close();
   });
+
+  it.each([
+    { policy: { mode: "finite", days: 1 }, name: "one day" },
+    { policy: { mode: "finite", days: 365 }, name: "365 days" },
+    { policy: { mode: "forever" }, name: "forever" },
+  ] as const)("updates retention to $name", async ({ policy }) => {
+    const services = createServices();
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "PATCH",
+      url: `/api/sites/${SITE_ID}/retention`,
+      headers: { "content-type": "application/json; charset=utf-8" },
+      payload: policy,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual(siteDetail);
+    expect(services.retentionService.updatePolicy).toHaveBeenCalledWith(
+      SITE_ID,
+      policy,
+    );
+    await app.close();
+  });
+
+  it.each([
+    { name: "zero days", payload: { mode: "finite", days: 0 } },
+    { name: "more than 365 days", payload: { mode: "finite", days: 366 } },
+    { name: "fractional days", payload: { mode: "finite", days: 1.5 } },
+    {
+      name: "an extra property",
+      payload: { mode: "finite", days: 14, extra: true },
+    },
+    { name: "days on forever", payload: { mode: "forever", days: 14 } },
+  ])("rejects retention with $name", async ({ payload }) => {
+    const services = createServices();
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "PATCH",
+      url: `/api/sites/${SITE_ID}/retention`,
+      headers: { "content-type": "application/json" },
+      payload,
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({
+      error: { code: "INVALID_INPUT", message: "Request input is invalid" },
+    });
+    expect(services.retentionService.updatePolicy).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it.each([
+    {
+      name: "malformed JSON",
+      request: {
+        headers: { "content-type": "application/json" },
+        payload: "{",
+      },
+    },
+    {
+      name: "missing JSON content type",
+      request: { payload: JSON.stringify({ mode: "forever" }) },
+    },
+  ])("rejects retention with $name", async ({ request }) => {
+    const services = createServices();
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "PATCH",
+      url: `/api/sites/${SITE_ID}/retention`,
+      ...request,
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({
+      error: { code: "INVALID_INPUT", message: "Request input is invalid" },
+    });
+    expect(services.retentionService.updatePolicy).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it("restores an expired site without accepting a request body", async () => {
+    const services = createServices();
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/restore`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual(siteDetail);
+    expect(services.retentionService.restore).toHaveBeenCalledWith(SITE_ID);
+
+    const bodyResponse = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/restore`,
+      headers: { "content-type": "application/json" },
+      payload: {},
+    });
+    expect(bodyResponse.statusCode).toBe(400);
+    expect(bodyResponse.json()).toEqual({
+      error: {
+        code: "INVALID_INPUT",
+        message: "Restore request must not include a body",
+      },
+    });
+    expect(services.retentionService.restore).toHaveBeenCalledTimes(1);
+    await app.close();
+  });
+
+  it.each([
+    {
+      error: new SiteNotFoundError(SITE_ID),
+      status: 404,
+      expected: {
+        code: "SITE_NOT_FOUND",
+        message: `Site '${SITE_ID}' was not found`,
+      },
+    },
+    {
+      error: new SiteNotExpiredError(SITE_ID),
+      status: 409,
+      expected: {
+        code: "SITE_NOT_EXPIRED",
+        message: `Site '${SITE_ID}' is not expired`,
+      },
+    },
+    {
+      error: new SystemSiteImmutableError(SITE_ID),
+      status: 409,
+      expected: {
+        code: "SYSTEM_SITE_IMMUTABLE",
+        message: `System site '${SITE_ID}' cannot be changed`,
+      },
+    },
+  ])(
+    "maps restore domain result $expected.code to its exact HTTP response",
+    async ({ error, status, expected }) => {
+      const services = createServices();
+      services.retentionService.restore.mockRejectedValueOnce(error);
+      const app = await createApp(services);
+
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/sites/${SITE_ID}/restore`,
+      });
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toEqual({
+        error: { ...expected, details: { siteId: SITE_ID } },
+      });
+      await app.close();
+    },
+  );
+
+  it.each([
+    {
+      error: new SiteNotFoundError(SITE_ID),
+      status: 404,
+      code: "SITE_NOT_FOUND",
+    },
+    {
+      error: new SiteExpiredError(SITE_ID),
+      status: 409,
+      code: "SITE_EXPIRED",
+    },
+    {
+      error: new SystemSiteImmutableError(SITE_ID),
+      status: 409,
+      code: "SYSTEM_SITE_IMMUTABLE",
+    },
+  ] as const)(
+    "maps retention $code to its HTTP contract",
+    async ({ error, status, code }) => {
+      const services = createServices();
+      services.retentionService.updatePolicy.mockRejectedValueOnce(error);
+      const app = await createApp(services);
+
+      const response = await app.inject({
+        method: "PATCH",
+        url: `/api/sites/${SITE_ID}/retention`,
+        headers: { "content-type": "application/json" },
+        payload: { mode: "forever" },
+      });
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toEqual({
+        error: {
+          code,
+          message: error.message,
+          details: { siteId: SITE_ID },
+        },
+      });
+      await app.close();
+    },
+  );
 
   it("streams a valid create multipart request into the publishing service", async () => {
     const services = createServices();
@@ -430,6 +650,58 @@ describe("management API", () => {
     await app.close();
   });
 
+  it("returns lifecycle conflicts from publish, rollback, and delete routes", async () => {
+    const services = createServices();
+    services.publishingService.publishDeployment.mockRejectedValueOnce(
+      new SiteExpiredError(SITE_ID),
+    );
+    services.publishingService.rollback.mockRejectedValueOnce(
+      new SiteExpiredError(SITE_ID),
+    );
+    services.publishingService.deleteSite.mockRejectedValueOnce(
+      new SystemSiteImmutableError(SITE_ID),
+    );
+    const app = await createApp(services);
+
+    const publishResponse = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/deployments`,
+      ...multipartPayload([
+        { type: "file", name: "artifact", filename: "site.zip", value: "zip bytes" },
+      ]),
+    });
+    const rollbackResponse = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/rollback`,
+      headers: { "content-type": "application/json" },
+      payload: { deploymentId: DEPLOYMENT_ID },
+    });
+    const deleteResponse = await app.inject({
+      method: "DELETE",
+      url: `/api/sites/${SITE_ID}`,
+    });
+
+    expect(publishResponse.statusCode).toBe(409);
+    expect(publishResponse.json()).toEqual({
+      error: {
+        code: "SITE_EXPIRED",
+        message: `Site '${SITE_ID}' is expired`,
+        details: { siteId: SITE_ID },
+      },
+    });
+    expect(rollbackResponse.statusCode).toBe(409);
+    expect(rollbackResponse.json()).toEqual(publishResponse.json());
+    expect(deleteResponse.statusCode).toBe(409);
+    expect(deleteResponse.json()).toEqual({
+      error: {
+        code: "SYSTEM_SITE_IMMUTABLE",
+        message: `System site '${SITE_ID}' cannot be changed`,
+        details: { siteId: SITE_ID },
+      },
+    });
+    await app.close();
+  });
+
   it.each([
     [new SlugConflictDomainError("review"), 409, "SLUG_CONFLICT"],
     [new SiteNotFoundError(SITE_ID), 404, "SITE_NOT_FOUND"],
@@ -494,6 +766,16 @@ describe("management API", () => {
       headers: { "content-type": "application/json" },
       payload: "{",
     });
+    const invalidRetentionPath = await app.inject({
+      method: "PATCH",
+      url: "/api/sites/not-a-uuid/retention",
+      headers: { "content-type": "application/json" },
+      payload: { mode: "forever" },
+    });
+    const invalidRestorePath = await app.inject({
+      method: "POST",
+      url: "/api/sites/not-a-uuid/restore",
+    });
 
     expect(invalidPath.statusCode).toBe(400);
     expect(invalidPath.json().error.code).toBe("INVALID_INPUT");
@@ -501,6 +783,10 @@ describe("management API", () => {
     expect(invalidBody.json().error.code).toBe("INVALID_INPUT");
     expect(malformedJson.statusCode).toBe(400);
     expect(malformedJson.json().error.code).toBe("INVALID_INPUT");
+    expect(invalidRetentionPath.statusCode).toBe(400);
+    expect(invalidRetentionPath.json().error.code).toBe("INVALID_INPUT");
+    expect(invalidRestorePath.statusCode).toBe(400);
+    expect(invalidRestorePath.json().error.code).toBe("INVALID_INPUT");
     await app.close();
   });
 

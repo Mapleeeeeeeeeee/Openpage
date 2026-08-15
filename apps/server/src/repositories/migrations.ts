@@ -49,6 +49,7 @@ function loadMigrations(migrationsDirectory: string): Migration[] {
 export function runMigrations(
   database: Database.Database,
   migrationsDirectory: string,
+  migrationClock: () => Date = () => new Date(),
 ): void {
   const migrations = loadMigrations(migrationsDirectory);
 
@@ -74,9 +75,23 @@ export function runMigrations(
       continue;
     }
 
+    const appliedAt = migrationClock().toISOString();
     database.transaction(() => {
-      database.exec(migration.sql);
-      recordMigration.run(migration.version, new Date().toISOString());
+      database.exec(`
+        CREATE TEMP TABLE migration_context (
+          applied_at TEXT NOT NULL
+        ) STRICT
+      `);
+      database
+        .prepare("INSERT INTO migration_context (applied_at) VALUES (?)")
+        .run(appliedAt);
+
+      try {
+        database.exec(migration.sql);
+        recordMigration.run(migration.version, appliedAt);
+      } finally {
+        database.exec("DROP TABLE migration_context");
+      }
     })();
   }
 

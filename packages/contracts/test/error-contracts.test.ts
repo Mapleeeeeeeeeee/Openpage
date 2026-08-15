@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { errorResponseSchema } from "../src/error-contracts.js";
+import {
+  errorCodeSchema,
+  errorResponseSchema,
+} from "../src/error-contracts.js";
+
+describe("retention error codes", () => {
+  it.each([
+    "SITE_EXPIRED",
+    "SITE_NOT_EXPIRED",
+    "SYSTEM_SITE_IMMUTABLE",
+  ])("accepts %s", (code) => {
+    expect(errorCodeSchema.parse(code)).toBe(code);
+  });
+});
 
 describe("errorResponseSchema", () => {
   it("accepts documented details values", () => {

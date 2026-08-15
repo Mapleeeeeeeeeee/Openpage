@@ -4,6 +4,7 @@ import {
   siteListResponseSchema,
   type ErrorCode,
   type ErrorResponse,
+  type RetentionPolicy,
   type SiteDetailResponse,
   type SiteListResponse,
 } from "@static-html-publishing/contracts";
@@ -37,6 +38,11 @@ export type SiteApi = {
   getSite(siteId: string): Promise<SiteDetailResponse>;
   publishDeployment(siteId: string, artifact: File): Promise<SiteDetailResponse>;
   rollback(siteId: string, deploymentId: string): Promise<SiteDetailResponse>;
+  updateRetention(
+    siteId: string,
+    policy: RetentionPolicy,
+  ): Promise<SiteDetailResponse>;
+  restore(siteId: string): Promise<SiteDetailResponse>;
   deleteSite(siteId: string): Promise<void>;
 };
 
@@ -112,6 +118,29 @@ export class SiteApiClient implements SiteApi {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ deploymentId }),
       },
+    );
+  }
+
+  public async updateRetention(
+    siteId: string,
+    policy: RetentionPolicy,
+  ): Promise<SiteDetailResponse> {
+    return this.#request(
+      `/api/sites/${encodeURIComponent(siteId)}/retention`,
+      siteDetailResponseSchema,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(policy),
+      },
+    );
+  }
+
+  public async restore(siteId: string): Promise<SiteDetailResponse> {
+    return this.#request(
+      `/api/sites/${encodeURIComponent(siteId)}/restore`,
+      siteDetailResponseSchema,
+      { method: "POST" },
     );
   }
 

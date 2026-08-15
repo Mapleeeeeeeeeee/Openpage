@@ -74,6 +74,8 @@ describe("SiteApiClient", () => {
       .fn<FetchTransport>()
       .mockResolvedValueOnce(jsonResponse(siteDetail()))
       .mockResolvedValueOnce(jsonResponse(siteDetail(), 201))
+      .mockResolvedValueOnce(jsonResponse(siteDetail()))
+      .mockResolvedValueOnce(jsonResponse(siteDetail()))
       .mockResolvedValueOnce(jsonResponse(siteDetail()));
     const client = new SiteApiClient("", fetchTransport);
     const artifact = new File(["updated"], "updated.html");
@@ -81,6 +83,8 @@ describe("SiteApiClient", () => {
     await client.getSite(SITE_ID);
     await client.publishDeployment(SITE_ID, artifact);
     await client.rollback(SITE_ID, FIRST_DEPLOYMENT_ID);
+    await client.updateRetention(SITE_ID, { mode: "finite", days: 30 });
+    await client.restore(SITE_ID);
 
     expect(fetchTransport.mock.calls[0]?.[0]).toBe(`/api/sites/${SITE_ID}`);
     const publishInit = fetchTransport.mock.calls[1]?.[1];
@@ -96,6 +100,55 @@ describe("SiteApiClient", () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ deploymentId: FIRST_DEPLOYMENT_ID }),
+    });
+    expect(fetchTransport.mock.calls[3]).toEqual([
+      `/api/sites/${SITE_ID}/retention`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "finite", days: 30 }),
+      },
+    ]);
+    expect(fetchTransport.mock.calls[4]).toEqual([
+      `/api/sites/${SITE_ID}/restore`,
+      { method: "POST" },
+    ]);
+  });
+
+  it("sends a forever retention policy without inventing a days field", async () => {
+    const fetchTransport = responseFetch(jsonResponse(siteDetail({
+      retention: { mode: "forever" },
+      lifecycle: {
+        status: "active",
+        lastActivityAt: "2026-08-16T08:30:00.000Z",
+        expiresAt: null,
+      },
+    })));
+    const client = new SiteApiClient("", fetchTransport);
+
+    const response = await client.updateRetention(SITE_ID, { mode: "forever" });
+
+    expect(response.retention).toEqual({ mode: "forever" });
+    expect(firstRequest(fetchTransport)[1]?.body).toBe(
+      JSON.stringify({ mode: "forever" }),
+    );
+  });
+
+  it.each([
+    ["retention", (client: SiteApiClient) => client.updateRetention(SITE_ID, { mode: "finite", days: 30 })],
+    ["restore", (client: SiteApiClient) => client.restore(SITE_ID)],
+  ])("rejects a malformed %s success response", async (_operation, request) => {
+    const client = new SiteApiClient(
+      "",
+      responseFetch(jsonResponse({ ...siteDetail(), lifecycle: { status: "active" } })),
+    );
+
+    const error = await request(client).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      message: MALFORMED_RESPONSE_MESSAGE,
+      code: null,
     });
   });
 

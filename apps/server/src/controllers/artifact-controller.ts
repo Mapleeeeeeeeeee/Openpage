@@ -4,8 +4,8 @@ import fastify, {
   type FastifyRequest,
   type FastifyServerOptions,
 } from "fastify";
-import type { SiteQueryService } from "../services/site-query-service.js";
-import type { ArtifactReader, ReadArtifact } from "../storage/artifact-reader.js";
+import type { ArtifactAccessService } from "../services/artifact-access-service.js";
+import type { ReadArtifact } from "../storage/artifact-reader.js";
 
 type ArtifactRouteParams = {
   slug: string;
@@ -16,8 +16,7 @@ type ArtifactRequest = FastifyRequest<{
 }>;
 
 export type ArtifactControllerDependencies = {
-  siteQueryService: Pick<SiteQueryService, "findActiveBySlug">;
-  artifactReader: ArtifactReader;
+  artifactAccessService: Pick<ArtifactAccessService, "resolve">;
 };
 
 const ARTIFACT_SECURITY_HEADERS = {
@@ -33,7 +32,8 @@ export function registerArtifactRoutes(
   server.route({
     method: ["HEAD", "GET"],
     url: "/s/:slug",
-    handler: redirectToSiteRoot,
+    handler: (request: ArtifactRequest, reply) =>
+      redirectToSiteRoot(request, reply, dependencies),
   });
   server.route({
     method: ["HEAD", "GET"],
@@ -67,7 +67,20 @@ export function buildArtifactServer(
   return server;
 }
 
-async function redirectToSiteRoot(request: ArtifactRequest, reply: FastifyReply): Promise<void> {
+async function redirectToSiteRoot(
+  request: ArtifactRequest,
+  reply: FastifyReply,
+  dependencies: ArtifactControllerDependencies,
+): Promise<void> {
+  const artifact = await dependencies.artifactAccessService.resolve(
+    request.params.slug,
+    "",
+  );
+  if (artifact === null) {
+    await sendNotFound(reply);
+    return;
+  }
+
   const destination = `/s/${encodeURIComponent(request.params.slug)}/`;
   const body = `<!doctype html><html><head><meta charset="utf-8"><title>Redirecting</title></head><body><a href="${destination}">Continue</a></body></html>`;
 
@@ -92,21 +105,14 @@ async function serveArtifact(
   reply: FastifyReply,
   dependencies: ArtifactControllerDependencies,
 ): Promise<void> {
-  const activeSite = dependencies.siteQueryService.findActiveBySlug(request.params.slug);
-  if (activeSite === null) {
-    await sendNotFound(reply);
-    return;
-  }
-
   const rawArtifactPath = extractRawArtifactPath(request.raw.url);
   if (rawArtifactPath === null) {
     await sendNotFound(reply);
     return;
   }
 
-  const artifact = await dependencies.artifactReader.read(
-    activeSite.siteId,
-    activeSite.activeDeploymentId,
+  const artifact = await dependencies.artifactAccessService.resolve(
+    request.params.slug,
     rawArtifactPath,
   );
   if (artifact === null) {

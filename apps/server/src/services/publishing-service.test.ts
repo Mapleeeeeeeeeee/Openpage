@@ -1,13 +1,16 @@
 import { Readable } from "node:stream";
 
+import type { RetentionPolicy } from "@static-html-publishing/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
   DeploymentNotFoundError,
   InvalidArtifactError,
   LimitExceededError,
+  SiteExpiredError,
   SiteNotFoundError,
   SlugConflictDomainError,
+  SystemSiteImmutableError,
 } from "../domain/errors.js";
 import type { ServiceLogger } from "../domain/models.js";
 import type { Deployment } from "../repositories/deployment-repository.js";
@@ -15,7 +18,9 @@ import {
   SlugConflictError as RepositorySlugConflictError,
   type ActiveSite,
   type AddDeploymentRecord,
+  type ArtifactCandidate,
   type CreateSiteRecord,
+  type DeleteSiteResult,
   type SiteDetail,
   type SiteRepository,
   type SiteSummary,
@@ -38,6 +43,7 @@ const FIRST_DEPLOYMENT_ID = "00000000-0000-4000-8000-000000000002";
 const SECOND_DEPLOYMENT_ID = "00000000-0000-4000-8000-000000000003";
 const OPERATION_ID = "00000000-0000-4000-8000-000000000004";
 const NOW = new Date("2026-08-14T04:00:00.000Z");
+const LATER = new Date("2026-08-15T05:30:00.000Z");
 
 describe("PublishingService", () => {
   it("creates a site whose first immutable deployment is active", async () => {
@@ -46,7 +52,6 @@ describe("PublishingService", () => {
     const result = await context.service.createSite({
       name: "Handbook",
       slug: "handbook",
-      isSystem: false,
       upload: htmlUpload(),
     });
 
@@ -58,6 +63,12 @@ describe("PublishingService", () => {
       activeDeploymentId: FIRST_DEPLOYMENT_ID,
       createdAt: NOW.toISOString(),
       updatedAt: NOW.toISOString(),
+      retention: { mode: "finite", days: 14 },
+      lifecycle: {
+        status: "active",
+        lastActivityAt: NOW.toISOString(),
+        expiresAt: "2026-08-28T04:00:00.000Z",
+      },
       deployments: [
         {
           id: FIRST_DEPLOYMENT_ID,
@@ -88,6 +99,12 @@ describe("PublishingService", () => {
       name: "Publishing capability demo",
       slug: "demo",
       isSystem: true,
+      retention: { mode: "forever" },
+      lifecycle: {
+        status: "active",
+        lastActivityAt: NOW.toISOString(),
+        expiresAt: null,
+      },
     });
     expect(context.repository.findDetailById(SITE_ID)?.isSystem).toBe(true);
   });
@@ -99,10 +116,17 @@ describe("PublishingService", () => {
       SECOND_DEPLOYMENT_ID,
     ]);
     await createInitialSite(context);
+    context.setNow(LATER);
 
     const result = await context.service.publishDeployment(SITE_ID, htmlUpload());
 
     expect(result.activeDeploymentId).toBe(SECOND_DEPLOYMENT_ID);
+    expect(result.updatedAt).toBe(LATER.toISOString());
+    expect(result.lifecycle).toEqual({
+      status: "active",
+      lastActivityAt: LATER.toISOString(),
+      expiresAt: "2026-08-29T05:30:00.000Z",
+    });
     expect(result.deployments).toEqual([
       expect.objectContaining({
         id: SECOND_DEPLOYMENT_ID,
@@ -121,6 +145,33 @@ describe("PublishingService", () => {
         `${SITE_ID}/${SECOND_DEPLOYMENT_ID}`,
       ]),
     );
+  });
+
+  it("rejects publish for an expired site without changing its pointer or files", async () => {
+    const context = createContext([
+      SITE_ID,
+      FIRST_DEPLOYMENT_ID,
+      SECOND_DEPLOYMENT_ID,
+    ]);
+    await createInitialSite(context);
+    context.repository.expireDueSites(
+      "2026-08-28T04:00:00.000Z",
+      "2026-08-31T04:00:00.000Z",
+    );
+    const before = context.repository.findDetailById(SITE_ID)!;
+
+    await expect(
+      context.service.publishDeployment(SITE_ID, htmlUpload()),
+    ).rejects.toBeInstanceOf(SiteExpiredError);
+
+    const after = context.repository.findDetailById(SITE_ID)!;
+    expect(after.activeDeploymentId).toBe(before.activeDeploymentId);
+    expect(after.deployments).toEqual(before.deployments);
+    expect(after.lifecycle).toEqual(before.lifecycle);
+    expect(context.storage.activeKeys).toEqual(
+      new Set([`${SITE_ID}/${FIRST_DEPLOYMENT_ID}`]),
+    );
+    expect(context.storage.preparedOperations).toEqual(new Set());
   });
 
   // Regression: startup reconciliation could delete a promoted Demo deployment
@@ -313,14 +364,72 @@ describe("PublishingService", () => {
     expect(context.storage.activeKeys).toHaveLength(2);
   });
 
-  it("returns the same state when rollback targets the active deployment", async () => {
+  it("refreshes activity when rollback targets the active deployment", async () => {
     const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
     await createInitialSite(context);
+    context.setNow(LATER);
 
     const result = await context.service.rollback(SITE_ID, FIRST_DEPLOYMENT_ID);
 
-    expect(result.updatedAt).toBe(NOW.toISOString());
+    expect(result.updatedAt).toBe(LATER.toISOString());
+    expect(result.lifecycle).toEqual({
+      status: "active",
+      lastActivityAt: LATER.toISOString(),
+      expiresAt: "2026-08-29T05:30:00.000Z",
+    });
     expect(result.deployments).toHaveLength(1);
+  });
+
+  it("rejects rollback for an expired site without changing its active pointer", async () => {
+    const context = createContext([
+      SITE_ID,
+      FIRST_DEPLOYMENT_ID,
+      SECOND_DEPLOYMENT_ID,
+    ]);
+    await createInitialSite(context);
+    await context.service.publishDeployment(SITE_ID, htmlUpload());
+    context.repository.expireDueSites(
+      "2026-08-28T04:00:00.000Z",
+      "2026-08-31T04:00:00.000Z",
+    );
+    const before = context.repository.findDetailById(SITE_ID)!;
+
+    await expect(
+      context.service.rollback(SITE_ID, FIRST_DEPLOYMENT_ID),
+    ).rejects.toBeInstanceOf(SiteExpiredError);
+
+    const after = context.repository.findDetailById(SITE_ID)!;
+    expect(after.activeDeploymentId).toBe(SECOND_DEPLOYMENT_ID);
+    expect(after.deployments).toEqual(before.deployments);
+    expect(after.lifecycle).toEqual(before.lifecycle);
+  });
+
+  it("serializes rollback through the shared data mutation coordinator", async () => {
+    const coordinator = new InProcessDataMutationCoordinator();
+    const context = createContext(
+      [SITE_ID, FIRST_DEPLOYMENT_ID, SECOND_DEPLOYMENT_ID],
+      coordinator,
+    );
+    await createInitialSite(context);
+    await context.service.publishDeployment(SITE_ID, htmlUpload());
+    const coordinatorEntered = deferred<void>();
+    const releaseCoordinator = deferred<void>();
+    const heldMutation = coordinator.runExclusive(async () => {
+      coordinatorEntered.resolve();
+      await releaseCoordinator.promise;
+    });
+    await coordinatorEntered.promise;
+
+    const rollback = context.service.rollback(SITE_ID, FIRST_DEPLOYMENT_ID);
+    await Promise.resolve();
+    expect(context.repository.findDetailById(SITE_ID)?.activeDeploymentId).toBe(
+      SECOND_DEPLOYMENT_ID,
+    );
+
+    releaseCoordinator.resolve();
+    const result = await rollback;
+    await heldMutation;
+    expect(result.activeDeploymentId).toBe(FIRST_DEPLOYMENT_ID);
   });
 
   it("distinguishes a missing site from a deployment outside the site", async () => {
@@ -350,6 +459,26 @@ describe("PublishingService", () => {
     ).rejects.toBeInstanceOf(SiteNotFoundError);
   });
 
+  it("maps a missing publish transaction result after cleaning promoted files", async () => {
+    const context = createContext([
+      SITE_ID,
+      FIRST_DEPLOYMENT_ID,
+      SECOND_DEPLOYMENT_ID,
+    ]);
+    await createInitialSite(context);
+    context.repository.deleteBeforeAddResult = true;
+
+    await expect(
+      context.service.publishDeployment(SITE_ID, htmlUpload()),
+    ).rejects.toBeInstanceOf(SiteNotFoundError);
+
+    expect(context.repository.findDetailById(SITE_ID)).toBeNull();
+    expect(context.storage.activeKeys).toEqual(
+      new Set([`${SITE_ID}/${FIRST_DEPLOYMENT_ID}`]),
+    );
+    expect(context.storage.preparedOperations).toEqual(new Set());
+  });
+
   it("reports a site removed during rollback as missing", async () => {
     const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
     await createInitialSite(context);
@@ -372,6 +501,43 @@ describe("PublishingService", () => {
       new Set([`${SITE_ID}/${FIRST_DEPLOYMENT_ID}`]),
     );
     expect(context.warnings).toHaveLength(1);
+
+    await context.storage.reconcile(
+      context.repository.listReferencedDeploymentKeys(),
+    );
+    expect(context.storage.activeKeys).toEqual(new Set());
+  });
+
+  it("deletes an expired normal site and its artifacts", async () => {
+    const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
+    await createInitialSite(context);
+    context.repository.expireDueSites(
+      "2026-08-28T04:00:00.000Z",
+      "2026-08-31T04:00:00.000Z",
+    );
+
+    await context.service.deleteSite(SITE_ID);
+
+    expect(context.repository.findDetailById(SITE_ID)).toBeNull();
+    expect(context.storage.activeKeys).toEqual(new Set());
+  });
+
+  it("protects the system site from manual deletion", async () => {
+    const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
+    await context.service.createSystemSite({
+      name: "Publishing capability demo",
+      slug: "demo",
+      upload: htmlUpload(),
+    });
+
+    await expect(context.service.deleteSite(SITE_ID)).rejects.toBeInstanceOf(
+      SystemSiteImmutableError,
+    );
+
+    expect(context.repository.findDetailById(SITE_ID)?.isSystem).toBe(true);
+    expect(context.storage.activeKeys).toEqual(
+      new Set([`${SITE_ID}/${FIRST_DEPLOYMENT_ID}`]),
+    );
   });
 
   it("publishes and rolls back without reading the full deployment history", async () => {
@@ -521,11 +687,12 @@ function createContext(
     },
   };
   const idQueue = [...ids];
+  let now = NOW;
   const service = new PublishingService({
     repository,
     storage,
     artifactPublicBaseUrl: "http://127.0.0.1:3001",
-    clock: { now: () => NOW },
+    clock: { now: () => now },
     idGenerator: {
       generate() {
         const id = idQueue.shift();
@@ -538,7 +705,15 @@ function createContext(
     logger,
     mutationCoordinator,
   });
-  return { repository, storage, service, warnings };
+  return {
+    repository,
+    storage,
+    service,
+    warnings,
+    setNow(next: Date) {
+      now = next;
+    },
+  };
 }
 
 async function createInitialSite(context: TestContext): Promise<void> {
@@ -642,6 +817,7 @@ class InMemorySiteRepository implements SiteRepository {
   createError: unknown;
   addError: unknown;
   deleteBeforeAddError = false;
+  deleteBeforeAddResult = false;
   deleteDuringActivation = false;
 
   list(): SiteSummary[] {
@@ -662,14 +838,26 @@ class InMemorySiteRepository implements SiteRepository {
     this.detailReadCount = 0;
   }
 
+  findArtifactCandidateBySlug(slug: string): ArtifactCandidate | null {
+    const site = [...this.#sites.values()].find(
+      (candidate) => candidate.slug === slug,
+    );
+    if (site === undefined || site.lifecycle.status !== "active") {
+      return null;
+    }
+    return {
+      siteId: site.id,
+      activeDeploymentId: site.activeDeploymentId,
+    };
+  }
+
   findActiveBySlug(slug: string): ActiveSite | null {
-    const site = [...this.#sites.values()].find((candidate) => candidate.slug === slug);
-    return site === undefined
+    const candidate = this.findArtifactCandidateBySlug(slug);
+    return candidate === null
       ? null
       : {
-          siteId: site.id,
-          activeDeploymentId: site.activeDeploymentId,
-          deploymentKey: `${site.id}/${site.activeDeploymentId}`,
+          ...candidate,
+          deploymentKey: `${candidate.siteId}/${candidate.activeDeploymentId}`,
         };
   }
 
@@ -678,6 +866,9 @@ class InMemorySiteRepository implements SiteRepository {
       throw this.createError;
     }
     const deployment = deploymentFromRecord(input, 1, true);
+    const retention: RetentionPolicy = input.isSystem
+      ? { mode: "forever" }
+      : { mode: "finite", days: 14 };
     const site: SiteDetail = {
       id: input.siteId,
       name: input.name,
@@ -686,13 +877,23 @@ class InMemorySiteRepository implements SiteRepository {
       activeDeploymentId: input.deploymentId,
       createdAt: input.createdAt,
       updatedAt: input.updatedAt,
+      retention,
+      lifecycle: {
+        status: "active",
+        lastActivityAt: input.updatedAt,
+        expiresAt: expiresAt(input.updatedAt, retention),
+      },
       deployments: [deployment],
     };
     this.#sites.set(site.id, site);
     return structuredClone(site);
   }
 
-  addAndActivateDeployment(input: AddDeploymentRecord): SiteDetail {
+  addAndActivateDeployment(input: AddDeploymentRecord) {
+    if (this.deleteBeforeAddResult) {
+      this.#sites.delete(input.siteId);
+      return { kind: "missing" } as const;
+    }
     if (this.addError !== undefined) {
       if (this.deleteBeforeAddError) {
         this.#sites.delete(input.siteId);
@@ -701,7 +902,10 @@ class InMemorySiteRepository implements SiteRepository {
     }
     const site = this.#sites.get(input.siteId);
     if (site === undefined) {
-      throw new Error("Site disappeared");
+      return { kind: "missing" } as const;
+    }
+    if (site.lifecycle.status === "expired") {
+      return { kind: "expired" } as const;
     }
     for (const deployment of site.deployments) {
       deployment.isActive = false;
@@ -710,39 +914,156 @@ class InMemorySiteRepository implements SiteRepository {
       deploymentFromRecord(input, site.deployments.length + 1, true),
     );
     site.activeDeploymentId = input.deploymentId;
-    site.updatedAt = input.updatedAt;
-    return structuredClone(site);
+    refreshActivity(site, input.updatedAt);
+    return { kind: "updated", site: structuredClone(site) } as const;
   }
 
   activateDeployment(
     siteId: string,
     deploymentId: string,
     updatedAt: string,
-  ): SiteDetail | null {
+  ) {
     if (this.deleteDuringActivation) {
       this.#sites.delete(siteId);
-      return null;
+      return { kind: "missing" } as const;
     }
     const site = this.#sites.get(siteId);
-    const target = site?.deployments.find(
-      (deployment) => deployment.id === deploymentId,
-    );
-    if (site === undefined || target === undefined) {
-      return null;
+    if (site === undefined) {
+      return { kind: "missing" } as const;
     }
-    if (site.activeDeploymentId === deploymentId) {
-      return structuredClone(site);
+    if (site.lifecycle.status === "expired") {
+      return { kind: "expired" } as const;
+    }
+    if (!site.deployments.some((deployment) => deployment.id === deploymentId)) {
+      return { kind: "missing" } as const;
     }
     for (const deployment of site.deployments) {
       deployment.isActive = deployment.id === deploymentId;
     }
     site.activeDeploymentId = deploymentId;
-    site.updatedAt = updatedAt;
-    return structuredClone(site);
+    refreshActivity(site, updatedAt);
+    return { kind: "updated", site: structuredClone(site) } as const;
   }
 
-  delete(siteId: string): boolean {
-    return this.#sites.delete(siteId);
+  recordArtifactAccess(input: {
+    siteId: string;
+    expectedDeploymentId: string;
+    accessedAt: string;
+  }): boolean {
+    const site = this.#sites.get(input.siteId);
+    if (
+      site === undefined ||
+      site.lifecycle.status !== "active" ||
+      site.activeDeploymentId !== input.expectedDeploymentId
+    ) {
+      return false;
+    }
+    refreshActivity(site, input.accessedAt, false);
+    return true;
+  }
+
+  updateRetention(input: {
+    siteId: string;
+    policy: RetentionPolicy;
+    activityAt: string;
+  }) {
+    const site = this.#sites.get(input.siteId);
+    if (site === undefined) {
+      return { kind: "missing" } as const;
+    }
+    if (site.isSystem) {
+      return { kind: "system" } as const;
+    }
+    if (site.lifecycle.status === "expired") {
+      return { kind: "expired" } as const;
+    }
+    site.retention = input.policy;
+    refreshActivity(site, input.activityAt);
+    return { kind: "updated", site: structuredClone(site) } as const;
+  }
+
+  restore(siteId: string, restoredAt: string) {
+    const site = this.#sites.get(siteId);
+    if (site === undefined) {
+      return { kind: "missing" } as const;
+    }
+    if (site.isSystem) {
+      return { kind: "system" } as const;
+    }
+    if (site.lifecycle.status === "active") {
+      return { kind: "active" } as const;
+    }
+    if (site.lifecycle.purgeAfter <= restoredAt) {
+      return { kind: "graceElapsed" } as const;
+    }
+    site.lifecycle = {
+      status: "active",
+      lastActivityAt: restoredAt,
+      expiresAt: expiresAt(restoredAt, site.retention),
+    };
+    site.updatedAt = restoredAt;
+    return { kind: "restored", site: structuredClone(site) } as const;
+  }
+
+  expireDueSites(expiredAt: string, purgeAfter: string): number {
+    let expiredCount = 0;
+    for (const site of this.#sites.values()) {
+      if (
+        !site.isSystem &&
+        site.lifecycle.status === "active" &&
+        site.lifecycle.expiresAt !== null &&
+        site.lifecycle.expiresAt <= expiredAt
+      ) {
+        site.lifecycle = {
+          status: "expired",
+          lastActivityAt: site.lifecycle.lastActivityAt,
+          expiredAt,
+          purgeAfter,
+        };
+        expiredCount += 1;
+      }
+    }
+    return expiredCount;
+  }
+
+  listDuePurgeCandidates(now: string) {
+    return [...this.#sites.values()].flatMap((site) =>
+      !site.isSystem &&
+      site.lifecycle.status === "expired" &&
+      site.lifecycle.purgeAfter <= now
+        ? [{ siteId: site.id, expectedPurgeAfter: site.lifecycle.purgeAfter }]
+        : [],
+    );
+  }
+
+  deleteExpiredIfDue(input: {
+    siteId: string;
+    expectedPurgeAfter: string;
+    now: string;
+  }): boolean {
+    const site = this.#sites.get(input.siteId);
+    if (
+      site === undefined ||
+      site.isSystem ||
+      site.lifecycle.status !== "expired" ||
+      site.lifecycle.purgeAfter !== input.expectedPurgeAfter ||
+      site.lifecycle.purgeAfter > input.now
+    ) {
+      return false;
+    }
+    return this.#sites.delete(input.siteId);
+  }
+
+  delete(siteId: string): DeleteSiteResult {
+    const site = this.#sites.get(siteId);
+    if (site === undefined) {
+      return { kind: "missing" };
+    }
+    if (site.isSystem) {
+      return { kind: "system" };
+    }
+    this.#sites.delete(siteId);
+    return { kind: "deleted" };
   }
 
   listReferencedDeploymentKeys(): ReadonlySet<string> {
@@ -752,6 +1073,37 @@ class InMemorySiteRepository implements SiteRepository {
       ),
     );
   }
+}
+
+function refreshActivity(
+  site: SiteDetail,
+  requestedAt: string,
+  updateSiteTimestamp = true,
+): void {
+  if (site.lifecycle.status !== "active") {
+    throw new Error("Cannot refresh an expired fixture site");
+  }
+  const activityAt =
+    site.lifecycle.lastActivityAt >= requestedAt
+      ? site.lifecycle.lastActivityAt
+      : requestedAt;
+  site.lifecycle = {
+    status: "active",
+    lastActivityAt: activityAt,
+    expiresAt: expiresAt(activityAt, site.retention),
+  };
+  if (updateSiteTimestamp && site.updatedAt < requestedAt) {
+    site.updatedAt = requestedAt;
+  }
+}
+
+function expiresAt(timestamp: string, retention: RetentionPolicy): string | null {
+  if (retention.mode === "forever") {
+    return null;
+  }
+  const value = new Date(timestamp);
+  value.setUTCDate(value.getUTCDate() + retention.days);
+  return value.toISOString();
 }
 
 function deploymentFromRecord(

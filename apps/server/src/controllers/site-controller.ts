@@ -13,6 +13,7 @@ import {
   siteDetailResponseSchema,
   siteIdParamsSchema,
   siteListResponseSchema,
+  updateRetentionRequestSchema,
   type ErrorCode,
 } from "@static-html-publishing/contracts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -21,6 +22,7 @@ import { z } from "zod";
 import { DomainError } from "../domain/errors.js";
 import type { PublishingService } from "../services/publishing-service.js";
 import type { SiteQueryService } from "../services/site-query-service.js";
+import type { SiteRetentionService } from "../services/site-retention-service.js";
 
 const MAX_MULTIPART_FIELDS = 10;
 const MAX_MULTIPART_FILES = 10;
@@ -35,6 +37,7 @@ export type SiteControllerOptions = {
     "createSite" | "publishDeployment" | "rollback" | "deleteSite"
   >;
   queryService: Pick<SiteQueryService, "listSites" | "getSite">;
+  retentionService: Pick<SiteRetentionService, "updatePolicy" | "restore">;
   healthCheck: () => void | Promise<void>;
   maxUploadBytes: number;
   multipartStagingDirectory?: string;
@@ -147,6 +150,21 @@ export async function registerSiteController(
     const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
     const { deploymentId } = parseRequestInput(rollbackRequestSchema, request.body);
     const response = await options.publishingService.rollback(siteId, deploymentId);
+    return reply.status(200).send(siteDetailResponseSchema.parse(response));
+  });
+
+  fastify.patch("/api/sites/:siteId/retention", async (request, reply) => {
+    requireJsonContentType(request);
+    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
+    const policy = parseRequestInput(updateRetentionRequestSchema, request.body);
+    const response = await options.retentionService.updatePolicy(siteId, policy);
+    return reply.status(200).send(siteDetailResponseSchema.parse(response));
+  });
+
+  fastify.post("/api/sites/:siteId/restore", async (request, reply) => {
+    requireEmptyBody(request);
+    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
+    const response = await options.retentionService.restore(siteId);
     return reply.status(200).send(siteDetailResponseSchema.parse(response));
   });
 
@@ -374,6 +392,28 @@ function parseRequestInput<T>(schema: z.ZodType<T>, value: unknown): T {
   return parsed.data;
 }
 
+function requireJsonContentType(request: FastifyRequest): void {
+  const contentType = request.headers["content-type"];
+  if (
+    typeof contentType !== "string" ||
+    !/^application\/json(?:\s*;|$)/iu.test(contentType)
+  ) {
+    throw new RequestInputError(
+      "INVALID_INPUT",
+      "Content-Type must be application/json",
+    );
+  }
+}
+
+function requireEmptyBody(request: FastifyRequest): void {
+  if (request.body !== undefined) {
+    throw new RequestInputError(
+      "INVALID_INPUT",
+      "Restore request must not include a body",
+    );
+  }
+}
+
 async function handleControllerError(
   error: unknown,
   request: FastifyRequest,
@@ -410,7 +450,8 @@ async function handleControllerError(
   if (
     error instanceof Error &&
     ((error as ErrorWithCode).code === "FST_ERR_CTP_EMPTY_JSON_BODY" ||
-      (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_JSON_BODY")
+      (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
+      (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_MEDIA_TYPE")
   ) {
     await sendError(reply, 400, "INVALID_INPUT", "Request input is invalid");
     return;
@@ -431,6 +472,9 @@ function statusForDomainError(
     case "DEPLOYMENT_NOT_FOUND":
       return 404;
     case "SLUG_CONFLICT":
+    case "SITE_EXPIRED":
+    case "SITE_NOT_EXPIRED":
+    case "SYSTEM_SITE_IMMUTABLE":
       return 409;
     case "LIMIT_EXCEEDED":
       return 413;

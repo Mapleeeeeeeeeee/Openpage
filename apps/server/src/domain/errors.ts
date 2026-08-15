@@ -27,6 +27,29 @@ export class SiteNotFoundError extends DomainError {
   }
 }
 
+export class SiteExpiredError extends DomainError {
+  public constructor(siteId: string) {
+    super("SITE_EXPIRED", `Site '${siteId}' is expired`, { siteId });
+    this.name = "SiteExpiredError";
+  }
+}
+
+export class SiteNotExpiredError extends DomainError {
+  public constructor(siteId: string) {
+    super("SITE_NOT_EXPIRED", `Site '${siteId}' is not expired`, { siteId });
+    this.name = "SiteNotExpiredError";
+  }
+}
+
+export class SystemSiteImmutableError extends DomainError {
+  public constructor(siteId: string) {
+    super("SYSTEM_SITE_IMMUTABLE", `System site '${siteId}' cannot be changed`, {
+      siteId,
+    });
+    this.name = "SystemSiteImmutableError";
+  }
+}
+
 export class DeploymentNotFoundError extends DomainError {
   public constructor(siteId: string, deploymentId: string) {
     super(

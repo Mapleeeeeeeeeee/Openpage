@@ -1,0 +1,171 @@
+import type { RetentionLogger } from "./site-retention-service.js";
+
+export interface RetentionSweeper {
+  sweep(): Promise<unknown>;
+}
+
+export interface SchedulerTimer {
+  setInterval(callback: () => void, milliseconds: number): unknown;
+  clearInterval(handle: unknown): void;
+}
+
+export type RetentionSchedulerOptions = {
+  retentionService: RetentionSweeper;
+  intervalMilliseconds: number;
+  logger?: RetentionLogger;
+  timer?: SchedulerTimer;
+};
+
+const systemTimer: SchedulerTimer = {
+  setInterval(callback, milliseconds) {
+    return globalThis.setInterval(callback, milliseconds);
+  },
+  clearInterval(handle) {
+    globalThis.clearInterval(handle as ReturnType<typeof setInterval>);
+  },
+};
+
+type SchedulerState = "stopped" | "starting" | "running" | "stopping";
+
+export class RetentionScheduler {
+  readonly #retentionService: RetentionSweeper;
+  readonly #intervalMilliseconds: number;
+  readonly #logger: RetentionLogger;
+  readonly #timer: SchedulerTimer;
+  #state: SchedulerState = "stopped";
+  #timerHandle: unknown;
+  #startPromise: Promise<void> | null = null;
+  #stopPromise: Promise<void> | null = null;
+  #inFlightTick: Promise<void> | null = null;
+  #stopRequested = false;
+
+  public constructor(options: RetentionSchedulerOptions) {
+    if (
+      !Number.isInteger(options.intervalMilliseconds) ||
+      options.intervalMilliseconds <= 0
+    ) {
+      throw new RangeError(
+        "Retention scheduler interval must be a positive integer",
+      );
+    }
+
+    this.#retentionService = options.retentionService;
+    this.#intervalMilliseconds = options.intervalMilliseconds;
+    this.#logger = options.logger ?? console;
+    this.#timer = options.timer ?? systemTimer;
+  }
+
+  /** Starts one startup sweep and then periodic sweeps. Repeated starts do not add timers. */
+  public async start(): Promise<void> {
+    if (this.#state === "running") {
+      return;
+    }
+    if (this.#state === "starting") {
+      const startPromise = this.#startPromise;
+      if (startPromise !== null) {
+        return await startPromise;
+      }
+    }
+    if (this.#state === "stopping") {
+      const stopPromise = this.#stopPromise;
+      if (stopPromise !== null) {
+        await stopPromise;
+        return await this.start();
+      }
+    }
+
+    this.#state = "starting";
+    this.#stopRequested = false;
+    const startPromise = this.#start();
+    this.#startPromise = startPromise;
+    try {
+      await startPromise;
+    } finally {
+      if (this.#startPromise === startPromise) {
+        this.#startPromise = null;
+      }
+    }
+  }
+
+  /** Stops future sweeps and resolves after startup and any periodic sweep have settled. */
+  public async stop(): Promise<void> {
+    if (this.#state === "stopped") {
+      return;
+    }
+    if (this.#state === "stopping") {
+      const stopPromise = this.#stopPromise;
+      if (stopPromise !== null) {
+        return await stopPromise;
+      }
+    }
+
+    this.#state = "stopping";
+    this.#stopRequested = true;
+    if (this.#timerHandle !== undefined) {
+      this.#timer.clearInterval(this.#timerHandle);
+      this.#timerHandle = undefined;
+    }
+
+    const stopPromise = this.#stop();
+    this.#stopPromise = stopPromise;
+    try {
+      await stopPromise;
+    } finally {
+      if (this.#stopPromise === stopPromise) {
+        this.#stopPromise = null;
+        this.#state = "stopped";
+      }
+    }
+  }
+
+  async #start(): Promise<void> {
+    try {
+      await this.#retentionService.sweep();
+    } catch (error: unknown) {
+      this.#state = "stopped";
+      throw error;
+    }
+
+    if (this.#stopRequested) {
+      this.#state = "stopped";
+      return;
+    }
+
+    this.#timerHandle = this.#timer.setInterval(
+      () => void this.#runTick(),
+      this.#intervalMilliseconds,
+    );
+    this.#state = "running";
+  }
+
+  async #stop(): Promise<void> {
+    if (this.#startPromise !== null) {
+      await this.#startPromise.catch(() => undefined);
+    }
+    if (this.#inFlightTick !== null) {
+      await this.#inFlightTick;
+    }
+  }
+
+  #runTick(): void {
+    if (this.#state !== "running" || this.#inFlightTick !== null) {
+      return;
+    }
+
+    const tick = (async () => {
+      try {
+        await this.#retentionService.sweep();
+      } catch (error: unknown) {
+        this.#logger.error(
+          { event: "retention_sweep_failed", err: error },
+          "Periodic retention sweep failed",
+        );
+      }
+    })().finally(() => {
+      if (this.#inFlightTick === tick) {
+        this.#inFlightTick = null;
+      }
+    });
+    this.#inFlightTick = tick;
+  }
+}

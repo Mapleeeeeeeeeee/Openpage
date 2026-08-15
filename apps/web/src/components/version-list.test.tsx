@@ -54,4 +54,48 @@ describe("VersionList", () => {
     render(<VersionList deployments={[deployment({ isActive: false })]} rollingBackDeploymentId={deployment().id} onRollback={vi.fn()} />);
     expect(screen.getByRole("button", { name: "切換至此版本" })).toHaveProperty("disabled", true);
   });
+
+  it("does not offer rollback while another site mutation is pending", () => {
+    render(
+      <VersionList
+        deployments={[deployment({ isActive: false })]}
+        isDisabled
+        rollingBackDeploymentId={null}
+        onRollback={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "切換至此版本" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("locks an open rollback confirmation when another mutation starts", () => {
+    const onRollback = vi.fn().mockResolvedValue(true);
+    const inactiveDeployment = deployment({ isActive: false });
+    const rendered = render(
+      <VersionList
+        deployments={[inactiveDeployment]}
+        rollingBackDeploymentId={null}
+        onRollback={onRollback}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "切換至此版本" }));
+
+    rendered.rerender(
+      <VersionList
+        deployments={[inactiveDeployment]}
+        isDisabled
+        rollingBackDeploymentId={null}
+        onRollback={onRollback}
+      />,
+    );
+    const confirm = screen.getByRole("button", { name: "處理中…" });
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.click(confirm);
+
+    expect(onRollback).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).not.toBeNull();
+  });
 });

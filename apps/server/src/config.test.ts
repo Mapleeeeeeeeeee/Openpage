@@ -26,8 +26,54 @@ describe("loadConfig", () => {
       maxArchiveEntries: DEFAULT_UPLOAD_POLICY.maxArchiveEntries,
       maxPathBytes: DEFAULT_UPLOAD_POLICY.maxPathBytes,
       maxPathDepth: DEFAULT_UPLOAD_POLICY.maxPathDepth,
+      defaultSiteRetentionDays: 14,
+      retentionSweepIntervalSeconds: 60,
     });
   });
+
+  it.each([
+    ["DEFAULT_SITE_RETENTION_DAYS", "", "too_small"],
+    ["DEFAULT_SITE_RETENTION_DAYS", "not-a-number", "invalid_type"],
+    ["DEFAULT_SITE_RETENTION_DAYS", "0", "too_small"],
+    ["DEFAULT_SITE_RETENTION_DAYS", "1.5", "invalid_type"],
+    ["DEFAULT_SITE_RETENTION_DAYS", "366", "too_big"],
+    ["RETENTION_SWEEP_INTERVAL_SECONDS", "", "too_small"],
+    ["RETENTION_SWEEP_INTERVAL_SECONDS", "not-a-number", "invalid_type"],
+    ["RETENTION_SWEEP_INTERVAL_SECONDS", "0", "too_small"],
+    ["RETENTION_SWEEP_INTERVAL_SECONDS", "1.5", "invalid_type"],
+    ["RETENTION_SWEEP_INTERVAL_SECONDS", "86401", "too_big"],
+  ])(
+    "rejects an invalid retention setting %s=%j before runtime composition",
+    (variable, value, expectedCode) => {
+      try {
+        loadConfig({ [variable]: value });
+        expect.fail("Expected configuration validation to fail");
+      } catch (error: unknown) {
+        expect(error).toBeInstanceOf(ZodError);
+        expect((error as ZodError).issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ code: expectedCode, path: [variable] }),
+          ]),
+        );
+      }
+    },
+  );
+
+  it.each([
+    ["1", "1", 1, 1],
+    ["365", "86400", 365, 86_400],
+  ])(
+    "accepts retention boundaries days=%s and interval=%s",
+    (days, interval, expectedDays, expectedInterval) => {
+      const config = loadConfig({
+        DEFAULT_SITE_RETENTION_DAYS: days,
+        RETENTION_SWEEP_INTERVAL_SECONDS: interval,
+      });
+
+      expect(config.defaultSiteRetentionDays).toBe(expectedDays);
+      expect(config.retentionSweepIntervalSeconds).toBe(expectedInterval);
+    },
+  );
 
   it.each([
     [{ MANAGEMENT_PORT: "3001", ARTIFACT_PORT: "3001" }, "ARTIFACT_PORT", "custom"],

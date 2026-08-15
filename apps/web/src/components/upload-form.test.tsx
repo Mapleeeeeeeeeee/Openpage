@@ -55,4 +55,41 @@ describe("UploadForm", () => {
     expect(button).toHaveProperty("disabled", true);
     expect(button.textContent).toBe("發布中…");
   });
+
+  it("does not emit an update intent while another mutation disables the form", () => {
+    const onSubmit = vi.fn();
+    const rendered = render(
+      <UploadForm
+        mode="update"
+        isBusy={false}
+        onSubmit={onSubmit}
+      />,
+    );
+    const artifact = new File(["<h1>New</h1>"], "index.html", {
+      type: "text/html",
+    });
+    const fileInput = rendered.container.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+
+    expect(fileInput).not.toBeNull();
+    fireEvent.change(fileInput!, { target: { files: [artifact] } });
+    expect(screen.getByRole("button", { name: "發布新版本" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+
+    rendered.rerender(
+      <UploadForm
+        mode="update"
+        isBusy={false}
+        isDisabled
+        onSubmit={onSubmit}
+      />,
+    );
+    expect(fileInput).toHaveProperty("disabled", true);
+    fireEvent.submit(rendered.container.querySelector("form")!);
+
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
 });

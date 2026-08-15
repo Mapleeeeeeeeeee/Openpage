@@ -9,11 +9,21 @@ import type Database from "better-sqlite3";
 
 import { buildArtifactServer } from "./controllers/artifact-controller.js";
 import { registerSiteController } from "./controllers/site-controller.js";
+import type { ServiceClock } from "./domain/models.js";
 import { openDatabase } from "./repositories/database.js";
 import { SqliteSiteRepository } from "./repositories/site-repository.js";
+import { ArtifactAccessService } from "./services/artifact-access-service.js";
 import { PublishingService } from "./services/publishing-service.js";
 import { FilesystemDataMutationCoordinator } from "./services/data-mutation-coordinator.js";
+import {
+  RetentionScheduler,
+  type SchedulerTimer,
+} from "./services/retention-scheduler.js";
 import { SiteQueryService } from "./services/site-query-service.js";
+import {
+  SiteRetentionService,
+  type RetentionLogger,
+} from "./services/site-retention-service.js";
 import { FilesystemArtifactReader } from "./storage/artifact-reader.js";
 import { FilesystemArtifactStorage } from "./storage/artifact-storage.js";
 import type { UploadPolicy } from "./storage/upload-policy.js";
@@ -30,28 +40,58 @@ export type ApplicationResources = {
   storage: FilesystemArtifactStorage;
   queryService: SiteQueryService;
   publishingService: PublishingService;
+  retentionService: SiteRetentionService;
   mutationCoordinator: FilesystemDataMutationCoordinator;
 };
 
 export type Application = ApplicationResources & {
   managementServer: FastifyInstance;
   artifactServer: FastifyInstance;
+  artifactAccessService: ArtifactAccessService;
+  retentionScheduler: RetentionScheduler;
   start(): Promise<void>;
   close(): Promise<void>;
+};
+
+export type ApplicationRuntimeAdapters = {
+  clock?: ServiceClock;
+  retentionTimer?: SchedulerTimer;
+  retentionLogger?: RetentionLogger;
+};
+
+const systemClock: ServiceClock = { now: () => new Date() };
+const systemRetentionLogger: RetentionLogger = console;
+const systemRetentionTimer: SchedulerTimer = {
+  setInterval(callback, milliseconds) {
+    return globalThis.setInterval(callback, milliseconds);
+  },
+  clearInterval(handle) {
+    globalThis.clearInterval(handle as ReturnType<typeof setInterval>);
+  },
 };
 
 export async function createApplicationResources(
   config: AppConfig,
   paths: Pick<ApplicationPaths, "migrationsDirectory">,
+  adapters: Pick<
+    ApplicationRuntimeAdapters,
+    "clock" | "retentionLogger"
+  > = {},
 ): Promise<ApplicationResources> {
+  const clock = adapters.clock ?? systemClock;
+  const retentionLogger = adapters.retentionLogger ?? systemRetentionLogger;
   await assertAtomicStorageDirectories(config.dataDirectory);
   const database = openDatabase({
     databasePath: path.join(config.dataDirectory, "db", "app.sqlite"),
     migrationsDirectory: paths.migrationsDirectory,
+    migrationClock: () => clock.now(),
   });
 
   try {
-    const repository = new SqliteSiteRepository(database);
+    const repository = new SqliteSiteRepository(
+      database,
+      config.defaultSiteRetentionDays,
+    );
     const storage = new FilesystemArtifactStorage({
       dataDirectory: config.dataDirectory,
       uploadPolicy: uploadPolicyFromConfig(config),
@@ -69,6 +109,15 @@ export async function createApplicationResources(
       storage,
       artifactPublicBaseUrl: config.artifactPublicBaseUrl,
       mutationCoordinator,
+      clock,
+    });
+    const retentionService = new SiteRetentionService({
+      repository,
+      storage,
+      queryService,
+      mutationCoordinator,
+      clock,
+      logger: retentionLogger,
     });
     return {
       database,
@@ -76,6 +125,7 @@ export async function createApplicationResources(
       storage,
       queryService,
       publishingService,
+      retentionService,
       mutationCoordinator,
     };
   } catch (error: unknown) {
@@ -87,19 +137,37 @@ export async function createApplicationResources(
 export async function createApplication(
   config: AppConfig,
   paths: ApplicationPaths,
+  adapters: ApplicationRuntimeAdapters = {},
 ): Promise<Application> {
-  const resources = await createApplicationResources(config, paths);
+  const clock = adapters.clock ?? systemClock;
+  const retentionLogger = adapters.retentionLogger ?? systemRetentionLogger;
+  const retentionTimer = adapters.retentionTimer ?? systemRetentionTimer;
+  const resources = await createApplicationResources(config, paths, {
+    clock,
+    retentionLogger,
+  });
   const artifactReader = new FilesystemArtifactReader(config.dataDirectory);
-  const artifactServer = buildArtifactServer({
-    siteQueryService: resources.queryService,
+  const artifactAccessService = new ArtifactAccessService({
+    repository: resources.repository,
     artifactReader,
+    clock,
+  });
+  const artifactServer = buildArtifactServer({
+    artifactAccessService,
   });
   const managementServer = fastify();
+  const retentionScheduler = new RetentionScheduler({
+    retentionService: resources.retentionService,
+    intervalMilliseconds: config.retentionSweepIntervalSeconds * 1_000,
+    logger: retentionLogger,
+    timer: retentionTimer,
+  });
 
   try {
     await registerSiteController(managementServer, {
       publishingService: resources.publishingService,
       queryService: resources.queryService,
+      retentionService: resources.retentionService,
       healthCheck: () => {
         resources.database.prepare("SELECT 1").get();
       },
@@ -108,6 +176,7 @@ export async function createApplication(
     });
     await registerManagementFrontend(managementServer, config, paths);
   } catch (error: unknown) {
+    await retentionScheduler.stop();
     await Promise.allSettled([managementServer.close(), artifactServer.close()]);
     resources.database.close();
     throw error;
@@ -121,34 +190,93 @@ export async function createApplication(
     }
   };
 
-  return {
-    ...resources,
-    managementServer,
-    artifactServer,
-    async start() {
+  let startPromise: Promise<void> | null = null;
+  let closePromise: Promise<void> | null = null;
+  let hasStarted = false;
+  let isClosed = false;
+
+  const closeListenersAndDatabase = async (): Promise<void> => {
+    const closeResults = await Promise.allSettled([
+      managementServer.close(),
+      artifactServer.close(),
+    ]);
+    closeDatabase();
+    const failedClose = closeResults.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (failedClose !== undefined) {
+      throw failedClose.reason;
+    }
+  };
+
+  const start = async (): Promise<void> => {
+    if (isClosed) {
+      throw new Error("Cannot start a closed application");
+    }
+    if (hasStarted) {
+      return;
+    }
+    if (startPromise !== null) {
+      return await startPromise;
+    }
+
+    const pendingStart = (async () => {
       try {
-        await artifactServer.listen({ host: config.artifactHost, port: config.artifactPort });
+        await retentionScheduler.start();
+        if (isClosed) {
+          throw new Error("Application was closed during startup");
+        }
+        await artifactServer.listen({
+          host: config.artifactHost,
+          port: config.artifactPort,
+        });
         await managementServer.listen({
           host: config.managementHost,
           port: config.managementPort,
         });
+        hasStarted = true;
       } catch (error: unknown) {
-        await Promise.allSettled([managementServer.close(), artifactServer.close()]);
-        closeDatabase();
+        await retentionScheduler.stop();
+        await closeListenersAndDatabase().catch(() => undefined);
+        isClosed = true;
         throw error;
       }
-    },
-    async close() {
-      try {
-        await managementServer.close();
-      } finally {
-        try {
-          await artifactServer.close();
-        } finally {
-          closeDatabase();
-        }
+    })();
+    startPromise = pendingStart;
+    try {
+      await pendingStart;
+    } finally {
+      if (startPromise === pendingStart) {
+        startPromise = null;
       }
-    },
+    }
+  };
+
+  const close = async (): Promise<void> => {
+    if (closePromise !== null) {
+      return await closePromise;
+    }
+
+    const pendingClose = (async () => {
+      isClosed = true;
+      if (startPromise !== null) {
+        await startPromise.catch(() => undefined);
+      }
+      await retentionScheduler.stop();
+      await closeListenersAndDatabase();
+    })();
+    closePromise = pendingClose;
+    return await pendingClose;
+  };
+
+  return {
+    ...resources,
+    managementServer,
+    artifactServer,
+    artifactAccessService,
+    retentionScheduler,
+    start,
+    close,
   };
 }
 

@@ -41,15 +41,16 @@ try {
       join(repositorySourceDirectory, "migrations.ts"),
       join(repositorySourceDirectory, "deployment-repository.ts"),
       join(repositorySourceDirectory, "site-repository.ts"),
+      join(repositorySourceDirectory, "../domain/site-retention.ts"),
     ],
     { stdio: "inherit" },
   );
 
   const { openDatabase } = await import(
-    new URL(`file://${join(compiledDirectory, "database.js")}`)
+    new URL(`file://${join(compiledDirectory, "repositories/database.js")}`)
   );
   const { SqliteSiteRepository } = await import(
-    new URL(`file://${join(compiledDirectory, "site-repository.js")}`)
+    new URL(`file://${join(compiledDirectory, "repositories/site-repository.js")}`)
   );
   const database = openDatabase({
     databasePath: workerData.databasePath,

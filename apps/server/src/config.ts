@@ -2,7 +2,10 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { DEFAULT_SITE_RETENTION_DAYS } from "./domain/site-retention.js";
 import { DEFAULT_UPLOAD_POLICY } from "./storage/upload-policy.js";
+
+export const DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS = 60;
 
 const positiveInteger = (defaultValue: number, maximum = Number.MAX_SAFE_INTEGER) =>
   z.preprocess(
@@ -73,6 +76,14 @@ const environmentSchema = z
     MAX_ARCHIVE_ENTRIES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxArchiveEntries),
     MAX_PATH_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathBytes),
     MAX_PATH_DEPTH: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathDepth),
+    DEFAULT_SITE_RETENTION_DAYS: positiveInteger(
+      DEFAULT_SITE_RETENTION_DAYS,
+      365,
+    ),
+    RETENTION_SWEEP_INTERVAL_SECONDS: positiveInteger(
+      DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS,
+      86_400,
+    ),
     WEB_DEV_SERVER_URL: originRootUrl("http://127.0.0.1:5173"),
   })
   .superRefine((environment, context) => {
@@ -121,6 +132,8 @@ export type AppConfig = {
   maxArchiveEntries: number;
   maxPathBytes: number;
   maxPathDepth: number;
+  defaultSiteRetentionDays: number;
+  retentionSweepIntervalSeconds: number;
   webDevelopmentServerUrl: string;
 };
 
@@ -144,6 +157,8 @@ export function loadConfig(
     maxArchiveEntries: parsed.MAX_ARCHIVE_ENTRIES,
     maxPathBytes: parsed.MAX_PATH_BYTES,
     maxPathDepth: parsed.MAX_PATH_DEPTH,
+    defaultSiteRetentionDays: parsed.DEFAULT_SITE_RETENTION_DAYS,
+    retentionSweepIntervalSeconds: parsed.RETENTION_SWEEP_INTERVAL_SECONDS,
     webDevelopmentServerUrl: stripTrailingSlash(parsed.WEB_DEV_SERVER_URL),
   };
 }

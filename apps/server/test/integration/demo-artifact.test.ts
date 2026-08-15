@@ -14,6 +14,7 @@ import {
 import { createApplicationResources, type ApplicationResources } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
 import { buildArtifactServer } from "../../src/controllers/artifact-controller.js";
+import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
 import { FilesystemArtifactReader } from "../../src/storage/artifact-reader.js";
 
 const migrationsDirectory = fileURLToPath(
@@ -153,8 +154,11 @@ describe("committed Demo artifact", () => {
     expect(site.deployments[0]).toMatchObject({ fileCount: 14, sourceKind: "zip" });
 
     const artifactServer = buildArtifactServer({
-      siteQueryService: resources.queryService,
-      artifactReader: new FilesystemArtifactReader(dataDirectory),
+      artifactAccessService: new ArtifactAccessService({
+        repository: resources.repository,
+        artifactReader: new FilesystemArtifactReader(dataDirectory),
+        clock: { now: () => new Date("2026-08-16T00:00:00.000Z") },
+      }),
     });
     const address = await artifactServer.listen({ host: "127.0.0.1", port: 0 });
     try {

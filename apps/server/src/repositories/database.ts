@@ -8,6 +8,7 @@ import { runMigrations } from "./migrations.js";
 export type OpenDatabaseOptions = {
   databasePath: string;
   migrationsDirectory: string;
+  migrationClock?: () => Date;
 };
 
 export function openDatabase(options: OpenDatabaseOptions): Database.Database {
@@ -20,7 +21,11 @@ export function openDatabase(options: OpenDatabaseOptions): Database.Database {
     database.pragma("journal_mode = WAL");
     database.pragma("synchronous = FULL");
     database.pragma("busy_timeout = 5000");
-    runMigrations(database, options.migrationsDirectory);
+    runMigrations(
+      database,
+      options.migrationsDirectory,
+      options.migrationClock,
+    );
 
     const foreignKeyViolations = database.pragma("foreign_key_check") as unknown[];
     if (foreignKeyViolations.length > 0) {

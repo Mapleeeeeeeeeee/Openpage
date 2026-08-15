@@ -46,9 +46,11 @@ beforeEach(() => {
     isLoading: false,
     isCreating: false,
     deletingSiteId: null,
+    restoringSiteId: null,
     refresh: vi.fn(),
     createSite: vi.fn(),
     deleteSite: vi.fn(),
+    restore: vi.fn(),
   });
   vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
 });
