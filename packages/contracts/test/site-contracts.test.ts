@@ -74,6 +74,20 @@ describe("site response contracts", () => {
     expect(siteDetailResponseSchema.parse(site)).toEqual(site);
   });
 
+  it("accepts a system site response", () => {
+    const parsed = siteDetailResponseSchema.parse({ ...site, isSystem: true });
+
+    expect(parsed.isSystem).toBe(true);
+  });
+
+  it("rejects a site response that omits the system marker", () => {
+    const { isSystem: _isSystem, ...siteWithoutSystemMarker } = site;
+
+    expect(
+      siteDetailResponseSchema.safeParse(siteWithoutSystemMarker).success,
+    ).toBe(false);
+  });
+
   it("rejects deployment counters outside their domain", () => {
     expect(
       deploymentResponseSchema.safeParse({

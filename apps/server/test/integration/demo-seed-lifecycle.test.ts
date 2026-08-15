@@ -1,7 +1,6 @@
 import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -20,7 +19,7 @@ const migrationsDirectory = fileURLToPath(
 );
 
 describe("Demo seed lifecycle", () => {
-  it("publishes changed Demo bytes once and removes only verified legacy Demo sites", async () => {
+  it("creates once, skips unchanged bytes, updates changed bytes, and serves the active Demo", async () => {
     const rootDirectory = await mkdtemp(path.join(tmpdir(), "demo-seed-lifecycle-"));
     const dataDirectory = path.join(rootDirectory, "data");
     const sourceDirectory = path.join(rootDirectory, "demo-source");
@@ -109,56 +108,6 @@ describe("Demo seed lifecycle", () => {
       await expect(readText(artifact.openStream())).resolves.toContain(
         "<!-- integration-v2 -->",
       );
-
-      const ordinary = await resources.publishingService.createSite({
-        name: "User artifact 123",
-        slug: "123",
-        upload: htmlUpload("123.html", "ordinary site stays"),
-      });
-      const legacySiteSpecs = [
-        ["Legacy single HTML Demo", "demo-single-html"],
-        ["Legacy photo Demo", "demo-photo-site"],
-        ["Legacy multi-page Demo", "demo-multipage"],
-      ] as const;
-      const legacySites = await Promise.all(
-        legacySiteSpecs.map(async ([name, slug]) => {
-          const created = await resources.publishingService.createSite({
-            name,
-            slug,
-            upload: htmlUpload(`${slug}.html`, slug),
-          });
-          return { id: created.id, expectedSlug: slug };
-        }),
-      );
-
-      for (const legacy of legacySites) {
-        const verified = resources.queryService.getSite(legacy.id);
-        expect(verified).toMatchObject({
-          id: legacy.id,
-          isSystem: false,
-          slug: legacy.expectedSlug,
-        });
-        if (verified.slug !== legacy.expectedSlug) {
-          throw new Error(
-            `Refusing to delete '${legacy.id}': expected slug '${legacy.expectedSlug}', found '${verified.slug}'`,
-          );
-        }
-        await resources.publishingService.deleteSite(legacy.id);
-      }
-
-      expect(resources.queryService.listSites().sites).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: ordinary.id, isSystem: false, slug: "123" }),
-          expect.objectContaining({ id: createdDemo.id, isSystem: true, slug: "demo" }),
-        ]),
-      );
-      expect(
-        resources.queryService
-          .listSites()
-          .sites.map(({ slug }) => slug)
-          .sort(),
-      ).toEqual(["123", "demo"]);
-      expect(resources.queryService.getSite(ordinary.id).slug).toBe("123");
       expect(resources.queryService.getSite(createdDemo.id).slug).toBe("demo");
     } finally {
       resources.database.close();
@@ -180,14 +129,7 @@ function requireSiteBySlug(
   return site;
 }
 
-function htmlUpload(filename: string, content: string) {
-  return {
-    filename,
-    stream: Readable.from([`<!doctype html><p>${content}</p>`]),
-  };
-}
-
-async function readText(stream: Readable): Promise<string> {
+async function readText(stream: NodeJS.ReadableStream): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));

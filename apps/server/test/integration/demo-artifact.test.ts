@@ -126,8 +126,8 @@ describe("committed Demo artifact", () => {
     expect(firstBuild).toEqual(committedZip);
     expect(await readFile(firstZipPath)).toEqual(await readFile(secondZipPath));
 
-    const expectedReferencedRoutes = await readExpectedLocalReferences();
-    expect(expectedReferencedRoutes).toEqual(
+    const discoveredReferencedRoutes = await readDiscoveredLocalReferences();
+    expect(discoveredReferencedRoutes).toEqual(
       expectedArtifacts.map(({ route }) => route).sort(),
     );
 
@@ -176,26 +176,138 @@ describe("committed Demo artifact", () => {
   }, 15_000);
 });
 
-async function readExpectedLocalReferences(): Promise<string[]> {
-  const routes = new Set<string>();
-  const htmlArtifacts = expectedArtifacts.filter(({ sourcePath }) => sourcePath.endsWith(".html"));
+describe("local reference discovery", () => {
+  it.each([
+    {
+      description: "reads the current dataset URL convention from HTML",
+      artifact: { route: "/s/demo/", sourcePath: "index.html" },
+      source: '<body data-metrics-url="./data/metrics.json"></body>',
+      expected: ["/s/demo/data/metrics.json"],
+    },
+    {
+      description:
+        "keeps local CSS URLs and excludes external, data, and fragment URLs",
+      artifact: {
+        route: "/s/demo/assets/shared.css",
+        sourcePath: "assets/shared.css",
+      },
+      source: [
+        '.hero { background-image: url("./images/hero.png"); }',
+        '.remote { background-image: url("https://cdn.example.com/remote.png"); }',
+        '.inline { background-image: url("data:image/svg+xml,%3Csvg%3E"); }',
+        '.fragment { filter: url("#shadow"); }',
+      ].join("\n"),
+      expected: ["/s/demo/assets/images/hero.png"],
+    },
+    {
+      description: "finds literal and constant fetches plus static and dynamic imports",
+      artifact: { route: "/s/demo/assets/app.js", sourcePath: "assets/app.js" },
+      source: [
+        'const metricsUrl = "../data/metrics.json";',
+        'const apiUrl = "https://naas.isalman.dev/no";',
+        'fetch("../data/literal.json");',
+        "fetch(metricsUrl);",
+        "fetch(apiUrl);",
+        'import helper from "./helper.js";',
+        'import("./lazy.js");',
+      ].join("\n"),
+      expected: [
+        "/s/demo/assets/helper.js",
+        "/s/demo/assets/lazy.js",
+        "/s/demo/data/literal.json",
+        "/s/demo/data/metrics.json",
+      ],
+    },
+  ])("$description", ({ artifact, source, expected }) => {
+    expect(discoverLocalRoutes(artifact, source)).toEqual(expected);
+  });
+});
 
-  for (const artifact of htmlArtifacts) {
+async function readDiscoveredLocalReferences(): Promise<string[]> {
+  const routes = new Set<string>();
+  for (const artifact of expectedArtifacts) {
+    if (!/\.(?:html|css|js)$/.test(artifact.sourcePath)) {
+      continue;
+    }
     const source = await readFile(
       path.join(defaultDemoSourceDirectory, artifact.sourcePath),
       "utf8",
     );
-    const references = [
-      ...source.matchAll(/(?:href|src)="([^"]+)"/g),
-      ...source.matchAll(/data-metrics-url="([^"]+)"/g),
-    ];
-    for (const match of references) {
-      const reference = match[1]!;
-      if (!reference.startsWith("http://") && !reference.startsWith("https://")) {
-        routes.add(new URL(reference, `http://artifact.test${artifact.route}`).pathname);
-      }
+
+    for (const route of discoverLocalRoutes(artifact, source)) {
+      routes.add(route);
     }
   }
 
   return [...routes].sort();
+}
+
+function discoverLocalRoutes(
+  artifact: Pick<ExpectedArtifact, "route" | "sourcePath">,
+  source: string,
+): string[] {
+  return [
+    ...new Set(
+      extractStaticReferences(artifact.sourcePath, source)
+        .map((reference) => reference.trim())
+        .filter(isLocalReference)
+        .map(
+          (reference) =>
+            new URL(reference, `http://artifact.test${artifact.route}`).pathname,
+        ),
+    ),
+  ].sort();
+}
+
+function extractStaticReferences(sourcePath: string, source: string): string[] {
+  if (sourcePath.endsWith(".html")) {
+    return extractMatches(source, [
+      /(?:href|src)\s*=\s*["']([^"']+)["']/g,
+      /data-metrics-url\s*=\s*["']([^"']+)["']/g,
+    ]);
+  }
+
+  if (sourcePath.endsWith(".css")) {
+    return extractMatches(source, [/url\(\s*["']?([^"')]+)["']?\s*\)/g]);
+  }
+
+  if (sourcePath.endsWith(".js")) {
+    const references = extractMatches(source, [
+      /\b(?:fetch|import)\(\s*["'`]([^"'`]+)["'`]/g,
+      /\b(?:import|export)\s+(?:[^;\n]*?\s+from\s+)?["']([^"']+)["']/g,
+    ]);
+    const stringConstants = new Map(
+      [
+        ...source.matchAll(
+          /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*["'`]([^"'`]+)["'`]\s*;/g,
+        ),
+      ].map((match) => [match[1]!, match[2]!] as const),
+    );
+    for (const match of source.matchAll(
+      /\b(?:fetch|import)\(\s*([A-Za-z_$][\w$]*)\s*[,)]/g,
+    )) {
+      const reference = stringConstants.get(match[1]!);
+      if (reference !== undefined) {
+        references.push(reference);
+      }
+    }
+    return references;
+  }
+
+  return [];
+}
+
+function extractMatches(source: string, patterns: RegExp[]): string[] {
+  return patterns.flatMap((pattern) =>
+    [...source.matchAll(pattern)].map((match) => match[1]!),
+  );
+}
+
+function isLocalReference(reference: string): boolean {
+  return (
+    reference !== "" &&
+    !reference.startsWith("#") &&
+    !reference.startsWith("//") &&
+    !/^[A-Za-z][A-Za-z\d+.-]*:/.test(reference)
+  );
 }
