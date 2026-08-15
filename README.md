@@ -34,46 +34,32 @@ pnpm start
 
 預設上限可在 `.env` 調整：上傳 25 MiB、解壓總量 100 MiB、單檔 25 MiB、1,000 個項目、路徑 240 bytes、目錄深度 20 層。
 
-## Demo 可直接上傳驗證三種網站組合
+## 一個 Demo 網站涵蓋三種發布方式
 
-範例位於 `examples/demos/`。所有版面與圖片都從上傳內容載入；照片網站另用公開 API 示範跨來源 `fetch`。
+`examples/demos/demo-site.zip` 是可直接發布的 Demo。開啟 `/s/demo/` 後，可從同一個首頁進入以下範例：
 
-| 檔案 | 上傳類型 | 展示內容 |
-|---|---|---|
-| `single-html.html` | 單一 HTML | Inline CSS、inline JavaScript、響應式版面、主題切換與即時時鐘 |
-| `photo-site.zip` | ZIP | HTML 以相對路徑引用 PNG、CSS 與 JavaScript；JavaScript 呼叫 No-as-a-Service 公開 API，呈現 loading、成功與錯誤狀態 |
-| `multi-page.zip` | ZIP | 巢狀頁面導覽、共用 CSS/JavaScript，以及各頁使用正確相對路徑 fetch JSON |
+- 純 HTML：CSS 與 JavaScript 全部 inline。
+- HTML + 圖片：以相對路徑載入 PNG、CSS 與 JavaScript，並呼叫支援 CORS 的 No-as-a-Service API。
+- 多頁網站：巢狀頁面共用 CSS 與 JavaScript，並以相對路徑讀取同一個 artifact 裡的 JSON。
 
-修改來源後，在專案根目錄重建 ZIP：
+修改 `examples/demos/demo-site/` 後，重建並檢查 committed ZIP：
 
 ```bash
-(cd examples/demos/photo-site && zip -X -FS -r ../photo-site.zip .)
-(cd examples/demos/multi-page && zip -X -FS -r ../multi-page.zip .)
+pnpm demo:build
+pnpm demo:check
 ```
 
-ZIP 根目錄會直接包含 `index.html`，不會多包一層資料夾。服務啟動後可用管理介面上傳，或用 API 建立範例：
-
-照片網站會從瀏覽器呼叫 `https://naas.isalman.dev/no`。這項互動需要網路與第三方 API 的 CORS 支援。官方目前列出的 rate limit 是每個 IP 每分鐘 120 次；API 網址、rate limit 與可用性由第三方管理，可能會變更或停止服務。即使 API 無法連線，ZIP 內的 HTML、PNG、CSS 與 JavaScript 仍可載入。
+builder 會固定檔案順序、ZIP 時間與權限資料，相同來源會產生相同 bytes。ZIP 根目錄直接包含 `index.html`，可用管理 API 建立固定 slug `demo`：
 
 ```bash
 curl --fail-with-body \
-  -F 'name=單檔 HTML Demo' \
-  -F 'slug=single-html-demo' \
-  -F 'artifact=@examples/demos/single-html.html;type=text/html' \
-  http://localhost:3000/api/sites
-
-curl --fail-with-body \
-  -F 'name=照片網站 Demo' \
-  -F 'slug=photo-demo' \
-  -F 'artifact=@examples/demos/photo-site.zip;type=application/zip' \
-  http://localhost:3000/api/sites
-
-curl --fail-with-body \
-  -F 'name=多頁網站 Demo' \
-  -F 'slug=multi-page-demo' \
-  -F 'artifact=@examples/demos/multi-page.zip;type=application/zip' \
+  -F 'name=功能 Demo' \
+  -F 'slug=demo' \
+  -F 'artifact=@examples/demos/demo-site.zip;type=application/zip' \
   http://localhost:3000/api/sites
 ```
+
+照片頁呼叫的第三方 API 需要網路與 CORS 支援。API 無法連線時，頁面會顯示可重試錯誤；ZIP 內的 HTML、PNG、CSS 與 JavaScript 仍可載入。
 
 ## 常用指令
 

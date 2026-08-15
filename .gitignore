@@ -3,6 +3,10 @@ dist/
 coverage/
 coverage-*/
 data/
+!examples/demos/demo-site/data/
+!examples/demos/demo-site/data/metrics.json
+!examples/demos/demo-site/examples/multi-page/data/
+!examples/demos/demo-site/examples/multi-page/data/metrics.json
 .env
 .DS_Store
 *.tsbuildinfo

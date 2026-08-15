@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Static HTML Publishing 功能 Demo</title>
+    <link rel="stylesheet" href="./assets/shared.css" />
+    <script src="./assets/shared.js" defer></script>
+  </head>
+  <body data-metrics-url="./data/metrics.json">
+    <main>
+      <header class="hero">
+        <p class="eyebrow">REAL PUBLISHED ARTIFACT</p>
+        <h1>一個連結，查看三種 HTML 發布方式。</h1>
+        <p class="lead">這個總覽與下方所有範例都來自同一包 ZIP，並透過正式的 artifact 路徑提供。每一頁都可以直接開啟、重新整理與分享。</p>
+        <p id="metrics-status" class="status" aria-live="polite">正在讀取同一包 ZIP 裡的 JSON…</p>
+      </header>
+
+      <section class="demo-grid" aria-label="發布能力範例">
+        <a class="demo-card" href="./examples/pure-html/">
+          <span class="number">01</span>
+          <h2>純 HTML</h2>
+          <p>CSS 與 JavaScript 全部 inline；不依賴其他檔案即可呈現響應式頁面與互動。</p>
+          <strong>開啟範例 →</strong>
+        </a>
+        <a class="demo-card" href="./examples/photo-site/">
+          <span class="number">02</span>
+          <h2>HTML + 圖片與外部資源</h2>
+          <p>以相對路徑載入 PNG、CSS、JavaScript，並由瀏覽器呼叫支援 CORS 的外部 API。</p>
+          <strong>開啟範例 →</strong>
+        </a>
+        <a class="demo-card" href="./examples/multi-page/">
+          <span class="number">03</span>
+          <h2>多頁網站 + JSON</h2>
+          <p>巢狀頁面共用本地資源，並用 fetch 讀取同一個 artifact 內的 JSON。</p>
+          <strong>開啟範例 →</strong>
+        </a>
+      </section>
+    </main>
+  </body>
+</html>

@@ -12,6 +12,8 @@
     "build": "pnpm -r --if-present build",
     "clean:data": "pnpm build && node --experimental-strip-types scripts/clean-data.ts",
     "coverage": "pnpm --filter @static-html-publishing/server coverage && pnpm --filter @static-html-publishing/web test:coverage",
+    "demo:build": "node --experimental-strip-types scripts/build-demo-zip.ts",
+    "demo:check": "node --experimental-strip-types scripts/build-demo-zip.ts --check",
     "dev": "pnpm --filter @static-html-publishing/contracts build && pnpm --parallel --filter @static-html-publishing/server --filter @static-html-publishing/web dev",
     "seed": "pnpm build && node --experimental-strip-types scripts/seed.ts",
     "start": "NODE_ENV=production node --env-file-if-exists=.env apps/server/dist/main.js",

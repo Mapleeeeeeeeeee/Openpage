@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>多頁網站範例</title>
+    <link rel="stylesheet" href="./assets/styles.css" />
+    <script src="./assets/app.js" defer></script>
+  </head>
+  <body data-metrics-url="./data/metrics.json">
+    <header><nav class="nav"><a class="brand" href="../../">← Demo 總覽</a><div class="nav-links"><a href="./" aria-current="page">多頁首頁</a><a href="./details/">巢狀子頁</a></div></nav></header>
+    <main>
+      <p class="eyebrow">Nested Navigation + JSON Fetch</p>
+      <h1>多頁網站也能保留原本的目錄結構。</h1>
+      <p class="lead">首頁、巢狀子頁、共用 CSS、JavaScript 與 JSON 都在同一包 ZIP。下方數字由瀏覽器從 <code>./data/metrics.json</code> 讀取。</p>
+      <section class="metrics" aria-label="範例統計"><article class="metric"><span>HTML 頁面</span><strong data-metric="publishedPages">—</strong></article><article class="metric"><span>共用本地資源</span><strong data-metric="localAssets">—</strong></article><article class="metric"><span>外部網路請求</span><strong data-metric="externalRequests">—</strong></article></section>
+      <p id="data-status" class="status" aria-live="polite">正在載入 JSON…</p>
+      <a class="button" href="./details/">前往巢狀子頁面</a>
+    </main>
+  </body>
+</html>

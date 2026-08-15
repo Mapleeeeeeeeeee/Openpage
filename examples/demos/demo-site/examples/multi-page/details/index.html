@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>多頁網站範例｜巢狀子頁</title>
+    <link rel="stylesheet" href="../assets/styles.css" />
+    <script src="../assets/app.js" defer></script>
+  </head>
+  <body data-metrics-url="../data/metrics.json">
+    <header><nav class="nav"><a class="brand" href="../../../">← Demo 總覽</a><div class="nav-links"><a href="../">多頁首頁</a><a href="./" aria-current="page">巢狀子頁</a></div></nav></header>
+    <main>
+      <p class="eyebrow">Nested Directory Index</p>
+      <h1>直接重新整理子目錄，頁面仍能載入。</h1>
+      <p class="lead">這一頁位於 <code>details/index.html</code>，用 <code>../</code> 載入上一層的共用樣式、JavaScript 與 JSON。</p>
+      <div class="callout">JSON 顯示共有 <strong data-metric="publishedPages">—</strong> 個 HTML 頁面；資料來自 <code>../data/metrics.json</code>。</div>
+      <p id="data-status" class="status" aria-live="polite">正在載入 JSON…</p>
+      <a class="button" href="../">返回多頁首頁</a>
+    </main>
+  </body>
+</html>

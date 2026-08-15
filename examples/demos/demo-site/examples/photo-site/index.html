@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>照片網站 ZIP 範例</title>
+    <link rel="stylesheet" href="./assets/styles.css" />
+    <script src="./assets/app.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header><a class="brand" href="../../">← 返回 Demo</a><span class="badge">相對資源範例</span></header>
+      <article class="feature-card">
+        <figure><img src="./assets/photo.png" alt="窗邊木桌上的筆電、咖啡、筆記本與盆栽" /></figure>
+        <div class="content">
+          <p class="eyebrow">Relative Assets</p>
+          <h1>圖片、樣式與互動，都能留在同一包 ZIP。</h1>
+          <p class="summary">這個範例用相對路徑載入 PNG、外部 CSS 與 JavaScript。發布後不需要改寫任何網址。</p>
+          <button id="reveal" type="button">查看 JavaScript 狀態</button>
+          <p id="status" class="status" aria-live="polite">等待互動</p>
+        </div>
+      </article>
+      <section class="api-demo" aria-labelledby="api-title">
+        <div><p class="eyebrow">Cross-origin Fetch</p><h2 id="api-title">由瀏覽器呼叫公開 API</h2><p class="summary"><code>./assets/app.js</code> 會向 <a href="https://naas.isalman.dev/no">No-as-a-Service</a> 發出跨來源請求。第三方服務失敗時仍可重試，且不影響本地資源。</p><button id="get-reason" type="button">取得一個拒絕理由</button></div>
+        <div id="reason-panel" class="reason-panel" aria-live="polite" aria-busy="false"><span>API 回應</span><p id="reason">載入 JavaScript 後會自動取得內容。</p><noscript>請啟用 JavaScript。</noscript></div>
+      </section>
+    </main>
+  </body>
+</html>
