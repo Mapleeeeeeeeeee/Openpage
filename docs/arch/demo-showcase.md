@@ -40,6 +40,8 @@ demo-site/
     │       └── styles.css
     └── multi-page/
         ├── index.html
+        ├── data/
+        │   └── metrics.json
         ├── details/
         │   └── index.html
         └── assets/
