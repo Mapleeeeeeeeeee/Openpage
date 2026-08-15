@@ -65,6 +65,13 @@ p { color: #687389; line-height: 1.55; }
 .empty-state--large { min-height: 330px; padding: 54px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 1px dashed #ccd4e1; border-radius: 16px; background: rgba(255,255,255,.6); }
 .empty-state--large p { max-width: 480px; }
 .empty-state__icon { width: 60px; height: 60px; margin-bottom: 18px; display: grid; place-items: center; border-radius: 16px; color: #3459eb; background: #e9edff; font-family: ui-monospace, monospace; font-weight: 800; }
+.demo-entry { margin-bottom: 24px; border: 1px solid #d8def8; border-radius: 12px; background: linear-gradient(100deg, #f8f9ff, #fff); box-shadow: 0 6px 20px rgba(52, 89, 235, .045); overflow: hidden; }
+.demo-entry > a { min-height: 76px; padding: 14px 18px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: center; color: inherit; text-decoration: none; }
+.demo-entry > a:hover { background: rgba(237, 240, 255, .55); }
+.demo-entry__icon { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; color: #3459eb; background: #e9edff; font: 700 12px ui-monospace, monospace; }
+.demo-entry__content { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.demo-entry__content small { color: #687389; line-height: 1.4; }
+.demo-entry__action { color: #3459eb; font-size: 13px; font-weight: 700; white-space: nowrap; }
 .site-grid { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; list-style: none; }
 .site-card { border: 1px solid #e0e5ee; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(25, 39, 73, .045); overflow: hidden; }
 .site-card__main { padding: 22px; display: grid; grid-template-columns: auto 1fr auto; gap: 15px; align-items: center; color: inherit; text-decoration: none; }
@@ -124,6 +131,9 @@ p { color: #687389; line-height: 1.55; }
   .panel { padding: 19px; }
   .file-picker { grid-template-columns: 1fr; }
   .file-picker__button { justify-self: start; }
+  .demo-entry > a { padding: 13px 14px; gap: 11px; }
+  .demo-entry__action { font-size: 0; }
+  .demo-entry__action span { font-size: 17px; }
   .button-row .button { flex: 1; }
   .version-row { grid-template-columns: 1fr; }
   .version-row time, .version-row .button { grid-column: 1; }

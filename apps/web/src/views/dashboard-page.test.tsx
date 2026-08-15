@@ -52,4 +52,46 @@ describe("DashboardPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "重試" }));
     expect(refresh).toHaveBeenCalledOnce();
   });
+
+  it("presents the reserved demo as a compact external entry without management actions", () => {
+    const demo = siteSummary({
+      id: "demo-site-id",
+      name: "Publishing capabilities",
+      slug: "demo",
+      artifactUrl: "http://127.0.0.1:3001/s/demo/",
+    });
+    render(<DashboardPage viewModel={viewModel({ sites: [demo, siteSummary()] })} onNavigate={vi.fn()} />);
+
+    const demoLink = screen.getByRole("link", { name: /功能 Demo/u });
+    expect(demoLink.getAttribute("href")).toBe(demo.artifactUrl);
+    expect(demoLink.getAttribute("target")).toBe("_blank");
+    expect(screen.getByText("1 個項目").textContent).toBe("1 個項目");
+    expect(screen.getAllByRole("button", { name: "刪除" })).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: /Publishing capabilities/u })).toBeNull();
+  });
+
+  it("keeps demo-prefixed user sites in the ordinary site list", () => {
+    render(<DashboardPage viewModel={viewModel({ sites: [siteSummary({ name: "Demo notes", slug: "demo-notes" })] })} onNavigate={vi.fn()} />);
+
+    expect(screen.getByRole("link", { name: /Demo notes/u })).not.toBeNull();
+    expect(screen.getByText("1 個項目").textContent).toBe("1 個項目");
+    expect(screen.queryByRole("link", { name: /功能 Demo/u })).toBeNull();
+  });
+
+  it("shows the ordinary-content empty state when the demo is the only site", () => {
+    const demo = siteSummary({ slug: "demo", artifactUrl: "http://127.0.0.1:3001/s/demo/" });
+    render(<DashboardPage viewModel={viewModel({ sites: [demo] })} onNavigate={vi.fn()} />);
+
+    expect(screen.getByRole("link", { name: /功能 Demo/u })).not.toBeNull();
+    expect(screen.getByText("0 個項目").textContent).toBe("0 個項目");
+    expect(screen.getByRole("heading", { name: "還沒有發布內容" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "刪除" })).toBeNull();
+  });
+
+  it("does not render stale demo content while the first list is loading", () => {
+    render(<DashboardPage viewModel={viewModel({ sites: [], isLoading: true })} onNavigate={vi.fn()} />);
+
+    expect(screen.queryByRole("link", { name: /功能 Demo/u })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("正在載入內容");
+  });
 });

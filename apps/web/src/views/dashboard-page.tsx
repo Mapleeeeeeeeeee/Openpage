@@ -13,6 +13,8 @@ type DashboardPageProps = {
 export function DashboardPage({ viewModel, onNavigate }: DashboardPageProps): React.JSX.Element {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [siteToDelete, setSiteToDelete] = useState<{ id: string; name: string } | null>(null);
+  const demoSite = viewModel.sites.find((site) => site.slug === "demo");
+  const sites = viewModel.sites.filter((site) => site.slug !== "demo");
 
   const confirmDelete = async (): Promise<void> => {
     if (siteToDelete === null) return;
@@ -35,7 +37,7 @@ export function DashboardPage({ viewModel, onNavigate }: DashboardPageProps): Re
       <main className="page">
         <section className="page-heading">
           <div><p className="eyebrow">內容管理</p><h1>已發布內容</h1><p>用固定網址分享 HTML，更新後不用重新傳送檔案。</p></div>
-          <span className="count-badge">{viewModel.sites.length} 個項目</span>
+          <span className="count-badge">{sites.length} 個項目</span>
         </section>
 
         {viewModel.error !== null ? (
@@ -65,9 +67,22 @@ export function DashboardPage({ viewModel, onNavigate }: DashboardPageProps): Re
           </section>
         ) : null}
 
+        {demoSite !== undefined ? (
+          <section className="demo-entry" aria-labelledby="demo-entry-title">
+            <a href={demoSite.artifactUrl} target="_blank" rel="noreferrer">
+              <span className="demo-entry__icon" aria-hidden="true">&lt;/&gt;</span>
+              <span className="demo-entry__content">
+                <strong id="demo-entry-title">功能 Demo</strong>
+                <small>一次查看純 HTML、圖片與外部資源、多頁面與 JSON fetch</small>
+              </span>
+              <span className="demo-entry__action">開啟 Demo <span aria-hidden="true">↗</span></span>
+            </a>
+          </section>
+        ) : null}
+
         {viewModel.isLoading ? (
           <div className="loading-state" role="status"><span className="spinner" aria-hidden="true" />正在載入內容…</div>
-        ) : viewModel.sites.length === 0 ? (
+        ) : sites.length === 0 ? (
           <section className="empty-state empty-state--large">
             <div className="empty-state__icon" aria-hidden="true">&lt;/&gt;</div>
             <h2>還沒有發布內容</h2><p>上傳 HTML 或 ZIP，建立第一個可持續更新的分享網址。</p>
@@ -75,7 +90,7 @@ export function DashboardPage({ viewModel, onNavigate }: DashboardPageProps): Re
           </section>
         ) : (
           <ul className="site-grid">
-            {viewModel.sites.map((site) => (
+            {sites.map((site) => (
               <li className="site-card" key={site.id}>
                 <a className="site-card__main" href={`/sites/${encodeURIComponent(site.id)}`} onClick={(event) => { event.preventDefault(); onNavigate(`/sites/${encodeURIComponent(site.id)}`); }}>
                   <span className="site-card__icon" aria-hidden="true">&lt;/&gt;</span>
