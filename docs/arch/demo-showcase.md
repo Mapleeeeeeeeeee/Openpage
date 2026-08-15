@@ -51,7 +51,7 @@ demo-site/
 
 ## Seed 指令以固定網址更新 Demo
 
-Demo 由 idempotent seed 指令維護，不在 application startup 靜默修改資料：
+Demo 由 idempotent `pnpm demo:seed` 指令維護，不在 application startup 靜默修改資料：
 
 1. 查詢 slug `demo`。
 2. 不存在時以 system marker 建立 site 並發布 `demo-site.zip`。

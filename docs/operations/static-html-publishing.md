@@ -71,13 +71,13 @@ pnpm coverage
 pnpm acceptance
 ```
 
-建立或更新 welcome 與 system Demo：
+只建立或更新 system Demo：
 
 ```bash
-pnpm seed
+pnpm demo:seed
 ```
 
-Demo 使用固定網址 `/s/demo/`。第一次執行會建立 Demo；內容未變時不新增 deployment；`examples/demos/demo-site.zip` 改變後會發布新版。若一般 site 已使用 slug `demo`，seed 會停止，不會覆寫內容。
+Demo 使用固定網址 `/s/demo/`。第一次執行會建立 Demo；內容未變時不新增 deployment；`examples/demos/demo-site.zip` 改變後會發布新版。若一般 site 已使用 slug `demo`，seed 會停止，不會覆寫內容。`pnpm seed` 仍可同時維護 welcome 與 Demo。
 
 升級前若仍有 `demo-single-html`、`demo-photo-site`、`demo-multipage`，先確認新 `/s/demo/` 可用，再逐筆核對 site ID 與完整 slug 後呼叫 `DELETE /api/sites/:siteId`。不要用 `demo%` 或名稱前綴批次刪除；刪除後重新查詢 site list，確認一般內容仍在。
 
