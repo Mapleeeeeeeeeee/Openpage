@@ -15,7 +15,7 @@ Management Dashboard (localhost:3000)
                       └─ details/
 ```
 
-`/s` 是 artifact server 的 site route prefix，`demo` 是保留 slug。Demo 沿用既有 `sites`、`deployments`、filesystem storage 與 active deployment pointer，不新增 schema 或 HTTP contract。
+`/s` 是 artifact server 的 site route prefix，`demo` 是保留 slug。`sites.is_system` 是持久化 ownership marker，API response 以 `isSystem` 回傳；管理 create 一律寫入 `false`，只有內部 seed path 能建立 `true`。Demo 其餘行為沿用既有 `deployments`、filesystem storage 與 active deployment pointer。
 
 ## 一份 ZIP 包含首頁與三個巢狀範例
 
@@ -54,20 +54,21 @@ demo-site/
 Demo 由 idempotent seed 指令維護，不在 application startup 靜默修改資料：
 
 1. 查詢 slug `demo`。
-2. 不存在時建立 site 並發布 `demo-site.zip`。
-3. 已存在且內容未變時保持 current deployment，不新增版本。
-4. 已存在且內容有變時發布新 deployment，固定 URL 不變。
+2. 不存在時以 system marker 建立 site 並發布 `demo-site.zip`。
+3. 已存在但沒有 system marker 時停止，不能接管一般內容。
+4. 已存在且內容未變時保持 current deployment，不新增版本。
+5. 已存在且內容有變時發布新 deployment，固定 URL 不變。
 
 指令使用既有 service、repository 與 storage 邊界，不直接寫 SQL 或 artifact directory。新 Demo 驗證完成後，才以精確 IDs 刪除三筆舊 Demo；`123` 不得被清理流程選中。
 
 ## Dashboard 只給 Demo 一個精簡入口
 
-API response 維持不變。Dashboard ViewModel 仍載入完整 site list；View 依保留 slug `demo` 做明確分組：
+Dashboard ViewModel 載入包含 `isSystem` 的 site list；View 只把 system marker、名稱與 slug 都符合的 Demo 分組：
 
 - `demo`：緊湊的橫向「功能 Demo」入口，只提供開啟固定 artifact URL。
 - 其他 sites：沿用既有卡片、detail navigation 與 delete 操作。
 
-分組只比對完整 slug `demo`，不隱藏 `demo-*`。Seed 建立 `demo` 後，一般 create 會因 slug uniqueness 回 409。
+沒有 marker 的 `demo` 與 `demo-*` 都維持一般內容。Seed 建立 system Demo 後，一般 create 會因 slug uniqueness 回 409。
 
 Demo 不進入一般 detail page，因此 UI 不提供 delete、update、history 或 rollback。底層仍使用既有資料模型，讓 seed 指令可以發布新版。
 
@@ -78,6 +79,7 @@ Demo 不進入一般 detail page，因此 UI 不提供 delete、update、history
 - `examples/demos/demo-site/**`
 - `examples/demos/demo-site.zip`
 - Demo seed/upsert 指令
+- `sites.is_system` migration 與 response field
 - 對應的 artifact 與 Journey tests
 
 ### 修改
@@ -88,7 +90,6 @@ Demo 不進入一般 detail page，因此 UI 不提供 delete、update、history
 
 ### 不修改
 
-- SQLite schema、repositories 與 public API contracts。
 - Artifact `/s/:slug[/...]` routing。
 - ZIP validation、安全限制與 MIME registry。
 - 一般 site create、update、rollback、delete 流程。

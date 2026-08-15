@@ -49,22 +49,20 @@ pnpm demo:build
 pnpm demo:check
 ```
 
-builder 會固定檔案順序、ZIP 時間與權限資料，相同來源會產生相同 bytes。ZIP 根目錄直接包含 `index.html`，可用管理 API 建立固定 slug `demo`：
+builder 會固定檔案順序、ZIP 時間與權限資料，相同來源會產生相同 bytes。ZIP 根目錄直接包含 `index.html`。使用 seed 指令建立或更新固定 slug `demo`：
 
 ```bash
-curl --fail-with-body \
-  -F 'name=功能 Demo' \
-  -F 'slug=demo' \
-  -F 'artifact=@examples/demos/demo-site.zip;type=application/zip' \
-  http://localhost:3000/api/sites
+pnpm seed
 ```
+
+`pnpm seed` 會維護 welcome 與 Demo。Demo 不存在時建立；ZIP 內容未變時不新增版本；內容改變時發布新版，網址維持 `/s/demo/`。若 slug `demo` 已被一般內容使用，指令會停止，不會接管該 site。
 
 照片頁呼叫的第三方 API 需要網路與 CORS 支援。API 無法連線時，頁面會顯示可重試錯誤；ZIP 內的 HTML、PNG、CSS 與 JavaScript 仍可載入。
 
 ## 常用指令
 
 ```bash
-pnpm seed        # 建立可重複執行的 welcome 範例
+pnpm seed        # 建立或更新 welcome 與 system Demo
 pnpm test        # 執行全部測試
 pnpm coverage    # 執行 server 與 web coverage gates
 pnpm acceptance  # 啟動真實 server 並以 curl 驗證完整 Journey

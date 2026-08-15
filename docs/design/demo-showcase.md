@@ -6,7 +6,7 @@
 
 `/s/` 是 artifact server 的 site route prefix；`demo` 是這個 site 的 slug。三種範例收在同一份 ZIP：首頁總覽、純 HTML、照片與外部 CSS/JavaScript、多頁面與 JSON fetch。
 
-Dashboard 會把 `demo` 從一般卡片清單分開，顯示成精簡的「功能 Demo」入口。Demo 仍可由所有能連到 artifact server 的人直接瀏覽，不需要登入。
+Dashboard 會把標記為 system site 的 `demo` 從一般卡片清單分開，顯示成精簡的「功能 Demo」入口。Demo 仍可由所有能連到 artifact server 的人直接瀏覽，不需要登入。一般使用者建立的同名 site 不會取得 system marker，也不會被 seed 接管。
 
 ## 使用者從一個入口查看三種能力
 
@@ -26,7 +26,7 @@ Dashboard 會把 `demo` 從一般卡片清單分開，顯示成精簡的「功�
 
 ### Journey 3：管理一般發布內容
 
-1. Dashboard 一般內容區只呈現非 `demo` 的 sites。
+1. Dashboard 一般內容區呈現非 system sites；沒有 system marker 的 `demo` 仍是一般內容。
 2. Demo 入口保持精簡，不隨版本數量擴張。
 3. 使用者建立、更新、rollback 或刪除一般 site 的流程不變。
 
@@ -44,7 +44,7 @@ Dashboard 會把 `demo` 從一般卡片清單分開，顯示成精簡的「功�
 - 新增登入或權限模型。
 - 保證第三方 No-as-a-Service 永久可用。
 - 保留舊三個 Demo artifact URLs。
-- 為 Demo 新增資料庫欄位或 site kind migration。
+- 新增可由管理 API 設定的 site 類型。
 
 ## 驗收條件
 
