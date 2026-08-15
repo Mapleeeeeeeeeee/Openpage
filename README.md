@@ -63,7 +63,7 @@ pnpm demo:seed
 
 ```bash
 pnpm demo:seed   # 建立或更新 system Demo
-pnpm seed        # 建立或更新 welcome 與 system Demo
+pnpm seed        # 建立 welcome（若不存在）並建立或更新 system Demo
 pnpm test        # 執行全部測試
 pnpm coverage    # 執行 server 與 web coverage gates
 pnpm acceptance  # 啟動真實 server 並以 curl 驗證完整 Journey
