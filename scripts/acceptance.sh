@@ -73,6 +73,68 @@ assert_contains() {
   grep -Fq "$marker" "$filename" || fail "$operation did not contain '$marker'"
 }
 
+assert_finite_retention() {
+  local filename="$1"
+  local expected_days="$2"
+  local operation="$3"
+  node - "$filename" "$expected_days" "$operation" <<'NODE'
+const fs = require("node:fs");
+const [filename, expectedDaysText, operation] = process.argv.slice(2);
+const document = JSON.parse(fs.readFileSync(filename, "utf8"));
+const expectedDays = Number(expectedDaysText);
+const retentionKeys = Object.keys(document.retention ?? {}).sort().join(",");
+const lifecycleKeys = Object.keys(document.lifecycle ?? {}).sort().join(",");
+const lastActivityAt = Date.parse(document.lifecycle?.lastActivityAt);
+const expiresAt = Date.parse(document.lifecycle?.expiresAt);
+const expectedDuration = expectedDays * 24 * 60 * 60 * 1000;
+const matches =
+  retentionKeys === "days,mode" &&
+  document.retention.mode === "finite" &&
+  document.retention.days === expectedDays &&
+  lifecycleKeys === "expiresAt,lastActivityAt,status" &&
+  document.lifecycle.status === "active" &&
+  Number.isFinite(lastActivityAt) &&
+  Number.isFinite(expiresAt) &&
+  expiresAt - lastActivityAt === expectedDuration;
+if (!matches) {
+  console.error(`Acceptance failed: ${operation} did not return exact finite ${expectedDays}-day retention and active lifecycle`);
+  process.exit(1);
+}
+NODE
+}
+
+assert_forever_retention() {
+  local filename="$1"
+  local operation="$2"
+  assert_json "$filename" \
+    'Object.keys(document.retention).sort().join(",") === "mode" && document.retention.mode === "forever" && Object.keys(document.lifecycle).sort().join(",") === "expiresAt,lastActivityAt,status" && document.lifecycle.status === "active" && document.lifecycle.expiresAt === null && Number.isFinite(Date.parse(document.lifecycle.lastActivityAt))' \
+    "$operation did not return exact forever retention and active lifecycle"
+}
+
+assert_activity_advanced() {
+  local before_filename="$1"
+  local after_filename="$2"
+  local expected_days="$3"
+  node - "$before_filename" "$after_filename" "$expected_days" <<'NODE'
+const fs = require("node:fs");
+const [beforeFilename, afterFilename, expectedDaysText] = process.argv.slice(2);
+const before = JSON.parse(fs.readFileSync(beforeFilename, "utf8"));
+const after = JSON.parse(fs.readFileSync(afterFilename, "utf8"));
+const beforeActivity = Date.parse(before.lifecycle.lastActivityAt);
+const afterActivity = Date.parse(after.lifecycle.lastActivityAt);
+const afterExpiry = Date.parse(after.lifecycle.expiresAt);
+const expectedDuration = Number(expectedDaysText) * 24 * 60 * 60 * 1000;
+if (
+  after.lifecycle.status !== "active" ||
+  afterActivity <= beforeActivity ||
+  afterExpiry - afterActivity !== expectedDuration
+) {
+  console.error("Acceptance failed: successful artifact HEAD did not advance activity and recalculate expiry");
+  process.exit(1);
+}
+NODE
+}
+
 mkdir -p "$fixture_directory"
 printf '%s\n' '<!doctype html><p>acceptance-v1</p>' > "$fixture_directory/version-1.html"
 escape_filename="acceptance-escape-$$.html"
@@ -209,6 +271,63 @@ site_id="$(json_value "$create_body" id)"
 version_one_id="$(json_value "$create_body" deployments.0.id)"
 artifact_url="$(json_value "$create_body" artifactUrl)"
 assert_json "$create_body" 'document.deployments.length === 1 && document.deployments[0].versionNumber === 1 && document.deployments[0].isActive === true' "create response did not contain active version 1"
+assert_finite_retention "$create_body" 14 "create site"
+
+retention_365_body="$temporary_directory/retention-365.json"
+retention_365_status="$(curl -sS -o "$retention_365_body" -w '%{http_code}' \
+  -X PATCH \
+  -H 'content-type: application/json' \
+  --data-binary '{"mode":"finite","days":365}' \
+  "$management_base_url/api/sites/$site_id/retention")"
+assert_status "$retention_365_status" 200 "set 365-day retention"
+assert_finite_retention "$retention_365_body" 365 "set 365-day retention"
+
+retention_1_body="$temporary_directory/retention-1.json"
+retention_1_status="$(curl -sS -o "$retention_1_body" -w '%{http_code}' \
+  -X PATCH \
+  -H 'content-type: application/json' \
+  --data-binary '{"mode":"finite","days":1}' \
+  "$management_base_url/api/sites/$site_id/retention")"
+assert_status "$retention_1_status" 200 "set 1-day retention"
+assert_finite_retention "$retention_1_body" 1 "set 1-day retention"
+
+artifact_head_status="$(curl -sS -o /dev/null -w '%{http_code}' -I "$artifact_url")"
+assert_status "$artifact_head_status" 200 "HEAD version 1 artifact"
+after_access_body="$temporary_directory/after-artifact-access.json"
+after_access_status="$(curl -sS -o "$after_access_body" -w '%{http_code}' \
+  "$management_base_url/api/sites/$site_id")"
+assert_status "$after_access_status" 200 "query site after artifact HEAD"
+assert_activity_advanced "$retention_1_body" "$after_access_body" 1
+
+for invalid_retention_days in 0 366; do
+  invalid_retention_body="$temporary_directory/retention-invalid-$invalid_retention_days.json"
+  invalid_retention_status="$(curl -sS -o "$invalid_retention_body" -w '%{http_code}' \
+    -X PATCH \
+    -H 'content-type: application/json' \
+    --data-binary "{\"mode\":\"finite\",\"days\":$invalid_retention_days}" \
+    "$management_base_url/api/sites/$site_id/retention")"
+  assert_status "$invalid_retention_status" 400 "set invalid $invalid_retention_days-day retention"
+  assert_json "$invalid_retention_body" \
+    'document.error.code === "INVALID_INPUT"' \
+    "invalid $invalid_retention_days-day retention did not use INVALID_INPUT"
+done
+
+forever_body="$temporary_directory/retention-forever.json"
+forever_status="$(curl -sS -o "$forever_body" -w '%{http_code}' \
+  -X PATCH \
+  -H 'content-type: application/json' \
+  --data-binary '{"mode":"forever"}' \
+  "$management_base_url/api/sites/$site_id/retention")"
+assert_status "$forever_status" 200 "set forever retention"
+assert_forever_retention "$forever_body" "set forever retention"
+
+restore_active_body="$temporary_directory/restore-active.json"
+restore_active_status="$(curl -sS -o "$restore_active_body" -w '%{http_code}' \
+  -X POST "$management_base_url/api/sites/$site_id/restore")"
+assert_status "$restore_active_status" 409 "restore active site"
+assert_json "$restore_active_body" \
+  'document.error.code === "SITE_NOT_EXPIRED"' \
+  "restore active site did not use SITE_NOT_EXPIRED"
 
 artifact_body="$temporary_directory/artifact-v1.html"
 artifact_status="$(curl -sS -o "$artifact_body" -w '%{http_code}' "$artifact_url")"
@@ -270,4 +389,4 @@ assert_json "$unsafe_body" 'document.error.code === "INVALID_ARTIFACT"' "unsafe 
 escaped_path="$(find "$temporary_directory" -name "$escape_filename" -print -quit)"
 [[ -z "$escaped_path" ]] || fail "unsafe ZIP left escaped file '$escaped_path'"
 
-echo "Acceptance passed: create, update, rollback, delete, nested asset, and unsafe ZIP"
+echo "Acceptance passed: publishing lifecycle, retention policy/access, restore guard, nested asset, and unsafe ZIP"
