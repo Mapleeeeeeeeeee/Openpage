@@ -21,10 +21,6 @@ export type SiteDetailViewModel = {
   error: ViewModelError | null;
   isLoading: boolean;
   pendingMutation: SiteDetailPendingMutation | null;
-  /** Derived compatibility field until the detail view adopts pendingMutation. */
-  isPublishing: boolean;
-  /** Derived compatibility field until the detail view adopts pendingMutation. */
-  rollingBackDeploymentId: string | null;
   refresh(): Promise<void>;
   publish(artifact: File): Promise<boolean>;
   rollback(deploymentId: string): Promise<boolean>;
@@ -172,11 +168,6 @@ export function useSiteDetail(
     error,
     isLoading,
     pendingMutation,
-    isPublishing: pendingMutation?.kind === "publish",
-    rollingBackDeploymentId:
-      pendingMutation?.kind === "rollback"
-        ? pendingMutation.deploymentId
-        : null,
     refresh,
     publish,
     rollback,

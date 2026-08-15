@@ -52,7 +52,11 @@ export function App(): React.JSX.Element {
     return (
       <SiteDetailPage
         siteId={route.siteId}
-        deletingSiteId={dashboard.deletingSiteId}
+        deletingSiteId={
+          dashboard.pendingMutation?.kind === "delete"
+            ? dashboard.pendingMutation.siteId
+            : null
+        }
         onDelete={dashboard.deleteSite}
         onNavigate={navigate}
       />

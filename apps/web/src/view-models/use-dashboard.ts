@@ -19,22 +19,22 @@ export type DashboardViewModel = {
   createdSite: SiteDetailResponse | null;
   error: ViewModelError | null;
   isLoading: boolean;
-  isCreating: boolean;
-  deletingSiteId: string | null;
-  restoringSiteId: string | null;
+  pendingMutation: DashboardPendingMutation | null;
   refresh(): Promise<void>;
   createSite(input: CreateSiteRequest): Promise<SiteDetailResponse | null>;
   deleteSite(siteId: string): Promise<boolean>;
   restore(siteId: string): Promise<boolean>;
 };
 
+export type DashboardPendingMutation =
+  | { kind: "create" }
+  | { kind: "delete"; siteId: string }
+  | { kind: "restore"; siteId: string };
+
 type DashboardOwner = {
   isActive: boolean;
   latestListRequest: number;
-  latestRestoreRequest: number;
-  isCreatePending: boolean;
-  isDeletePending: boolean;
-  isRestorePending: boolean;
+  isMutationPending: boolean;
 };
 
 export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
@@ -42,17 +42,13 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
   const [createdSite, setCreatedSite] = useState<SiteDetailResponse | null>(null);
   const [error, setError] = useState<ViewModelError | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isCreating, setIsCreating] = useState(false);
-  const [deletingSiteId, setDeletingSiteId] = useState<string | null>(null);
-  const [restoringSiteId, setRestoringSiteId] = useState<string | null>(null);
+  const [pendingMutation, setPendingMutation] =
+    useState<DashboardPendingMutation | null>(null);
   const owner = useMemo<DashboardOwner>(
     () => ({
       isActive: false,
       latestListRequest: 0,
-      latestRestoreRequest: 0,
-      isCreatePending: false,
-      isDeletePending: false,
-      isRestorePending: false,
+      isMutationPending: false,
     }),
     [api],
   );
@@ -101,11 +97,11 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
 
   const createSite = useCallback(
     async (input: CreateSiteRequest): Promise<SiteDetailResponse | null> => {
-      if (!owner.isActive || owner.isCreatePending) {
+      if (!owner.isActive || owner.isMutationPending) {
         return null;
       }
-      owner.isCreatePending = true;
-      setIsCreating(true);
+      owner.isMutationPending = true;
+      setPendingMutation({ kind: "create" });
       setError(null);
       try {
         const site = await api.createSite(input);
@@ -120,9 +116,9 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
         }
         return null;
       } finally {
-        owner.isCreatePending = false;
+        owner.isMutationPending = false;
         if (owner.isActive) {
-          setIsCreating(false);
+          setPendingMutation(null);
         }
       }
     },
@@ -131,11 +127,11 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
 
   const deleteSite = useCallback(
     async (siteId: string): Promise<boolean> => {
-      if (!owner.isActive || owner.isDeletePending) {
+      if (!owner.isActive || owner.isMutationPending) {
         return false;
       }
-      owner.isDeletePending = true;
-      setDeletingSiteId(siteId);
+      owner.isMutationPending = true;
+      setPendingMutation({ kind: "delete", siteId });
       setError(null);
       try {
         await api.deleteSite(siteId);
@@ -152,9 +148,9 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
         }
         return false;
       } finally {
-        owner.isDeletePending = false;
+        owner.isMutationPending = false;
         if (owner.isActive) {
-          setDeletingSiteId(null);
+          setPendingMutation(null);
         }
       }
     },
@@ -163,19 +159,15 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
 
   const restore = useCallback(
     async (siteId: string): Promise<boolean> => {
-      if (!owner.isActive || owner.isRestorePending) {
+      if (!owner.isActive || owner.isMutationPending) {
         return false;
       }
-      owner.isRestorePending = true;
-      const requestId = ++owner.latestRestoreRequest;
-      setRestoringSiteId(siteId);
+      owner.isMutationPending = true;
+      setPendingMutation({ kind: "restore", siteId });
       setError(null);
       try {
         const restoredSite = await api.restore(siteId);
-        if (
-          owner.isActive &&
-          requestId === owner.latestRestoreRequest
-        ) {
+        if (owner.isActive) {
           ++owner.latestListRequest;
           setIsLoading(false);
           setSites((currentSites) =>
@@ -186,20 +178,14 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
         }
         return true;
       } catch (requestError: unknown) {
-        if (
-          owner.isActive &&
-          requestId === owner.latestRestoreRequest
-        ) {
+        if (owner.isActive) {
           setError(toViewModelError(requestError));
         }
         return false;
       } finally {
-        owner.isRestorePending = false;
-        if (
-          owner.isActive &&
-          requestId === owner.latestRestoreRequest
-        ) {
-          setRestoringSiteId(null);
+        owner.isMutationPending = false;
+        if (owner.isActive) {
+          setPendingMutation(null);
         }
       }
     },
@@ -211,9 +197,7 @@ export function useDashboard(api: SiteApi = siteApi): DashboardViewModel {
     createdSite,
     error,
     isLoading,
-    isCreating,
-    deletingSiteId,
-    restoringSiteId,
+    pendingMutation,
     refresh,
     createSite,
     deleteSite,

@@ -1,4 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  DEFAULT_SITE_RETENTION_DAYS,
+  MAX_SITE_RETENTION_DAYS,
+  MIN_SITE_RETENTION_DAYS,
+  RETENTION_GRACE_DAYS,
+} from "@static-html-publishing/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RetentionSettings } from "./retention-settings.js";
@@ -6,25 +12,35 @@ import { RetentionSettings } from "./retention-settings.js";
 afterEach(cleanup);
 
 describe("RetentionSettings", () => {
-  it.each([1, 365])("emits the finite boundary %d as a strict policy", (days) => {
-    const onSubmit = vi.fn().mockResolvedValue(true);
-    render(
-      <RetentionSettings
-        retention={{ mode: "finite", days: 14 }}
-        isBusy={false}
-        onSubmit={onSubmit}
-      />,
-    );
+  it.each([MIN_SITE_RETENTION_DAYS, MAX_SITE_RETENTION_DAYS])(
+    "emits the finite boundary %d as a strict policy",
+    (days) => {
+      const onSubmit = vi.fn().mockResolvedValue(true);
+      render(
+        <RetentionSettings
+          retention={{ mode: "finite", days: 14 }}
+          isBusy={false}
+          onSubmit={onSubmit}
+        />,
+      );
 
-    fireEvent.change(screen.getByLabelText("保留天數"), {
-      target: { value: String(days) },
-    });
-    fireEvent.submit(screen.getByRole("button", { name: "儲存設定" }).closest("form")!);
+      fireEvent.change(screen.getByLabelText("保留天數"), {
+        target: { value: String(days) },
+      });
+      fireEvent.submit(
+        screen.getByRole("button", { name: "儲存設定" }).closest("form")!,
+      );
 
-    expect(onSubmit).toHaveBeenCalledWith({ mode: "finite", days });
-  });
+      expect(onSubmit).toHaveBeenCalledWith({ mode: "finite", days });
+    },
+  );
 
-  it.each(["0", "366", "1.5", "not-a-number"])(
+  it.each([
+    String(MIN_SITE_RETENTION_DAYS - 1),
+    String(MAX_SITE_RETENTION_DAYS + 1),
+    "1.5",
+    "not-a-number",
+  ])(
     "rejects invalid finite days %s without emitting an intent",
     (days) => {
       const onSubmit = vi.fn().mockResolvedValue(true);
@@ -41,10 +57,32 @@ describe("RetentionSettings", () => {
       });
       fireEvent.submit(screen.getByRole("button", { name: "儲存設定" }).closest("form")!);
 
-      expect(screen.getByRole("alert").textContent).toBe("請輸入 1 到 365 的整數天數。");
+      expect(screen.getByRole("alert").textContent).toBe(
+        `請輸入 ${MIN_SITE_RETENTION_DAYS} 到 ${MAX_SITE_RETENTION_DAYS} 的整數天數。`,
+      );
       expect(onSubmit).not.toHaveBeenCalled();
     },
   );
+
+  it("uses the shared defaults, boundaries, and grace period in the form", () => {
+    render(
+      <RetentionSettings
+        retention={{ mode: "forever" }}
+        isBusy={false}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    const daysInput = screen.getByLabelText("保留天數");
+    expect(daysInput.getAttribute("value")).toBe(
+      String(DEFAULT_SITE_RETENTION_DAYS),
+    );
+    expect(daysInput.getAttribute("min")).toBe(String(MIN_SITE_RETENTION_DAYS));
+    expect(daysInput.getAttribute("max")).toBe(String(MAX_SITE_RETENTION_DAYS));
+    expect(
+      screen.getByText(`過期後仍有 ${RETENTION_GRACE_DAYS} 天可以恢復。`),
+    ).not.toBeNull();
+  });
 
   it("emits forever without retaining an unrelated days field", () => {
     const onSubmit = vi.fn().mockResolvedValue(true);

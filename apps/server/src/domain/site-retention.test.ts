@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import {
+  RETENTION_GRACE_DAYS as SHARED_RETENTION_GRACE_DAYS,
+} from "@static-html-publishing/contracts";
 
 import {
   RETENTION_GRACE_DAYS,
@@ -50,10 +53,19 @@ describe("calculateExpiresAt", () => {
 
 describe("calculatePurgeAfter", () => {
   it("uses the fixed three-day grace period across a leap-month boundary", () => {
-    expect(RETENTION_GRACE_DAYS).toBe(3);
+    expect(RETENTION_GRACE_DAYS).toBe(SHARED_RETENTION_GRACE_DAYS);
     expect(calculatePurgeAfter("2024-02-27T23:45:00.000Z")).toBe(
       "2024-03-01T23:45:00.000Z",
     );
+  });
+
+  it("calculates purge timing from the shared grace period", () => {
+    const expiredAt = "2026-08-14T08:15:30.000Z";
+    const expectedPurgeAfter = new Date(
+      Date.parse(expiredAt) + SHARED_RETENTION_GRACE_DAYS * 24 * 60 * 60 * 1_000,
+    ).toISOString();
+
+    expect(calculatePurgeAfter(expiredAt)).toBe(expectedPurgeAfter);
   });
 
   it("rejects a non-UTC ISO expiry timestamp", () => {

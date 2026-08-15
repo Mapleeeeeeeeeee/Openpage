@@ -61,14 +61,6 @@ export type ApplicationRuntimeAdapters = {
 
 const systemClock: ServiceClock = { now: () => new Date() };
 const systemRetentionLogger: RetentionLogger = console;
-const systemRetentionTimer: SchedulerTimer = {
-  setInterval(callback, milliseconds) {
-    return globalThis.setInterval(callback, milliseconds);
-  },
-  clearInterval(handle) {
-    globalThis.clearInterval(handle as ReturnType<typeof setInterval>);
-  },
-};
 
 export async function createApplicationResources(
   config: AppConfig,
@@ -141,7 +133,6 @@ export async function createApplication(
 ): Promise<Application> {
   const clock = adapters.clock ?? systemClock;
   const retentionLogger = adapters.retentionLogger ?? systemRetentionLogger;
-  const retentionTimer = adapters.retentionTimer ?? systemRetentionTimer;
   const resources = await createApplicationResources(config, paths, {
     clock,
     retentionLogger,
@@ -160,7 +151,9 @@ export async function createApplication(
     retentionService: resources.retentionService,
     intervalMilliseconds: config.retentionSweepIntervalSeconds * 1_000,
     logger: retentionLogger,
-    timer: retentionTimer,
+    ...(adapters.retentionTimer === undefined
+      ? {}
+      : { timer: adapters.retentionTimer }),
   });
 
   try {

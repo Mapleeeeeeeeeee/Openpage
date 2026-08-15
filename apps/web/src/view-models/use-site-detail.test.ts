@@ -56,7 +56,6 @@ describe("useSiteDetail", () => {
       firstResult = result.current.publish(artifact);
       duplicateResult = result.current.publish(artifact);
     });
-    expect(result.current.isPublishing).toBe(true);
     expect(result.current.pendingMutation).toEqual({ kind: "publish" });
     await expect(duplicateResult).resolves.toBe(false);
     publishing.resolve(updated);
@@ -64,7 +63,6 @@ describe("useSiteDetail", () => {
 
     expect(api.publishDeployment).toHaveBeenCalledTimes(1);
     expect(result.current.site).toEqual(updated);
-    expect(result.current.isPublishing).toBe(false);
     expect(result.current.pendingMutation).toBeNull();
   });
 
@@ -90,7 +88,6 @@ describe("useSiteDetail", () => {
     act(() => {
       rollbackResult = result.current.rollback(FIRST_DEPLOYMENT_ID);
     });
-    expect(result.current.rollingBackDeploymentId).toBe(FIRST_DEPLOYMENT_ID);
     expect(result.current.pendingMutation).toEqual({
       kind: "rollback",
       deploymentId: FIRST_DEPLOYMENT_ID,
@@ -103,7 +100,7 @@ describe("useSiteDetail", () => {
 
     expect(api.rollback).toHaveBeenCalledWith(SITE_ID, FIRST_DEPLOYMENT_ID);
     expect(result.current.site).toEqual(rolledBack);
-    expect(result.current.rollingBackDeploymentId).toBeNull();
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("keeps the current detail when publishing fails", async () => {
@@ -154,7 +151,7 @@ describe("useSiteDetail", () => {
 
     expect(result.current.site).toEqual(siteDetail());
     expect(result.current.error?.message).toBe("發生未預期的錯誤");
-    expect(result.current.rollingBackDeploymentId).toBeNull();
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("does not apply a publish response after navigating to another site", async () => {
@@ -183,7 +180,7 @@ describe("useSiteDetail", () => {
     await act(async () => publishResult);
 
     expect(result.current.site).toEqual(newSite);
-    expect(result.current.isPublishing).toBe(false);
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("allows the new site to publish while the previous site's publish is pending", async () => {
@@ -225,7 +222,7 @@ describe("useSiteDetail", () => {
     await act(async () => oldPublishResult);
 
     expect(result.current.site).toEqual(newPublishedSite);
-    expect(result.current.isPublishing).toBe(false);
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("does not apply a rollback response after navigating to another site", async () => {
@@ -254,7 +251,7 @@ describe("useSiteDetail", () => {
     await act(async () => rollbackResult);
 
     expect(result.current.site).toEqual(newSite);
-    expect(result.current.rollingBackDeploymentId).toBeNull();
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("does not let an older detail request overwrite a successful publish", async () => {

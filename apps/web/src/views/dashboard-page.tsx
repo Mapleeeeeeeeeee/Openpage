@@ -8,7 +8,14 @@ import {
 import { ArtifactActions } from "../components/artifact-actions.js";
 import { ConfirmationDialog } from "../components/confirmation-dialog.js";
 import { UploadForm } from "../components/upload-form.js";
-import type { DashboardViewModel } from "../view-models/use-dashboard.js";
+import {
+  formatDateTime,
+  formatRemainingDuration,
+} from "../utils/date-time.js";
+import type {
+  DashboardPendingMutation,
+  DashboardViewModel,
+} from "../view-models/use-dashboard.js";
 import { useCurrentTime } from "./use-current-time.js";
 
 type DashboardPageProps = {
@@ -20,16 +27,11 @@ type DashboardPageProps = {
 type SiteCardProps = {
   site: SiteSummaryResponse;
   now: Date;
-  deletingSiteId: string | null;
-  restoringSiteId: string | null;
-  hasPendingMutation: boolean;
+  pendingMutation: DashboardPendingMutation | null;
   onNavigate(path: string): void;
   onRequestDelete(site: SiteSummaryResponse): void;
   onRestore(siteId: string): Promise<boolean>;
 };
-
-const MILLISECONDS_PER_HOUR = 60 * 60 * 1000;
-const HOURS_PER_DAY = 24;
 
 export function DashboardPage({
   viewModel,
@@ -40,9 +42,20 @@ export function DashboardPage({
   const [siteToDelete, setSiteToDelete] = useState<{ id: string; name: string } | null>(null);
   const demoSite = viewModel.sites.find(isOwnedDemoSite);
   const sites = viewModel.sites.filter((site) => !isOwnedDemoSite(site));
-  const hasPendingMutation =
-    viewModel.restoringSiteId !== null || viewModel.deletingSiteId !== null;
-  const currentTime = useCurrentTime(now);
+  const hasPendingMutation = viewModel.pendingMutation !== null;
+  const expiredPurgeDeadlines = sites.flatMap((site) =>
+    site.lifecycle.status === "expired" ? [site.lifecycle.purgeAfter] : [],
+  );
+  const nextPurgeDeadline = findNearestFutureDeadline(
+    expiredPurgeDeadlines,
+    now?.getTime() ?? Date.now(),
+  );
+  const currentTime = useCurrentTime({
+    enabled: now === undefined && nextPurgeDeadline !== undefined,
+    fixedTime: now,
+    nextDeadline: nextPurgeDeadline,
+  });
+  const isCreating = viewModel.pendingMutation?.kind === "create";
 
   const confirmDelete = async (): Promise<void> => {
     if (siteToDelete === null || hasPendingMutation) return;
@@ -69,6 +82,7 @@ export function DashboardPage({
         </a>
         <button
           className="button button--primary"
+          disabled={hasPendingMutation}
           type="button"
           onClick={() => setIsCreateOpen(true)}
         >
@@ -122,7 +136,7 @@ export function DashboardPage({
               <button
                 aria-label="關閉建立表單"
                 className="icon-button"
-                disabled={viewModel.isCreating}
+                disabled={hasPendingMutation}
                 type="button"
                 onClick={() => setIsCreateOpen(false)}
               >
@@ -131,7 +145,8 @@ export function DashboardPage({
             </div>
             <UploadForm
               mode="create"
-              isBusy={viewModel.isCreating}
+              isBusy={isCreating}
+              isDisabled={hasPendingMutation && !isCreating}
               onSubmit={async (input) => {
                 const created = await viewModel.createSite(input);
                 if (created !== null) {
@@ -178,11 +193,9 @@ export function DashboardPage({
           <ul className="site-grid">
             {sites.map((site) => (
               <SiteCard
-                deletingSiteId={viewModel.deletingSiteId}
-                hasPendingMutation={hasPendingMutation}
                 key={site.id}
                 now={currentTime}
-                restoringSiteId={viewModel.restoringSiteId}
+                pendingMutation={viewModel.pendingMutation}
                 site={site}
                 onNavigate={onNavigate}
                 onRequestDelete={(selectedSite) =>
@@ -216,9 +229,7 @@ export function DashboardPage({
 function SiteCard({
   site,
   now,
-  deletingSiteId,
-  restoringSiteId,
-  hasPendingMutation,
+  pendingMutation,
   onNavigate,
   onRequestDelete,
   onRestore,
@@ -228,8 +239,11 @@ function SiteCard({
   const canRestore =
     site.lifecycle.status === "expired" &&
     now.getTime() < Date.parse(site.lifecycle.purgeAfter);
-  const isDeleting = deletingSiteId === site.id;
-  const isRestoring = restoringSiteId === site.id;
+  const hasPendingMutation = pendingMutation !== null;
+  const isDeleting =
+    pendingMutation?.kind === "delete" && pendingMutation.siteId === site.id;
+  const isRestoring =
+    pendingMutation?.kind === "restore" && pendingMutation.siteId === site.id;
 
   return (
     <li className={`site-card${isExpired ? " site-card--expired" : ""}`}>
@@ -259,22 +273,22 @@ function SiteCard({
                   ? "永不過期"
                   : `保留 ${site.retention.days} 天`}
               </small>
-              <small>最後活動 {formatDate(site.lifecycle.lastActivityAt)}</small>
+              <small>最後活動 {formatDateTime(site.lifecycle.lastActivityAt)}</small>
               {site.lifecycle.expiresAt !== null ? (
-                <small>預計到期 {formatDate(site.lifecycle.expiresAt)}</small>
+                <small>預計到期 {formatDateTime(site.lifecycle.expiresAt)}</small>
               ) : null}
             </span>
           ) : (
             <span className="retention-summary retention-summary--expired">
-              <small>永久刪除於 {formatDate(site.lifecycle.purgeAfter)}</small>
+              <small>永久刪除於 {formatDateTime(site.lifecycle.purgeAfter)}</small>
               <small>
                 {canRestore
-                  ? `尚可恢復 ${formatRemaining(site.lifecycle.purgeAfter, now)}`
+                  ? `尚可恢復 ${formatRemainingDuration(site.lifecycle.purgeAfter, now)}`
                   : "等待永久刪除"}
               </small>
             </span>
           )}
-          <small>更新於 {formatDate(site.updatedAt)}</small>
+          <small>更新於 {formatDateTime(site.updatedAt)}</small>
         </span>
         <span aria-hidden="true">›</span>
       </a>
@@ -318,18 +332,16 @@ function SiteCard({
   );
 }
 
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat("zh-TW", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
-}
-
-function formatRemaining(deadline: string, now: Date): string {
-  const remainingMilliseconds = Math.max(0, Date.parse(deadline) - now.getTime());
-  const remainingHours = Math.ceil(
-    remainingMilliseconds / MILLISECONDS_PER_HOUR,
-  );
-  const days = Math.floor(remainingHours / HOURS_PER_DAY);
-  const hours = remainingHours % HOURS_PER_DAY;
-  if (days === 0) return `${hours} 小時`;
-  if (hours === 0) return `${days} 天`;
-  return `${days} 天 ${hours} 小時`;
+function findNearestFutureDeadline(
+  deadlines: readonly string[],
+  currentTime: number,
+): string | undefined {
+  return deadlines.reduce<string | undefined>((nearest, deadline) => {
+    const deadlineTime = Date.parse(deadline);
+    if (deadlineTime <= currentTime) return nearest;
+    if (nearest === undefined || deadlineTime < Date.parse(nearest)) {
+      return deadline;
+    }
+    return nearest;
+  }, undefined);
 }

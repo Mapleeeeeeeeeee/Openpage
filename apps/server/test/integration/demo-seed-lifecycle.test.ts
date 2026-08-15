@@ -90,7 +90,8 @@ describe("Demo seed lifecycle", () => {
         false,
       ]);
 
-      const activeDemo = resources.queryService.findActiveBySlug("demo");
+      const activeDemo =
+        resources.repository.findArtifactCandidateBySlug("demo");
       expect(activeDemo).not.toBeNull();
       if (activeDemo === null) {
         throw new Error("Expected Demo to have an active deployment");

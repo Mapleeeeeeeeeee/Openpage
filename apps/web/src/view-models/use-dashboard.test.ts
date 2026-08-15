@@ -57,7 +57,7 @@ describe("useDashboard", () => {
       firstResult = result.current.createSite(input);
       duplicateResult = result.current.createSite(input);
     });
-    expect(result.current.isCreating).toBe(true);
+    expect(result.current.pendingMutation).toEqual({ kind: "create" });
     await expect(duplicateResult).resolves.toBeNull();
     creation.resolve(siteDetail());
     await act(async () => firstResult);
@@ -66,7 +66,95 @@ describe("useDashboard", () => {
     expect(api.listSites).toHaveBeenCalledTimes(2);
     expect(result.current.createdSite).toEqual(siteDetail());
     expect(result.current.sites).toEqual([siteSummary()]);
-    expect(result.current.isCreating).toBe(false);
+    expect(result.current.pendingMutation).toBeNull();
+  });
+
+  it("rejects delete and restore while site creation is pending", async () => {
+    const api = fakeApi();
+    const creation = deferred<ReturnType<typeof siteDetail>>();
+    api.listSites.mockResolvedValue({ sites: [siteSummary()] });
+    api.createSite.mockReturnValue(creation.promise);
+    const { result } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    let creationResult!: Promise<unknown>;
+    act(() => {
+      creationResult = result.current.createSite({
+        name: "Handbook",
+        slug: "handbook",
+        artifact: new File(["page"], "index.html"),
+      });
+    });
+
+    await expect(result.current.deleteSite(SITE_ID)).resolves.toBe(false);
+    await expect(result.current.restore(SITE_ID)).resolves.toBe(false);
+    expect(result.current.pendingMutation).toEqual({ kind: "create" });
+    expect(api.deleteSite).not.toHaveBeenCalled();
+    expect(api.restore).not.toHaveBeenCalled();
+
+    creation.resolve(siteDetail());
+    await act(async () => creationResult);
+  });
+
+  it("rejects create and restore while deletion is pending", async () => {
+    const api = fakeApi();
+    const deletion = deferred<void>();
+    api.listSites.mockResolvedValue({ sites: [siteSummary()] });
+    api.deleteSite.mockReturnValue(deletion.promise);
+    const { result } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    let deletionResult!: Promise<boolean>;
+    act(() => {
+      deletionResult = result.current.deleteSite(SITE_ID);
+    });
+
+    await expect(result.current.createSite({
+      name: "Handbook",
+      slug: "handbook",
+      artifact: new File(["page"], "index.html"),
+    })).resolves.toBeNull();
+    await expect(result.current.restore(SITE_ID)).resolves.toBe(false);
+    expect(result.current.pendingMutation).toEqual({
+      kind: "delete",
+      siteId: SITE_ID,
+    });
+    expect(api.createSite).not.toHaveBeenCalled();
+    expect(api.restore).not.toHaveBeenCalled();
+
+    deletion.resolve();
+    await act(async () => deletionResult);
+  });
+
+  it("rejects create and delete while restoration is pending", async () => {
+    const expiredSite = siteSummary({ lifecycle: expiredLifecycle() });
+    const restoration = deferred<ReturnType<typeof siteDetail>>();
+    const api = fakeApi();
+    api.listSites.mockResolvedValue({ sites: [expiredSite] });
+    api.restore.mockReturnValue(restoration.promise);
+    const { result } = renderHook(() => useDashboard(api));
+    await waitFor(() => expect(result.current.sites).toEqual([expiredSite]));
+
+    let restorationResult!: Promise<boolean>;
+    act(() => {
+      restorationResult = result.current.restore(SITE_ID);
+    });
+
+    await expect(result.current.createSite({
+      name: "Handbook",
+      slug: "handbook",
+      artifact: new File(["page"], "index.html"),
+    })).resolves.toBeNull();
+    await expect(result.current.deleteSite(SITE_ID)).resolves.toBe(false);
+    expect(result.current.pendingMutation).toEqual({
+      kind: "restore",
+      siteId: SITE_ID,
+    });
+    expect(api.createSite).not.toHaveBeenCalled();
+    expect(api.deleteSite).not.toHaveBeenCalled();
+
+    restoration.resolve(siteDetail());
+    await act(async () => restorationResult);
   });
 
   it("keeps the response-format message and original error", async () => {
@@ -106,14 +194,17 @@ describe("useDashboard", () => {
       firstResult = result.current.deleteSite(SITE_ID);
       duplicateResult = result.current.deleteSite(SITE_ID);
     });
-    expect(result.current.deletingSiteId).toBe(SITE_ID);
+    expect(result.current.pendingMutation).toEqual({
+      kind: "delete",
+      siteId: SITE_ID,
+    });
     await expect(duplicateResult).resolves.toBe(false);
     deletion.resolve();
     await act(async () => firstResult);
 
     expect(api.deleteSite).toHaveBeenCalledTimes(1);
     expect(result.current.sites).toEqual([]);
-    expect(result.current.deletingSiteId).toBeNull();
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("reports a connection error without clearing existing sites", async () => {
@@ -281,7 +372,10 @@ describe("useDashboard", () => {
       firstResult = result.current.restore(SITE_ID);
       duplicateResult = result.current.restore(SITE_ID);
     });
-    expect(result.current.restoringSiteId).toBe(SITE_ID);
+    expect(result.current.pendingMutation).toEqual({
+      kind: "restore",
+      siteId: SITE_ID,
+    });
     await expect(duplicateResult).resolves.toBe(false);
     restoration.resolve(restoredDetail);
     await act(async () => firstResult);
@@ -289,7 +383,7 @@ describe("useDashboard", () => {
     expect(result.current.sites).toEqual([
       siteSummary({ lifecycle: restoredLifecycle }),
     ]);
-    expect(result.current.restoringSiteId).toBeNull();
+    expect(result.current.pendingMutation).toBeNull();
     expect(result.current.error).toBeNull();
   });
 
@@ -314,7 +408,7 @@ describe("useDashboard", () => {
       message: "Site 尚未過期",
       originalError: conflict,
     });
-    expect(result.current.restoringSiteId).toBeNull();
+    expect(result.current.pendingMutation).toBeNull();
   });
 
   it("does not let an older list response undo a successful restore", async () => {

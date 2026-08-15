@@ -37,10 +37,6 @@ export type ArtifactCandidate = {
   activeDeploymentId: string;
 };
 
-export type ActiveSite = ArtifactCandidate & {
-  deploymentKey: string;
-};
-
 export type ActiveMutationResult =
   | { kind: "updated"; site: SiteDetail }
   | { kind: "missing" }
@@ -86,7 +82,6 @@ export interface SiteRepository {
   exists(siteId: string): boolean;
   findDetailById(siteId: string): SiteDetail | null;
   findArtifactCandidateBySlug(slug: string): ArtifactCandidate | null;
-  findActiveBySlug(slug: string): ActiveSite | null;
   createWithInitialDeployment(input: CreateSiteRecord): SiteDetail;
   addAndActivateDeployment(input: AddDeploymentRecord): ActiveMutationResult;
   activateDeployment(
@@ -451,21 +446,6 @@ export class SqliteSiteRepository implements SiteRepository {
     return {
       siteId: candidate.site_id,
       activeDeploymentId: candidate.active_deployment_id,
-    };
-  }
-
-  public findActiveBySlug(slug: string): ActiveSite | null {
-    const candidate = this.findArtifactCandidateBySlug(slug);
-    if (candidate === null) {
-      return null;
-    }
-
-    return {
-      ...candidate,
-      deploymentKey: deploymentKey(
-        candidate.siteId,
-        candidate.activeDeploymentId,
-      ),
     };
   }
 

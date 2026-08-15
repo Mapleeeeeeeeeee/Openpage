@@ -1,5 +1,11 @@
 import { useId, useState } from "react";
-import type { RetentionPolicy } from "@static-html-publishing/contracts";
+import {
+  DEFAULT_SITE_RETENTION_DAYS,
+  MAX_SITE_RETENTION_DAYS,
+  MIN_SITE_RETENTION_DAYS,
+  RETENTION_GRACE_DAYS,
+  type RetentionPolicy,
+} from "@static-html-publishing/contracts";
 
 type RetentionSettingsProps = {
   retention: RetentionPolicy;
@@ -20,7 +26,9 @@ export function RetentionSettings({
   const errorId = useId();
   const [mode, setMode] = useState<RetentionPolicy["mode"]>(retention.mode);
   const [days, setDays] = useState(
-    retention.mode === "finite" ? String(retention.days) : "14",
+    retention.mode === "finite"
+      ? String(retention.days)
+      : String(DEFAULT_SITE_RETENTION_DAYS),
   );
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -37,8 +45,14 @@ export function RetentionSettings({
     }
 
     const parsedDays = Number(days);
-    if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 365) {
-      setValidationError("請輸入 1 到 365 的整數天數。");
+    if (
+      !Number.isInteger(parsedDays) ||
+      parsedDays < MIN_SITE_RETENTION_DAYS ||
+      parsedDays > MAX_SITE_RETENTION_DAYS
+    ) {
+      setValidationError(
+        `請輸入 ${MIN_SITE_RETENTION_DAYS} 到 ${MAX_SITE_RETENTION_DAYS} 的整數天數。`,
+      );
       return;
     }
 
@@ -65,7 +79,7 @@ export function RetentionSettings({
           />
           <span>
             <strong>無活動後自動清除</strong>
-            <small>過期後仍有 3 天可以恢復。</small>
+            <small>過期後仍有 {RETENTION_GRACE_DAYS} 天可以恢復。</small>
           </span>
         </label>
         <div className="retention-days">
@@ -76,8 +90,8 @@ export function RetentionSettings({
             aria-invalid={validationError !== null}
             disabled={isBusy || isDisabled || mode !== "finite"}
             inputMode="numeric"
-            max="365"
-            min="1"
+            max={MAX_SITE_RETENTION_DAYS}
+            min={MIN_SITE_RETENTION_DAYS}
             name="retention-days"
             required={mode === "finite"}
             step="1"

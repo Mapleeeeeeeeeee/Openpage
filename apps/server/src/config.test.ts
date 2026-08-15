@@ -1,5 +1,10 @@
 import path from "node:path";
 
+import {
+  DEFAULT_SITE_RETENTION_DAYS,
+  MAX_SITE_RETENTION_DAYS,
+  MIN_SITE_RETENTION_DAYS,
+} from "@static-html-publishing/contracts";
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 
@@ -26,7 +31,7 @@ describe("loadConfig", () => {
       maxArchiveEntries: DEFAULT_UPLOAD_POLICY.maxArchiveEntries,
       maxPathBytes: DEFAULT_UPLOAD_POLICY.maxPathBytes,
       maxPathDepth: DEFAULT_UPLOAD_POLICY.maxPathDepth,
-      defaultSiteRetentionDays: 14,
+      defaultSiteRetentionDays: DEFAULT_SITE_RETENTION_DAYS,
       retentionSweepIntervalSeconds: 60,
     });
   });
@@ -34,9 +39,17 @@ describe("loadConfig", () => {
   it.each([
     ["DEFAULT_SITE_RETENTION_DAYS", "", "too_small"],
     ["DEFAULT_SITE_RETENTION_DAYS", "not-a-number", "invalid_type"],
-    ["DEFAULT_SITE_RETENTION_DAYS", "0", "too_small"],
+    [
+      "DEFAULT_SITE_RETENTION_DAYS",
+      String(MIN_SITE_RETENTION_DAYS - 1),
+      "too_small",
+    ],
     ["DEFAULT_SITE_RETENTION_DAYS", "1.5", "invalid_type"],
-    ["DEFAULT_SITE_RETENTION_DAYS", "366", "too_big"],
+    [
+      "DEFAULT_SITE_RETENTION_DAYS",
+      String(MAX_SITE_RETENTION_DAYS + 1),
+      "too_big",
+    ],
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "", "too_small"],
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "not-a-number", "invalid_type"],
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "0", "too_small"],
@@ -60,8 +73,18 @@ describe("loadConfig", () => {
   );
 
   it.each([
-    ["1", "1", 1, 1],
-    ["365", "86400", 365, 86_400],
+    [
+      String(MIN_SITE_RETENTION_DAYS),
+      "1",
+      MIN_SITE_RETENTION_DAYS,
+      1,
+    ],
+    [
+      String(MAX_SITE_RETENTION_DAYS),
+      "86400",
+      MAX_SITE_RETENTION_DAYS,
+      86_400,
+    ],
   ])(
     "accepts retention boundaries days=%s and interval=%s",
     (days, interval, expectedDays, expectedInterval) => {

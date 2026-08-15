@@ -94,7 +94,9 @@ describe("publishing compensation", () => {
       ).toEqual([versionOneId]);
       expect(await readdir(path.join(dataDirectory, "tmp"))).toEqual([]);
 
-      const active = repository.findActiveBySlug("compensation-integration");
+      const active = repository.findArtifactCandidateBySlug(
+        "compensation-integration",
+      );
       expect(active).not.toBeNull();
       expect(active).toMatchObject({
         siteId,
@@ -156,7 +158,7 @@ describe("publishing compensation", () => {
       await expect(service.deleteSite(created.id)).resolves.toBeUndefined();
       expect(initialResources.repository.findDetailById(created.id)).toBeNull();
       expect(
-        initialResources.repository.findActiveBySlug(
+        initialResources.repository.findArtifactCandidateBySlug(
           "delete-reconciliation-integration",
         ),
       ).toBeNull();
@@ -169,7 +171,7 @@ describe("publishing compensation", () => {
 
       expect(restartedResources.repository.findDetailById(created.id)).toBeNull();
       expect(
-        restartedResources.repository.findActiveBySlug(
+        restartedResources.repository.findArtifactCandidateBySlug(
           "delete-reconciliation-integration",
         ),
       ).toBeNull();

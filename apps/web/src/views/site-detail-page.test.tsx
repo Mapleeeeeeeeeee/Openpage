@@ -30,8 +30,6 @@ function detailViewModel(
     error: null,
     isLoading: false,
     pendingMutation: null,
-    isPublishing: false,
-    rollingBackDeploymentId: null,
     refresh: vi.fn(),
     publish: vi.fn().mockResolvedValue(true),
     rollback: vi.fn().mockResolvedValue(true),
@@ -120,11 +118,15 @@ describe("SiteDetailPage", () => {
     expect(screen.getByRole("button", { name: "刪除內容" })).not.toBeNull();
   });
 
-  it("removes recovery after the purge deadline passes while the page remains open", () => {
+  it("removes recovery at a purge deadline that is not aligned to the countdown interval", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
     vi.mocked(useSiteDetail).mockReturnValue(detailViewModel({
-      site: siteDetail({ lifecycle: expiredLifecycle() }),
+      site: siteDetail({
+        lifecycle: expiredLifecycle({
+          purgeAfter: "2026-08-17T08:29:37.000Z",
+        }),
+      }),
     }));
     render(
       <SiteDetailPage
@@ -136,10 +138,93 @@ describe("SiteDetailPage", () => {
     );
     expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
 
-    act(() => vi.advanceTimersByTime(60_000));
+    act(() => vi.advanceTimersByTime(6_999));
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
+
+    act(() => vi.advanceTimersByTime(1));
 
     expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
     expect(screen.getByText(/恢復期限已結束/u)).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not schedule lifecycle timers when purge time already passed", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:30:01.000Z"));
+    vi.mocked(useSiteDetail).mockReturnValue(detailViewModel({
+      site: siteDetail({ lifecycle: expiredLifecycle() }),
+    }));
+    render(
+      <SiteDetailPage
+        siteId={SITE_ID}
+        deletingSiteId={null}
+        onDelete={vi.fn().mockResolvedValue(true)}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
+  });
+
+  it("runs lifecycle timers only for expired detail and cleans them up after navigation", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
+    vi.mocked(useSiteDetail).mockReturnValue(detailViewModel());
+    const rendered = render(
+      <SiteDetailPage
+        siteId={SITE_ID}
+        deletingSiteId={null}
+        onDelete={vi.fn().mockResolvedValue(true)}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+
+    vi.mocked(useSiteDetail).mockReturnValue(detailViewModel({
+      site: siteDetail({ lifecycle: expiredLifecycle() }),
+    }));
+    rendered.rerender(
+      <SiteDetailPage
+        siteId={SITE_ID}
+        deletingSiteId={null}
+        onDelete={vi.fn().mockResolvedValue(true)}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(2);
+
+    vi.mocked(useSiteDetail).mockReturnValue(detailViewModel());
+    rendered.rerender(
+      <SiteDetailPage
+        siteId="49c74efc-85fe-4edf-bba7-f96b13f92eab"
+        deletingSiteId={null}
+        onDelete={vi.fn().mockResolvedValue(true)}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cleans up lifecycle timers when the detail page unmounts", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
+    vi.mocked(useSiteDetail).mockReturnValue(detailViewModel({
+      site: siteDetail({ lifecycle: expiredLifecycle() }),
+    }));
+    const rendered = render(
+      <SiteDetailPage
+        siteId={SITE_ID}
+        deletingSiteId={null}
+        onDelete={vi.fn().mockResolvedValue(true)}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(2);
+
+    rendered.unmount();
+
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("announces restore progress and disables conflicting delete", () => {

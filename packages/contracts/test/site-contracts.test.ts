@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_SITE_RETENTION_DAYS,
+  MAX_SITE_RETENTION_DAYS,
+  MIN_SITE_RETENTION_DAYS,
+  RETENTION_GRACE_DAYS,
   activeLifecycleSchema,
   deploymentResponseSchema,
   expiredLifecycleSchema,
@@ -52,12 +56,24 @@ describe("UTC date-time contract", () => {
 });
 
 describe("retentionPolicySchema", () => {
-  it.each([1, 365])("accepts the finite boundary of %i day(s)", (days) => {
-    const policy = { mode: "finite", days };
-
-    expect(retentionPolicySchema.parse(policy)).toEqual(policy);
-    expect(updateRetentionRequestSchema.parse(policy)).toEqual(policy);
+  it("defines the product retention invariants", () => {
+    expect({
+      minimum: MIN_SITE_RETENTION_DAYS,
+      maximum: MAX_SITE_RETENTION_DAYS,
+      default: DEFAULT_SITE_RETENTION_DAYS,
+      grace: RETENTION_GRACE_DAYS,
+    }).toEqual({ minimum: 1, maximum: 365, default: 14, grace: 3 });
   });
+
+  it.each([MIN_SITE_RETENTION_DAYS, MAX_SITE_RETENTION_DAYS])(
+    "accepts the finite boundary of %i day(s)",
+    (days) => {
+      const policy = { mode: "finite", days };
+
+      expect(retentionPolicySchema.parse(policy)).toEqual(policy);
+      expect(updateRetentionRequestSchema.parse(policy)).toEqual(policy);
+    },
+  );
 
   it("accepts a forever policy", () => {
     expect(retentionPolicySchema.parse({ mode: "forever" })).toEqual({
@@ -65,7 +81,11 @@ describe("retentionPolicySchema", () => {
     });
   });
 
-  it.each([0, 366, 1.5])("rejects an invalid finite value: %s", (days) => {
+  it.each([
+    MIN_SITE_RETENTION_DAYS - 1,
+    MAX_SITE_RETENTION_DAYS + 1,
+    1.5,
+  ])("rejects an invalid finite value: %s", (days) => {
     expect(
       retentionPolicySchema.safeParse({ mode: "finite", days }).success,
     ).toBe(false);

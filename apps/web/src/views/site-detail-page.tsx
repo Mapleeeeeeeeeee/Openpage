@@ -12,6 +12,10 @@ import { RetentionSettings } from "../components/retention-settings.js";
 import { UploadForm } from "../components/upload-form.js";
 import { VersionList } from "../components/version-list.js";
 import {
+  formatDateTime,
+  formatRemainingDuration,
+} from "../utils/date-time.js";
+import {
   useSiteDetail,
   type SiteDetailViewModel,
 } from "../view-models/use-site-detail.js";
@@ -47,9 +51,6 @@ type ExpiredSiteSectionProps = {
   isInteractionDisabled: boolean;
 };
 
-const MILLISECONDS_PER_HOUR = 60 * 60 * 1000;
-const HOURS_PER_DAY = 24;
-
 export function SiteDetailPage({
   siteId,
   deletingSiteId,
@@ -62,7 +63,20 @@ export function SiteDetailPage({
   const isDeleting = deletingSiteId === siteId;
   const isInteractionDisabled =
     viewModel.pendingMutation !== null || isDeleting;
-  const currentTime = useCurrentTime(now);
+  const expiredLifecycle =
+    viewModel.site?.lifecycle.status === "expired"
+      ? viewModel.site.lifecycle
+      : null;
+  const nextPurgeDeadline =
+    expiredLifecycle !== null &&
+    Date.parse(expiredLifecycle.purgeAfter) > (now?.getTime() ?? Date.now())
+      ? expiredLifecycle.purgeAfter
+      : undefined;
+  const currentTime = useCurrentTime({
+    enabled: now === undefined && nextPurgeDeadline !== undefined,
+    fixedTime: now,
+    nextDeadline: nextPurgeDeadline,
+  });
 
   const confirmDelete = async (): Promise<void> => {
     if (isInteractionDisabled) return;
@@ -235,21 +249,21 @@ function ExpiredSiteSection({
       <dl className="retention-facts">
         <div>
           <dt>最後活動</dt>
-          <dd>{formatDate(lifecycle.lastActivityAt)}</dd>
+          <dd>{formatDateTime(lifecycle.lastActivityAt)}</dd>
         </div>
         <div>
           <dt>過期時間</dt>
-          <dd>{formatDate(lifecycle.expiredAt)}</dd>
+          <dd>{formatDateTime(lifecycle.expiredAt)}</dd>
         </div>
         <div>
           <dt>永久刪除</dt>
-          <dd>{formatDate(lifecycle.purgeAfter)}</dd>
+          <dd>{formatDateTime(lifecycle.purgeAfter)}</dd>
         </div>
       </dl>
       {canRestore ? (
         <div className="recovery-panel__actions">
           <p role="status">
-            尚可恢復 {formatRemaining(lifecycle.purgeAfter, now)}
+            尚可恢復 {formatRemainingDuration(lifecycle.purgeAfter, now)}
           </p>
           <button
             className="button button--primary"
@@ -290,14 +304,14 @@ function ActiveSiteSections({
             <dl className="retention-facts">
               <div>
                 <dt>最後活動</dt>
-                <dd>{formatDate(lifecycle.lastActivityAt)}</dd>
+                <dd>{formatDateTime(lifecycle.lastActivityAt)}</dd>
               </div>
               <div>
                 <dt>預計到期</dt>
                 <dd>
                   {lifecycle.expiresAt === null
                     ? "永不過期"
-                    : formatDate(lifecycle.expiresAt)}
+                    : formatDateTime(lifecycle.expiresAt)}
                 </dd>
               </div>
             </dl>
@@ -353,7 +367,11 @@ function ActiveSiteSections({
         <VersionList
           deployments={site.deployments}
           isDisabled={isInteractionDisabled}
-          rollingBackDeploymentId={viewModel.rollingBackDeploymentId}
+          rollingBackDeploymentId={
+            viewModel.pendingMutation?.kind === "rollback"
+              ? viewModel.pendingMutation.deploymentId
+              : null
+          }
           onRollback={viewModel.rollback}
         />
       </section>
@@ -365,23 +383,4 @@ function retentionKey(site: SiteDetailResponse): string {
   return site.retention.mode === "finite"
     ? `finite-${site.retention.days}`
     : "forever";
-}
-
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat("zh-TW", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
-}
-
-function formatRemaining(deadline: string, now: Date): string {
-  const remainingMilliseconds = Math.max(0, Date.parse(deadline) - now.getTime());
-  const remainingHours = Math.ceil(
-    remainingMilliseconds / MILLISECONDS_PER_HOUR,
-  );
-  const days = Math.floor(remainingHours / HOURS_PER_DAY);
-  const hours = remainingHours % HOURS_PER_DAY;
-  if (days === 0) return `${hours} 小時`;
-  if (hours === 0) return `${days} 天`;
-  return `${days} 天 ${hours} 小時`;
 }

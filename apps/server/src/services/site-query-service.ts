@@ -7,7 +7,6 @@ import type {
 
 import { SiteNotFoundError } from "../domain/errors.js";
 import type {
-  ActiveSite,
   SiteDetail,
   SiteRepository,
   SiteSummary,
@@ -33,10 +32,6 @@ export class SiteQueryService {
       throw new SiteNotFoundError(siteId);
     }
     return this.mapDetail(site);
-  }
-
-  public findActiveBySlug(slug: string): ActiveSite | null {
-    return this.#repository.findActiveBySlug(slug);
   }
 
   public mapDetail(site: SiteDetail): SiteDetailResponse {

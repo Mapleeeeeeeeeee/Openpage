@@ -15,8 +15,8 @@ afterEach(() => {
 function viewModel(overrides: Partial<DashboardViewModel> = {}): DashboardViewModel {
   return {
     sites: [siteSummary()], createdSite: null, error: null, isLoading: false,
-    isCreating: false, deletingSiteId: null, refresh: vi.fn(), createSite: vi.fn(),
-    deleteSite: vi.fn().mockResolvedValue(true), restoringSiteId: null,
+    pendingMutation: null, refresh: vi.fn(), createSite: vi.fn(),
+    deleteSite: vi.fn().mockResolvedValue(true),
     restore: vi.fn().mockResolvedValue(true), ...overrides,
   };
 }
@@ -107,9 +107,112 @@ describe("DashboardPage", () => {
     expect(screen.getByRole("button", { name: "刪除" })).not.toBeNull();
   });
 
-  it("stops offering restore after the purge deadline passes while the page remains open", () => {
+  it("stops offering restore at a purge deadline that is not aligned to the countdown interval", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
+    const lifecycle = expiredLifecycle({
+      purgeAfter: "2026-08-17T08:29:37.000Z",
+    });
+    render(
+      <DashboardPage
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle })],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
+
+    act(() => vi.advanceTimersByTime(6_999));
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
+
+    act(() => vi.advanceTimersByTime(1));
+
+    expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
+    expect(screen.getByText("等待永久刪除")).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("uses the nearest future purge deadline when several expired sites are visible", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
+    render(
+      <DashboardPage
+        viewModel={viewModel({
+          sites: [
+            siteSummary({
+              id: "site-a",
+              lifecycle: expiredLifecycle({
+                purgeAfter: "2026-08-17T08:29:50.000Z",
+              }),
+            }),
+            siteSummary({
+              id: "site-b",
+              lifecycle: expiredLifecycle({
+                purgeAfter: "2026-08-17T08:29:37.000Z",
+              }),
+            }),
+          ],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("button", { name: "恢復內容" })).toHaveLength(2);
+
+    act(() => vi.advanceTimersByTime(7_000));
+
+    expect(screen.getAllByRole("button", { name: "恢復內容" })).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(2);
+
+    act(() => vi.advanceTimersByTime(13_000));
+
+    expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not keep a clock running for active sites and cleans it up when lifecycle changes", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
+    const rendered = render(
+      <DashboardPage viewModel={viewModel()} onNavigate={vi.fn()} />,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+
+    rendered.rerender(
+      <DashboardPage
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle: expiredLifecycle() })],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(2);
+
+    rendered.rerender(
+      <DashboardPage viewModel={viewModel()} onNavigate={vi.fn()} />,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not schedule live timers when an expired dashboard receives a fixed time", () => {
+    vi.useFakeTimers();
+    render(
+      <DashboardPage
+        now={new Date("2026-08-16T08:30:00.000Z")}
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle: expiredLifecycle() })],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
+  });
+
+  it("does not schedule timers after purge time has already passed", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:30:01.000Z"));
     render(
       <DashboardPage
         viewModel={viewModel({
@@ -118,12 +221,27 @@ describe("DashboardPage", () => {
         onNavigate={vi.fn()}
       />,
     );
-    expect(screen.getByRole("button", { name: "恢復內容" })).not.toBeNull();
 
-    act(() => vi.advanceTimersByTime(60_000));
-
+    expect(vi.getTimerCount()).toBe(0);
     expect(screen.queryByRole("button", { name: "恢復內容" })).toBeNull();
-    expect(screen.getByText("等待永久刪除")).not.toBeNull();
+  });
+
+  it("cleans up countdown and deadline timers when leaving the dashboard", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-17T08:29:30.000Z"));
+    const rendered = render(
+      <DashboardPage
+        viewModel={viewModel({
+          sites: [siteSummary({ lifecycle: expiredLifecycle() })],
+        })}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(2);
+
+    rendered.unmount();
+
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("disables conflicting actions and announces restore progress", () => {
@@ -132,7 +250,7 @@ describe("DashboardPage", () => {
         now={new Date("2026-08-16T08:30:00.000Z")}
         viewModel={viewModel({
           sites: [siteSummary({ lifecycle: expiredLifecycle() })],
-          restoringSiteId: SITE_ID,
+          pendingMutation: { kind: "restore", siteId: SITE_ID },
         })}
         onNavigate={vi.fn()}
       />,
@@ -140,6 +258,28 @@ describe("DashboardPage", () => {
 
     expect(screen.getByRole("button", { name: "恢復中…" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "刪除" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: /建立內容/u })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("disables site actions while creation is pending", () => {
+    render(
+      <DashboardPage
+        viewModel={viewModel({ pendingMutation: { kind: "create" } })}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /建立內容/u })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("button", { name: "刪除" })).toHaveProperty(
+      "disabled",
+      true,
+    );
   });
 
   it("requires visible confirmation before deleting", async () => {

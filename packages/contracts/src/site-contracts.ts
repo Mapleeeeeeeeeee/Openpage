@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+export const MIN_SITE_RETENTION_DAYS = 1;
+export const MAX_SITE_RETENTION_DAYS = 365;
+export const DEFAULT_SITE_RETENTION_DAYS = 14;
+export const RETENTION_GRACE_DAYS = 3;
+
 export const sourceKindSchema = z.enum(["html", "zip"]);
 
 export type SourceKind = z.infer<typeof sourceKindSchema>;
@@ -18,7 +23,11 @@ export const retentionPolicySchema = z.discriminatedUnion("mode", [
   z
     .object({
       mode: z.literal("finite"),
-      days: z.number().int().min(1).max(365),
+      days: z
+        .number()
+        .int()
+        .min(MIN_SITE_RETENTION_DAYS)
+        .max(MAX_SITE_RETENTION_DAYS),
     })
     .strict(),
   z.object({ mode: z.literal("forever") }).strict(),

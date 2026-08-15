@@ -16,7 +16,6 @@ import type { ServiceLogger } from "../domain/models.js";
 import type { Deployment } from "../repositories/deployment-repository.js";
 import {
   SlugConflictError as RepositorySlugConflictError,
-  type ActiveSite,
   type AddDeploymentRecord,
   type ArtifactCandidate,
   type CreateSiteRecord,
@@ -636,7 +635,7 @@ describe("PublishingService", () => {
 });
 
 describe("SiteQueryService", () => {
-  it("maps list, detail, and active lookup from repository state", async () => {
+  it("maps list and detail from repository state", async () => {
     const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
     await createInitialSite(context);
     const queries = new SiteQueryService(
@@ -653,14 +652,9 @@ describe("SiteQueryService", () => {
       ],
     });
     expect(queries.getSite(SITE_ID).deployments).toHaveLength(1);
-    expect(queries.findActiveBySlug("handbook")).toEqual({
-      siteId: SITE_ID,
-      activeDeploymentId: FIRST_DEPLOYMENT_ID,
-      deploymentKey: `${SITE_ID}/${FIRST_DEPLOYMENT_ID}`,
-    });
   });
 
-  it("reports a missing detail and returns null for a missing active slug", () => {
+  it("reports a missing detail", () => {
     const context = createContext([]);
     const queries = new SiteQueryService(
       context.repository,
@@ -668,7 +662,6 @@ describe("SiteQueryService", () => {
     );
 
     expect(() => queries.getSite(SITE_ID)).toThrow(SiteNotFoundError);
-    expect(queries.findActiveBySlug("missing")).toBeNull();
   });
 });
 
@@ -849,16 +842,6 @@ class InMemorySiteRepository implements SiteRepository {
       siteId: site.id,
       activeDeploymentId: site.activeDeploymentId,
     };
-  }
-
-  findActiveBySlug(slug: string): ActiveSite | null {
-    const candidate = this.findArtifactCandidateBySlug(slug);
-    return candidate === null
-      ? null
-      : {
-          ...candidate,
-          deploymentKey: `${candidate.siteId}/${candidate.activeDeploymentId}`,
-        };
   }
 
   createWithInitialDeployment(input: CreateSiteRecord): SiteDetail {

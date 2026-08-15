@@ -1,16 +1,24 @@
 import path from "node:path";
 
+import {
+  DEFAULT_SITE_RETENTION_DAYS,
+  MAX_SITE_RETENTION_DAYS,
+  MIN_SITE_RETENTION_DAYS,
+} from "@static-html-publishing/contracts";
 import { z } from "zod";
 
-import { DEFAULT_SITE_RETENTION_DAYS } from "./domain/site-retention.js";
 import { DEFAULT_UPLOAD_POLICY } from "./storage/upload-policy.js";
 
 export const DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS = 60;
 
-const positiveInteger = (defaultValue: number, maximum = Number.MAX_SAFE_INTEGER) =>
+const positiveInteger = (
+  defaultValue: number,
+  maximum = Number.MAX_SAFE_INTEGER,
+  minimum = 1,
+) =>
   z.preprocess(
     (value) => value ?? defaultValue,
-    z.coerce.number().int().positive().max(maximum),
+    z.coerce.number().int().min(minimum).max(maximum),
   );
 
 const originRootPattern = /^https?:\/\/[^/?#@]+\/?$/iu;
@@ -78,7 +86,8 @@ const environmentSchema = z
     MAX_PATH_DEPTH: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathDepth),
     DEFAULT_SITE_RETENTION_DAYS: positiveInteger(
       DEFAULT_SITE_RETENTION_DAYS,
-      365,
+      MAX_SITE_RETENTION_DAYS,
+      MIN_SITE_RETENTION_DAYS,
     ),
     RETENTION_SWEEP_INTERVAL_SECONDS: positiveInteger(
       DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS,

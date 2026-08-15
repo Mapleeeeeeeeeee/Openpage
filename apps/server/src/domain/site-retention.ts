@@ -1,13 +1,15 @@
 import {
+  RETENTION_GRACE_DAYS,
   retentionPolicySchema,
   utcDateTimeSchema,
   type RetentionPolicy,
 } from "@static-html-publishing/contracts";
 
-export type { RetentionPolicy } from "@static-html-publishing/contracts";
-
-export const RETENTION_GRACE_DAYS = 3;
-export const DEFAULT_SITE_RETENTION_DAYS = 14;
+export {
+  DEFAULT_SITE_RETENTION_DAYS,
+  RETENTION_GRACE_DAYS,
+  type RetentionPolicy,
+} from "@static-html-publishing/contracts";
 
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1_000;
 

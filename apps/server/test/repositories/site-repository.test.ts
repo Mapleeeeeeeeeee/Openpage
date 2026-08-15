@@ -417,10 +417,11 @@ describe("SqliteSiteRepository", () => {
     ]);
     expect(repository.exists("site-1")).toBe(true);
     expect(repository.exists("missing-site")).toBe(false);
-    expect(repository.findActiveBySlug("quarterly-report")).toEqual({
+    expect(
+      repository.findArtifactCandidateBySlug("quarterly-report"),
+    ).toEqual({
       siteId: "site-1",
       activeDeploymentId: "deployment-1",
-      deploymentKey: "site-1/deployment-1",
     });
     expect(repository.listReferencedDeploymentKeys()).toEqual(
       new Set(["site-1/deployment-1"]),
@@ -512,10 +513,11 @@ describe("SqliteSiteRepository", () => {
     const { repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
 
-    expect(repository.findActiveBySlug("QUARTERLY-REPORT")).toEqual({
+    expect(
+      repository.findArtifactCandidateBySlug("QUARTERLY-REPORT"),
+    ).toEqual({
       siteId: "site-1",
       activeDeploymentId: "deployment-1",
-      deploymentKey: "site-1/deployment-1",
     });
     expect(() =>
       repository.createWithInitialDeployment({
@@ -763,7 +765,9 @@ describe("SqliteSiteRepository", () => {
     expect(repository.delete("site-1")).toEqual({ kind: "missing" });
     expect(repository.exists("site-1")).toBe(false);
     expect(repository.findDetailById("site-1")).toBeNull();
-    expect(repository.findActiveBySlug("quarterly-report")).toBeNull();
+    expect(
+      repository.findArtifactCandidateBySlug("quarterly-report"),
+    ).toBeNull();
     expect(
       database.prepare("SELECT COUNT(*) AS count FROM deployments").get(),
     ).toEqual({ count: 0 });

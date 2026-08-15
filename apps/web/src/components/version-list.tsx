@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { DeploymentResponse } from "@static-html-publishing/contracts";
 
+import { formatDateTime } from "../utils/date-time.js";
 import { ConfirmationDialog } from "./confirmation-dialog.js";
 import { formatBytes } from "./upload-form.js";
 
@@ -48,7 +49,7 @@ export function VersionList({
               <strong>{deployment.sourceFilename}</strong>
               <span>{deployment.sourceKind.toUpperCase()} · {deployment.fileCount} 個檔案 · {formatBytes(deployment.totalBytes)}</span>
             </div>
-            <time dateTime={deployment.createdAt}>{formatDate(deployment.createdAt)}</time>
+            <time dateTime={deployment.createdAt}>{formatDateTime(deployment.createdAt)}</time>
             <button
               className="button button--quiet"
               disabled={
@@ -78,11 +79,4 @@ export function VersionList({
       ) : null}
     </>
   );
-}
-
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat("zh-TW", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
 }
