@@ -28,6 +28,10 @@ import {
 } from "../storage/artifact-storage.js";
 import { PublishingService } from "./publishing-service.js";
 import { SiteQueryService } from "./site-query-service.js";
+import {
+  InProcessDataMutationCoordinator,
+  type DataMutationCoordinator,
+} from "./data-mutation-coordinator.js";
 
 const SITE_ID = "00000000-0000-4000-8000-000000000001";
 const FIRST_DEPLOYMENT_ID = "00000000-0000-4000-8000-000000000002";
@@ -111,6 +115,45 @@ describe("PublishingService", () => {
         isActive: false,
       }),
     ]);
+    expect(context.storage.activeKeys).toEqual(
+      new Set([
+        `${SITE_ID}/${FIRST_DEPLOYMENT_ID}`,
+        `${SITE_ID}/${SECOND_DEPLOYMENT_ID}`,
+      ]),
+    );
+  });
+
+  // Regression: startup reconciliation could delete a promoted Demo deployment
+  // before the publishing process committed its SQLite metadata.
+  it("queues startup reconciliation until promoted deployment metadata is committed", async () => {
+    const coordinator = new InProcessDataMutationCoordinator();
+    const context = createContext(
+      [SITE_ID, FIRST_DEPLOYMENT_ID, SECOND_DEPLOYMENT_ID],
+      coordinator,
+    );
+    await createInitialSite(context);
+    const promoted = deferred<void>();
+    const allowMetadataCommit = deferred<void>();
+    context.storage.afterPromote = async () => {
+      promoted.resolve();
+      await allowMetadataCommit.promise;
+    };
+
+    const publishing = context.service.publishDeployment(SITE_ID, htmlUpload());
+    await promoted.promise;
+    let reconciliationEntered = false;
+    const reconciliation = coordinator.runExclusive(async () => {
+      reconciliationEntered = true;
+      await context.storage.reconcile(
+        context.repository.listReferencedDeploymentKeys(),
+      );
+    });
+
+    await Promise.resolve();
+    expect(reconciliationEntered).toBe(false);
+    allowMetadataCommit.resolve();
+    await Promise.all([publishing, reconciliation]);
+    expect(reconciliationEntered).toBe(true);
     expect(context.storage.activeKeys).toEqual(
       new Set([
         `${SITE_ID}/${FIRST_DEPLOYMENT_ID}`,
@@ -465,7 +508,10 @@ describe("SiteQueryService", () => {
 
 type TestContext = ReturnType<typeof createContext>;
 
-function createContext(ids: string[]) {
+function createContext(
+  ids: string[],
+  mutationCoordinator?: DataMutationCoordinator,
+) {
   const repository = new InMemorySiteRepository();
   const storage = new InMemoryArtifactStorage();
   const warnings: Array<{ message: string; error: unknown }> = [];
@@ -490,6 +536,7 @@ function createContext(ids: string[]) {
       },
     },
     logger,
+    mutationCoordinator,
   });
   return { repository, storage, service, warnings };
 }
@@ -514,6 +561,7 @@ class InMemoryArtifactStorage implements ArtifactStorage {
   discardError: unknown;
   removeDeploymentError: unknown;
   removeSiteError: unknown;
+  afterPromote?: () => Promise<void>;
 
   async prepareUpload(input: UploadStream): Promise<PreparedDeployment> {
     if (this.prepareError !== undefined) {
@@ -540,6 +588,7 @@ class InMemoryArtifactStorage implements ArtifactStorage {
     }
     this.activeKeys.add(`${siteId}/${deploymentId}`);
     this.preparedOperations.delete(prepared.operationId);
+    await this.afterPromote?.();
   }
 
   async discard(operationId: string): Promise<void> {
@@ -574,6 +623,17 @@ class InMemoryArtifactStorage implements ArtifactStorage {
       }
     }
   }
+}
+
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve(value: T | PromiseLike<T>): void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolver) => {
+    resolve = resolver;
+  });
+  return { promise, resolve };
 }
 
 class InMemorySiteRepository implements SiteRepository {

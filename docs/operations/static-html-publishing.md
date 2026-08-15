@@ -47,7 +47,7 @@ Artifact listener 不提供以上 API，也不提供 directory listing、CORS �
 | `ARTIFACT_HOST` | `127.0.0.1` | Artifact listener 綁定位置 |
 | `ARTIFACT_PORT` | `3001` | Artifact listener port |
 | `ARTIFACT_PUBLIC_BASE_URL` | `http://127.0.0.1:3001` | 固定網址的 base URL |
-| `APP_DATA_DIR` | `./data` | SQLite、artifact 與暫存資料位置 |
+| `APP_DATA_DIR` | `./data` | SQLite、artifact 與發布作業暫存資料位置 |
 | `MAX_UPLOAD_BYTES` | `26214400` | 上傳串流上限 |
 | `MAX_EXTRACTED_BYTES` | `104857600` | 單次發布解壓總量上限 |
 | `MAX_FILE_BYTES` | `26214400` | 單檔上限 |
@@ -58,6 +58,8 @@ Artifact listener 不提供以上 API，也不提供 directory listing、CORS �
 | `VITE_PORT` | `5173` | Vite port |
 
 `MANAGEMENT_PUBLIC_URL` 與 `ARTIFACT_PUBLIC_BASE_URL` 的 hostname 必須不同。正式內網可分別設定為 `publisher.internal` 與 `pages.internal`。
+
+Multipart 上傳會先寫入作業系統的 `static-html-publishing-uploads` 暫存目錄，不會放進 `APP_DATA_DIR/tmp`。使用同一個 `APP_DATA_DIR` 的服務與 seed 程序會讓啟動清理、發布和刪除共用 filesystem lock，不會在發布尚未寫入 SQLite 時把新 artifact 當成 orphan 清除。
 
 ## 驗證與資料操作
 

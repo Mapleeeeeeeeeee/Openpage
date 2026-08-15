@@ -222,7 +222,7 @@ Zod schema 是 HTTP boundary 的單一真相來源，TypeScript type 由 `z.infe
 | `DELETE /api/sites/:siteId` | 無 | `204` | `404 SITE_NOT_FOUND` |
 | `GET /health` | 無 | `200 { status: "ok" }`；確認程序和 DB query 可用 | `503` |
 
-Multipart controller 使用 `request.parts()` 串流到 `data/tmp/{operationId}/upload.bin`，只接受上述欄位且每個欄位恰好一次。檔案 stream 要完整 consume；收到第二個檔案、未知欄位或被截斷的 stream 時，刪除 operation directory 並回 error。此處不使用 `toBuffer()` 或 `attachFieldsToBody`，避免整個 ZIP 進入記憶體。
+Multipart controller 使用 `request.parts()` 串流到作業系統的專用暫存目錄。完成 request validation 後，storage 才把檔案準備到 `data/tmp/{operationId}`。Controller 收到第二個檔案、未知欄位或被截斷的 stream 時，會刪除 request 暫存目錄並回 error。此處不使用 `toBuffer()` 或 `attachFieldsToBody`，避免整個 ZIP 進入記憶體，也避免 startup reconciliation 清除仍在接收的 multipart upload。
 
 ### Artifact HTTP Contract
 
@@ -282,7 +282,9 @@ PRAGMA synchronous = FULL;
 PRAGMA busy_timeout = 5000;
 ```
 
-MVP 是單程序、單 connection。WAL 允許 artifact read query 與管理寫入共存；`synchronous = FULL` 優先保留 metadata durability。Migration 在 listener 啟動前執行，失敗就終止程序，不提供部分可用服務。
+每個程序使用一個 SQLite connection。WAL 允許 artifact read query 與管理寫入共存；`synchronous = FULL` 優先保留 metadata durability。Migration 在 listener 啟動前執行，失敗就終止程序，不提供部分可用服務。
+
+同一個 `APP_DATA_DIR` 的 filesystem 變更由 heartbeat filesystem lock 串行化。Startup 取得 lock 後才讀取 DB referenced deployment keys 並執行 reconciliation；create、system create、publish 與 delete 從 prepare 到 metadata commit 和失敗補償都持有同一把 lock。Rollback 只切換既有 metadata，artifact read 不修改 filesystem，兩者不需取得 lock。
 
 ```sql
 CREATE TABLE schema_migrations (
@@ -461,12 +463,12 @@ Server startup 固定依序執行：
 
 1. Parse config，確認兩個 port 不同、limits 為正數、data subdirectories 位於同一 filesystem。
 2. 建立 data directory，開 SQLite，設定 PRAGMA，執行 migration 與 `foreign_key_check`。
-3. 刪除 `data/tmp` 內的未完成 operation；讀取 DB referenced deployment keys，清除 artifacts orphan 和 trash。
+3. 取得 `APP_DATA_DIR` filesystem lock；在 lock 內讀取 DB referenced deployment keys，再刪除 `data/tmp` 內的未完成 operation、artifacts orphan 和 trash。
 4. 先啟動 artifact listener，再啟動 management listener；任一失敗就關閉另一個 listener 和 DB。
 
 `pnpm seed` 經 `PublishingService` idempotently 建立 slug `welcome`。已存在時不覆寫，並輸出既有 URL。Seed 不在一般 startup 自動執行，避免正式環境出現範例內容。
 
-收到 `SIGINT` 或 `SIGTERM` 時，依序停止接收 management request、停止 artifact listener、等待 Fastify in-flight request 結束、關閉 DB。單一程序不支援多 process 共用 data directory。
+收到 `SIGINT` 或 `SIGTERM` 時，依序停止接收 management request、停止 artifact listener、等待 Fastify in-flight request 結束、關閉 DB。多個程序共用 data directory 時，發布、刪除與 startup reconciliation 會透過同一把 filesystem lock 排隊；各程序仍需使用不衝突的 listener port。
 
 `pnpm clean:data -- --yes` 只供本機重置。Script 先以 `realpath` 驗證目標等於設定的 `APP_DATA_DIR`、目標不是 workspace root、home 或 `/`，缺少 `--yes` 時只顯示將刪除的絕對路徑並退出。Package script 不放無條件 `rm -rf`。
 

@@ -114,17 +114,14 @@ describe("committed Demo artifact", () => {
   it("rebuilds deterministically and serves every local reference from its committed source", async () => {
     const rootDirectory = await mkdtemp(path.join(tmpdir(), "demo-artifact-"));
     temporaryDirectories.add(rootDirectory);
-    const firstZipPath = path.join(rootDirectory, "first.zip");
-    const secondZipPath = path.join(rootDirectory, "second.zip");
-    const [firstBuild, secondBuild, committedZip] = await Promise.all([
-      buildDemoZip(firstZipPath),
-      buildDemoZip(secondZipPath),
+    const rebuiltZipPath = path.join(rootDirectory, "rebuilt.zip");
+    const [rebuiltZip, committedZip] = await Promise.all([
+      buildDemoZip(rebuiltZipPath),
       readFile(defaultDemoZipPath),
     ]);
 
-    expect(firstBuild).toEqual(secondBuild);
-    expect(firstBuild).toEqual(committedZip);
-    expect(await readFile(firstZipPath)).toEqual(await readFile(secondZipPath));
+    expect(rebuiltZip).toEqual(committedZip);
+    expect(await readFile(rebuiltZipPath)).toEqual(committedZip);
 
     const discoveredReferencedRoutes = await readDiscoveredLocalReferences();
     expect(discoveredReferencedRoutes).toEqual(
@@ -173,7 +170,9 @@ describe("committed Demo artifact", () => {
       artifactServer.server.closeAllConnections();
       await artifactServer.close();
     }
-  }, 15_000);
+  // Level-9 ZIP rebuild plus 14 real-listener requests can exceed 15 seconds
+  // when V8 coverage instrumentation runs the full server suite concurrently.
+  }, 30_000);
 });
 
 describe("local reference discovery", () => {

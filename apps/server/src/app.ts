@@ -1,4 +1,5 @@
 import { mkdir, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import proxy from "@fastify/http-proxy";
@@ -11,6 +12,7 @@ import { registerSiteController } from "./controllers/site-controller.js";
 import { openDatabase } from "./repositories/database.js";
 import { SqliteSiteRepository } from "./repositories/site-repository.js";
 import { PublishingService } from "./services/publishing-service.js";
+import { FilesystemDataMutationCoordinator } from "./services/data-mutation-coordinator.js";
 import { SiteQueryService } from "./services/site-query-service.js";
 import { FilesystemArtifactReader } from "./storage/artifact-reader.js";
 import { FilesystemArtifactStorage } from "./storage/artifact-storage.js";
@@ -28,6 +30,7 @@ export type ApplicationResources = {
   storage: FilesystemArtifactStorage;
   queryService: SiteQueryService;
   publishingService: PublishingService;
+  mutationCoordinator: FilesystemDataMutationCoordinator;
 };
 
 export type Application = ApplicationResources & {
@@ -53,14 +56,28 @@ export async function createApplicationResources(
       dataDirectory: config.dataDirectory,
       uploadPolicy: uploadPolicyFromConfig(config),
     });
-    await storage.reconcile(repository.listReferencedDeploymentKeys());
+    const mutationCoordinator = new FilesystemDataMutationCoordinator(
+      config.dataDirectory,
+    );
+    await mutationCoordinator.runExclusive(async () => {
+      const referencedDeployments = repository.listReferencedDeploymentKeys();
+      await storage.reconcile(referencedDeployments);
+    });
     const queryService = new SiteQueryService(repository, config.artifactPublicBaseUrl);
     const publishingService = new PublishingService({
       repository,
       storage,
       artifactPublicBaseUrl: config.artifactPublicBaseUrl,
+      mutationCoordinator,
     });
-    return { database, repository, storage, queryService, publishingService };
+    return {
+      database,
+      repository,
+      storage,
+      queryService,
+      publishingService,
+      mutationCoordinator,
+    };
   } catch (error: unknown) {
     database.close();
     throw error;
@@ -87,7 +104,7 @@ export async function createApplication(
         resources.database.prepare("SELECT 1").get();
       },
       maxUploadBytes: config.maxUploadBytes,
-      multipartStagingDirectory: path.join(config.dataDirectory, "tmp"),
+      multipartStagingDirectory: managementMultipartStagingDirectory(),
     });
     await registerManagementFrontend(managementServer, config, paths);
   } catch (error: unknown) {
@@ -133,6 +150,10 @@ export async function createApplication(
       }
     },
   };
+}
+
+export function managementMultipartStagingDirectory(): string {
+  return path.join(tmpdir(), "static-html-publishing-uploads");
 }
 
 async function registerManagementFrontend(

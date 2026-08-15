@@ -26,6 +26,10 @@ import {
   type UploadStream,
 } from "../storage/artifact-storage.js";
 import { SiteQueryService } from "./site-query-service.js";
+import {
+  InProcessDataMutationCoordinator,
+  type DataMutationCoordinator,
+} from "./data-mutation-coordinator.js";
 
 const systemClock: ServiceClock = { now: () => new Date() };
 const uuidGenerator: IdGenerator = { generate: randomUUID };
@@ -37,6 +41,7 @@ export type PublishingServiceOptions = {
   clock?: ServiceClock;
   idGenerator?: IdGenerator;
   logger?: ServiceLogger;
+  mutationCoordinator?: DataMutationCoordinator;
 };
 
 export class PublishingService {
@@ -46,6 +51,7 @@ export class PublishingService {
   readonly #clock: ServiceClock;
   readonly #idGenerator: IdGenerator;
   readonly #logger: ServiceLogger;
+  readonly #mutationCoordinator: DataMutationCoordinator;
 
   public constructor(options: PublishingServiceOptions) {
     this.#repository = options.repository;
@@ -57,14 +63,20 @@ export class PublishingService {
     this.#clock = options.clock ?? systemClock;
     this.#idGenerator = options.idGenerator ?? uuidGenerator;
     this.#logger = options.logger ?? console;
+    this.#mutationCoordinator =
+      options.mutationCoordinator ?? new InProcessDataMutationCoordinator();
   }
 
   public async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
-    return await this.#createSite(input, false);
+    return await this.#mutationCoordinator.runExclusive(
+      async () => await this.#createSite(input, false),
+    );
   }
 
   public async createSystemSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
-    return await this.#createSite(input, true);
+    return await this.#mutationCoordinator.runExclusive(
+      async () => await this.#createSite(input, true),
+    );
   }
 
   async #createSite(
@@ -107,36 +119,38 @@ export class PublishingService {
     siteId: string,
     upload: UploadStream,
   ): Promise<SiteDetailResponse> {
-    if (!this.#repository.exists(siteId)) {
-      throw new SiteNotFoundError(siteId);
-    }
-
-    const prepared = await this.#prepareUpload(upload);
-    const deploymentId = this.#idGenerator.generate();
-    const timestamp = this.#clock.now().toISOString();
-
-    await this.#promote(prepared, siteId, deploymentId);
-    try {
-      const site = this.#repository.addAndActivateDeployment({
-        siteId,
-        deploymentId,
-        sourceKind: prepared.sourceKind,
-        sourceFilename: prepared.sourceFilename,
-        fileCount: prepared.fileCount,
-        totalBytes: prepared.totalBytes,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      });
-      return this.#queries.mapDetail(site);
-    } catch (error: unknown) {
-      await this.#compensatePromotedDeployment(siteId, deploymentId);
+    return await this.#mutationCoordinator.runExclusive(async () => {
       if (!this.#repository.exists(siteId)) {
         throw new SiteNotFoundError(siteId);
       }
-      throw error;
-    } finally {
-      await this.#discardAfterPromotion(prepared.operationId);
-    }
+
+      const prepared = await this.#prepareUpload(upload);
+      const deploymentId = this.#idGenerator.generate();
+      const timestamp = this.#clock.now().toISOString();
+
+      await this.#promote(prepared, siteId, deploymentId);
+      try {
+        const site = this.#repository.addAndActivateDeployment({
+          siteId,
+          deploymentId,
+          sourceKind: prepared.sourceKind,
+          sourceFilename: prepared.sourceFilename,
+          fileCount: prepared.fileCount,
+          totalBytes: prepared.totalBytes,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        });
+        return this.#queries.mapDetail(site);
+      } catch (error: unknown) {
+        await this.#compensatePromotedDeployment(siteId, deploymentId);
+        if (!this.#repository.exists(siteId)) {
+          throw new SiteNotFoundError(siteId);
+        }
+        throw error;
+      } finally {
+        await this.#discardAfterPromotion(prepared.operationId);
+      }
+    });
   }
 
   public async rollback(
@@ -162,18 +176,20 @@ export class PublishingService {
   }
 
   public async deleteSite(siteId: string): Promise<void> {
-    if (!this.#repository.delete(siteId)) {
-      throw new SiteNotFoundError(siteId);
-    }
+    await this.#mutationCoordinator.runExclusive(async () => {
+      if (!this.#repository.delete(siteId)) {
+        throw new SiteNotFoundError(siteId);
+      }
 
-    try {
-      await this.#storage.removeSite(siteId);
-    } catch (error: unknown) {
-      this.#logger.warn(
-        `Site '${siteId}' metadata was deleted, but its artifact cleanup failed`,
-        error,
-      );
-    }
+      try {
+        await this.#storage.removeSite(siteId);
+      } catch (error: unknown) {
+        this.#logger.warn(
+          `Site '${siteId}' metadata was deleted, but its artifact cleanup failed`,
+          error,
+        );
+      }
+    });
   }
 
   async #prepareUpload(upload: UploadStream): Promise<PreparedDeployment> {

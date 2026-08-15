@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createApplication, type ApplicationPaths } from "./app.js";
+import {
+  createApplication,
+  managementMultipartStagingDirectory,
+  type ApplicationPaths,
+} from "./app.js";
 import { loadConfig } from "./config.js";
 
 const temporaryDirectories: string[] = [];
@@ -23,6 +27,51 @@ afterEach(async () => {
 });
 
 describe("runtime composition", () => {
+  it("stages management uploads outside the reconciled data directory", async () => {
+    const fixture = await createFixture();
+    const stagingDirectory = managementMultipartStagingDirectory();
+    const relativePath = path.relative(fixture.config.dataDirectory, stagingDirectory);
+
+    expect(path.isAbsolute(stagingDirectory)).toBe(true);
+    expect(relativePath.startsWith("..") || path.isAbsolute(relativePath)).toBe(true);
+  });
+
+  it("uses the application data coordinator for publishing mutations", async () => {
+    const fixture = await createFixture();
+    const application = await createApplication(fixture.config, fixture.paths);
+    const coordinatorEntered = deferred<void>();
+    const releaseCoordinator = deferred<void>();
+    let publishingFinished = false;
+    try {
+      const heldMutation = application.mutationCoordinator.runExclusive(async () => {
+        coordinatorEntered.resolve();
+        await releaseCoordinator.promise;
+      });
+      await coordinatorEntered.promise;
+      const publishing = application.publishingService
+        .createSite({
+          name: "Coordinated fixture",
+          slug: "coordinated-fixture",
+          upload: {
+            filename: "index.html",
+            stream: Readable.from("<h1>coordinated marker</h1>"),
+          },
+        })
+        .then(() => {
+          publishingFinished = true;
+        });
+
+      await Promise.resolve();
+      expect(publishingFinished).toBe(false);
+      releaseCoordinator.resolve();
+      await Promise.all([heldMutation, publishing]);
+      expect(publishingFinished).toBe(true);
+    } finally {
+      releaseCoordinator.resolve();
+      await application.close();
+    }
+  });
+
   it("serves health, the production SPA, and artifact content", async () => {
     const fixture = await createFixture();
     const application = await createApplication(fixture.config, fixture.paths);
@@ -109,4 +158,15 @@ async function createFixture(): Promise<{
     ),
     paths: { migrationsDirectory, webDistributionDirectory },
   };
+}
+
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve(value: T | PromiseLike<T>): void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolver) => {
+    resolve = resolver;
+  });
+  return { promise, resolve };
 }
