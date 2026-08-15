@@ -22,6 +22,81 @@ const migrationsDirectory = fileURLToPath(
 const temporaryDirectories = new Set<string>();
 const openResources = new Set<ApplicationResources>();
 
+type ExpectedArtifact = {
+  route: string;
+  sourcePath: string;
+  contentType: string;
+};
+
+const expectedArtifacts: ExpectedArtifact[] = [
+  { route: "/s/demo/", sourcePath: "index.html", contentType: "text/html; charset=utf-8" },
+  {
+    route: "/s/demo/assets/shared.css",
+    sourcePath: "assets/shared.css",
+    contentType: "text/css; charset=utf-8",
+  },
+  {
+    route: "/s/demo/assets/shared.js",
+    sourcePath: "assets/shared.js",
+    contentType: "text/javascript; charset=utf-8",
+  },
+  {
+    route: "/s/demo/data/metrics.json",
+    sourcePath: "data/metrics.json",
+    contentType: "application/json; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/pure-html/",
+    sourcePath: "examples/pure-html/index.html",
+    contentType: "text/html; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/photo-site/",
+    sourcePath: "examples/photo-site/index.html",
+    contentType: "text/html; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/photo-site/assets/styles.css",
+    sourcePath: "examples/photo-site/assets/styles.css",
+    contentType: "text/css; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/photo-site/assets/app.js",
+    sourcePath: "examples/photo-site/assets/app.js",
+    contentType: "text/javascript; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/photo-site/assets/photo.png",
+    sourcePath: "examples/photo-site/assets/photo.png",
+    contentType: "image/png",
+  },
+  {
+    route: "/s/demo/examples/multi-page/",
+    sourcePath: "examples/multi-page/index.html",
+    contentType: "text/html; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/multi-page/details/",
+    sourcePath: "examples/multi-page/details/index.html",
+    contentType: "text/html; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/multi-page/assets/styles.css",
+    sourcePath: "examples/multi-page/assets/styles.css",
+    contentType: "text/css; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/multi-page/assets/app.js",
+    sourcePath: "examples/multi-page/assets/app.js",
+    contentType: "text/javascript; charset=utf-8",
+  },
+  {
+    route: "/s/demo/examples/multi-page/data/metrics.json",
+    sourcePath: "examples/multi-page/data/metrics.json",
+    contentType: "application/json; charset=utf-8",
+  },
+];
+
 afterEach(async () => {
   for (const resources of openResources) {
     resources.database.close();
@@ -36,7 +111,7 @@ afterEach(async () => {
 });
 
 describe("committed Demo artifact", () => {
-  it("rebuilds deterministically and serves the root plus all nested examples", async () => {
+  it("rebuilds deterministically and serves every local reference from its committed source", async () => {
     const rootDirectory = await mkdtemp(path.join(tmpdir(), "demo-artifact-"));
     temporaryDirectories.add(rootDirectory);
     const firstZipPath = path.join(rootDirectory, "first.zip");
@@ -50,6 +125,11 @@ describe("committed Demo artifact", () => {
     expect(firstBuild).toEqual(secondBuild);
     expect(firstBuild).toEqual(committedZip);
     expect(await readFile(firstZipPath)).toEqual(await readFile(secondZipPath));
+
+    const expectedReferencedRoutes = await readExpectedLocalReferences();
+    expect(expectedReferencedRoutes).toEqual(
+      expectedArtifacts.map(({ route }) => route).sort(),
+    );
 
     const dataDirectory = path.join(rootDirectory, "data");
     await mkdir(dataDirectory, { recursive: true });
@@ -81,51 +161,41 @@ describe("committed Demo artifact", () => {
     });
     const address = await artifactServer.listen({ host: "127.0.0.1", port: 0 });
     try {
-      const root = await fetch(`${address}/s/demo/`);
-      expect(root.status).toBe(200);
-      expect(root.headers.get("content-type")).toBe("text/html; charset=utf-8");
-      const rootHtml = await root.text();
-      expect(rootHtml).toContain('href="./examples/pure-html/"');
-      expect(rootHtml).toContain('href="./examples/photo-site/"');
-      expect(rootHtml).toContain('href="./examples/multi-page/"');
-
-      const pureHtml = await fetch(`${address}/s/demo/examples/pure-html/`);
-      expect(pureHtml.status).toBe(200);
-      expect(await pureHtml.text()).toContain("一個檔案，完整呈現。");
-
-      const photoPage = await fetch(`${address}/s/demo/examples/photo-site/`);
-      expect(photoPage.status).toBe(200);
-      expect(await photoPage.text()).toContain('src="./assets/photo.png"');
-      const [photo, photoScript] = await Promise.all([
-        fetch(`${address}/s/demo/examples/photo-site/assets/photo.png`),
-        fetch(`${address}/s/demo/examples/photo-site/assets/app.js`),
-      ]);
-      expect(photo.status).toBe(200);
-      expect(photo.headers.get("content-type")).toBe("image/png");
-      expect(Buffer.from(await photo.arrayBuffer())).toEqual(
-        await readFile(path.join(defaultDemoSourceDirectory, "examples/photo-site/assets/photo.png")),
-      );
-      expect(await photoScript.text()).toContain("https://naas.isalman.dev/no");
-
-      const [multiPage, nestedPage, metrics] = await Promise.all([
-        fetch(`${address}/s/demo/examples/multi-page/`),
-        fetch(`${address}/s/demo/examples/multi-page/details/`),
-        fetch(`${address}/s/demo/examples/multi-page/data/metrics.json`),
-      ]);
-      expect(multiPage.status).toBe(200);
-      expect(await multiPage.text()).toContain('href="./details/"');
-      expect(nestedPage.status).toBe(200);
-      expect(await nestedPage.text()).toContain('href="../assets/styles.css"');
-      expect(metrics.status).toBe(200);
-      expect(metrics.headers.get("content-type")).toBe("application/json; charset=utf-8");
-      expect(await metrics.json()).toEqual({
-        publishedPages: 2,
-        localAssets: 3,
-        externalRequests: 0,
-      });
+      for (const expected of expectedArtifacts) {
+        const response = await fetch(`${address}${expected.route}`);
+        expect(response.status, expected.route).toBe(200);
+        expect(response.headers.get("content-type"), expected.route).toBe(expected.contentType);
+        expect(Buffer.from(await response.arrayBuffer()), expected.route).toEqual(
+          await readFile(path.join(defaultDemoSourceDirectory, expected.sourcePath)),
+        );
+      }
     } finally {
       artifactServer.server.closeAllConnections();
       await artifactServer.close();
     }
   }, 15_000);
 });
+
+async function readExpectedLocalReferences(): Promise<string[]> {
+  const routes = new Set<string>();
+  const htmlArtifacts = expectedArtifacts.filter(({ sourcePath }) => sourcePath.endsWith(".html"));
+
+  for (const artifact of htmlArtifacts) {
+    const source = await readFile(
+      path.join(defaultDemoSourceDirectory, artifact.sourcePath),
+      "utf8",
+    );
+    const references = [
+      ...source.matchAll(/(?:href|src)="([^"]+)"/g),
+      ...source.matchAll(/data-metrics-url="([^"]+)"/g),
+    ];
+    for (const match of references) {
+      const reference = match[1]!;
+      if (!reference.startsWith("http://") && !reference.startsWith("https://")) {
+        routes.add(new URL(reference, `http://artifact.test${artifact.route}`).pathname);
+      }
+    }
+  }
+
+  return [...routes].sort();
+}
