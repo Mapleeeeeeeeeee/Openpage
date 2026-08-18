@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { once } from "node:events";
 import path from "node:path";
 
 import {
@@ -44,7 +45,9 @@ function createBlockedApplication(dataDirectory: string): RetentionQaHarnessAppl
         return await closePromise;
       }
       const pendingClose = (async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 100));
+        console.log(JSON.stringify({ event: "shutdown-started" }));
+        process.stdin.resume();
+        await once(process.stdin, "data");
         releaseStartup();
         await Promise.all([
           closeServer(managementServer),

@@ -308,6 +308,22 @@ assert_status "$status" 200 "set purge candidate retention"
 site_two_expires_at="$(json_value "$site_two_retention" lifecycle.expiresAt)"
 status="$(control_request "$response_body" "$first_control_origin" "$first_control_token" PUT /clock "{\"now\":\"$site_two_expires_at\"}")"
 assert_status "$status" 200 "advance purge candidate to expiry"
+status="$(control_request "$response_body" "$first_control_origin" "$first_control_token" PUT /clock '{"now":"not-a-time","unexpected":true}')"
+assert_status "$status" 400 "reject malformed clock input for due purge candidate"
+site_two_after_invalid_clock="$client_directory/site-two-after-invalid-clock.json"
+status="$(curl -sS -o "$site_two_after_invalid_clock" -w '%{http_code}' "$first_management_origin/api/sites/$site_two_id")"
+assert_status "$status" 200 "read due purge candidate after invalid clock input"
+assert_json "$site_two_after_invalid_clock" \
+  "document.lifecycle.status === 'active' && document.lifecycle.expiresAt === '$site_two_expires_at'" \
+  "invalid clock input changed the due Site lifecycle"
+status="$(control_request "$response_body" "$first_control_origin" "$first_control_token" POST /sweep '{"unexpected":true}')"
+assert_status "$status" 400 "reject invalid sweep for due purge candidate"
+site_two_still_active="$client_directory/site-two-still-active.json"
+status="$(curl -sS -o "$site_two_still_active" -w '%{http_code}' "$first_management_origin/api/sites/$site_two_id")"
+assert_status "$status" 200 "read due purge candidate after invalid sweep"
+assert_json "$site_two_still_active" \
+  "document.lifecycle.status === 'active' && document.lifecycle.expiresAt === '$site_two_expires_at'" \
+  "invalid sweep changed the due Site lifecycle"
 status="$(control_request "$response_body" "$first_control_origin" "$first_control_token" POST /sweep '{}')"
 assert_status "$status" 200 "expire purge candidate"
 site_two_expired="$client_directory/site-two-expired.json"

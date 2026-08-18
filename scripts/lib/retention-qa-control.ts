@@ -64,6 +64,13 @@ export type OwnershipMarkerPublisher = (
   runId: string,
 ) => Promise<void>;
 
+export type ReadyPublicationSeam = {
+  beforeRename(paths: {
+    pendingFilePath: string;
+    readyFilePath: string;
+  }): Promise<void>;
+};
+
 const CONTROL_HOST = "127.0.0.1";
 const MAX_CONTROL_BODY_BYTES = 1_024;
 const RUN_DIRECTORY_PREFIX = "static-html-retention-qa-";
@@ -244,6 +251,7 @@ export async function cleanupOwnedRetentionQaRunDirectory(
 export async function publishRetentionQaReadyFile(
   ownedDirectory: OwnedRetentionQaRunDirectory,
   readyState: RetentionQaReadyState,
+  publicationSeam?: ReadyPublicationSeam,
 ): Promise<string> {
   const readyFilePath = path.join(ownedDirectory.path, READY_FILE_NAME);
   const pendingFilePath = path.join(
@@ -256,6 +264,7 @@ export async function publishRetentionQaReadyFile(
       `${JSON.stringify(readyState)}\n`,
       0o600,
     );
+    await publicationSeam?.beforeRename({ pendingFilePath, readyFilePath });
     await rename(pendingFilePath, readyFilePath);
   } catch (error: unknown) {
     await rm(pendingFilePath, { force: true }).catch(() => undefined);
@@ -275,6 +284,7 @@ export function createRetentionQaControlServer(options: {
   sweep: () => Promise<unknown>;
   logger: ControlLogger;
   coordinator?: SingleFlightControlCoordinator;
+  listenerDrainTimeoutMilliseconds?: number;
 }): RetentionQaControlServer {
   const coordinator = options.coordinator ?? new SingleFlightControlCoordinator();
   let closePromise: Promise<void> | null = null;
@@ -315,6 +325,9 @@ export function createRetentionQaControlServer(options: {
       if (address === null || typeof address === "string") {
         throw new Error("Expected the control listener to use a TCP address");
       }
+      if (address.address !== CONTROL_HOST || address.family !== "IPv4") {
+        throw new Error("Retention QA control listener must bind to 127.0.0.1 over IPv4");
+      }
       return `http://${CONTROL_HOST}:${address.port}`;
     },
     async close() {
@@ -322,7 +335,10 @@ export function createRetentionQaControlServer(options: {
         return await closePromise;
       }
       const pendingClose = (async () => {
-        await closeHttpServerWithinDrainPeriod(server);
+        await closeHttpServerWithinDrainPeriod(
+          server,
+          options.listenerDrainTimeoutMilliseconds,
+        );
         await coordinator.waitForIdle();
       })();
       closePromise = pendingClose;

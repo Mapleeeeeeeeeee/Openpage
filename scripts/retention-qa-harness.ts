@@ -352,6 +352,9 @@ function listenerOrigin(address: string | AddressInfo | null): string {
   if (address === null || typeof address === "string") {
     throw new Error("Expected the retention QA listener to use a TCP address");
   }
+  if (address.address !== LOOPBACK_HOST || address.family !== "IPv4") {
+    throw new Error("Retention QA product listeners must bind to 127.0.0.1 over IPv4");
+  }
   return `http://${LOOPBACK_HOST}:${address.port}`;
 }
 

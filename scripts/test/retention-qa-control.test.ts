@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdir,
+  mkdtemp,
   readFile,
   readdir,
   rename,
@@ -11,7 +12,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { createConnection, type Socket } from "node:net";
+import { createConnection, type AddressInfo, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,6 +28,7 @@ import {
   MonotonicQaClock,
   publishRetentionQaReadyFile,
   type OwnedRetentionQaRunDirectory,
+  type QaMutableClock,
   type RetentionQaControlServer,
   type RetentionQaReadyState,
 } from "../lib/retention-qa-control.ts";
@@ -37,16 +40,23 @@ import {
 
 const INITIAL_TIME = "2026-08-18T01:02:03.004Z";
 const FORWARD_TIME = "2026-08-19T01:02:03.004Z";
+const INVALID_CONTROL_JSON_BODIES = ["", "null", '"text"', "123"] as const;
 const workspaceDirectory = fileURLToPath(new URL("../../", import.meta.url));
 
 const openServers: RetentionQaControlServer[] = [];
 const ownedDirectories: OwnedRetentionQaRunDirectory[] = [];
+const testTemporaryDirectories: string[] = [];
 
 afterEach(async () => {
   await Promise.allSettled(openServers.splice(0).map(async (server) => await server.close()));
   await Promise.allSettled(
     ownedDirectories.splice(0).map(async (directory) => {
       await rm(directory.path, { recursive: true, force: true });
+    }),
+  );
+  await Promise.allSettled(
+    testTemporaryDirectories.splice(0).map(async (directoryPath) => {
+      await rm(directoryPath, { recursive: true, force: true });
     }),
   );
 });
@@ -146,6 +156,51 @@ describe("owned retention QA run directory", () => {
     await assert.rejects(stat(directory.path), { code: "ENOENT" });
   });
 
+  test("keeps the final ready file absent until the synced pending file is renamed", async () => {
+    const directory = await createTrackedDirectory("ready-publication-order");
+    const readyState = readyStateFor(directory);
+    let releaseRename!: () => void;
+    const renameRelease = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+    let publicationBlocked!: (paths: {
+      pendingFilePath: string;
+      readyFilePath: string;
+    }) => void;
+    const blocked = new Promise<{
+      pendingFilePath: string;
+      readyFilePath: string;
+    }>((resolve) => {
+      publicationBlocked = resolve;
+    });
+
+    const publication = publishRetentionQaReadyFile(directory, readyState, {
+      async beforeRename(paths) {
+        publicationBlocked(paths);
+        await renameRelease;
+      },
+    });
+    const paths = await promiseWithin(blocked, 1_000, "ready publication did not reach rename");
+
+    await assert.rejects(stat(paths.readyFilePath), { code: "ENOENT" });
+    assert.deepEqual((await readdir(directory.path)).sort(), [
+      ".retention-qa-owner.json",
+      path.basename(paths.pendingFilePath),
+    ].sort());
+    assert.deepEqual(JSON.parse(await readFile(paths.pendingFilePath, "utf8")), readyState);
+
+    releaseRename();
+    assert.equal(
+      await promiseWithin(publication, 1_000, "ready publication did not finish"),
+      paths.readyFilePath,
+    );
+    assert.deepEqual(JSON.parse(await readFile(paths.readyFilePath, "utf8")), readyState);
+    assert.deepEqual((await readdir(directory.path)).sort(), [
+      ".retention-qa-owner.json",
+      "ready.json",
+    ].sort());
+  });
+
   test("preserves a replacement directory when device or inode identity changes", async () => {
     const directory = await createTrackedDirectory("replacement");
     const originalPath = `${directory.path}-original`;
@@ -209,9 +264,11 @@ test("production source and build graphs do not reference QA control modules", a
 });
 
 describe("retention QA harness startup failure cleanup", () => {
-  test("closes started application and control listeners when control startup fails", async () => {
-    const applicationFixture = createHarnessApplicationFixture();
-    const controlFixture = createHarnessControlFixture({ failAfterListen: true });
+  test("rejects a product listener that reports a wildcard native address", async () => {
+    const applicationFixture = createHarnessApplicationFixture({
+      reportedManagementHost: "0.0.0.0",
+    });
+    const controlFixture = createHarnessControlFixture({ failAfterListen: false });
     const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
     let runDirectoryPath: string | undefined;
 
@@ -224,11 +281,49 @@ describe("retention QA harness startup failure cleanup", () => {
         },
         createControlServer: () => controlFixture.controlServer,
       }),
+      /product listeners must bind to 127\.0\.0\.1 over IPv4/u,
+    );
+
+    assert.equal(applicationFixture.closeCount(), 1);
+    assert.equal(controlFixture.closeCount(), 1);
+    await assertOriginsClosed([
+      ...applicationFixture.origins(),
+      controlFixture.origin(),
+    ]);
+    assert.ok(runDirectoryPath !== undefined);
+    await assert.rejects(stat(runDirectoryPath), { code: "ENOENT" });
+  });
+
+  test("closes started application and control listeners when control startup fails", async () => {
+    const applicationFixture = createHarnessApplicationFixture();
+    const controlFixture = createHarnessControlFixture({ failAfterListen: true });
+    const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
+    let runDirectoryPath: string | undefined;
+    let readyPublicationCount = 0;
+
+    await assert.rejects(
+      runRetentionQaHarness({
+        ...defaultDependencies,
+        async createApplication({ config }) {
+          runDirectoryPath = path.dirname(config.dataDirectory);
+          return applicationFixture.application;
+        },
+        createControlServer: () => controlFixture.controlServer,
+        async publishReadyFile() {
+          readyPublicationCount += 1;
+          throw new Error("ready publisher must not run after control startup fails");
+        },
+      }),
       /simulated control startup failure/u,
     );
 
     assert.equal(applicationFixture.closeCount(), 1);
     assert.equal(controlFixture.closeCount(), 1);
+    assert.equal(readyPublicationCount, 0);
+    assertNativeLoopbackAddresses([
+      ...applicationFixture.addresses(),
+      controlFixture.address(),
+    ]);
     await assertOriginsClosed([
       ...applicationFixture.origins(),
       controlFixture.origin(),
@@ -260,6 +355,10 @@ describe("retention QA harness startup failure cleanup", () => {
 
     assert.equal(applicationFixture.closeCount(), 1);
     assert.equal(controlFixture.closeCount(), 1);
+    assertNativeLoopbackAddresses([
+      ...applicationFixture.addresses(),
+      controlFixture.address(),
+    ]);
     await assertOriginsClosed([
       ...applicationFixture.origins(),
       controlFixture.origin(),
@@ -270,31 +369,83 @@ describe("retention QA harness startup failure cleanup", () => {
 });
 
 describe("retention QA control listener", () => {
-  test("requires the current bearer token before reading or changing state", async () => {
-    const token = generateControlToken();
-    assert.match(token, /^[A-Za-z0-9_-]{43}$/u);
-    const fixture = await startControlFixture({ token });
+  test("rejects missing, wrong, and stale tokens for mutations without side effects", async () => {
+    const staleFixture = await startControlFixture();
+    const staleToken = staleFixture.token;
+    await staleFixture.server.close();
+    let clockMutationCount = 0;
+    let sweepCount = 0;
+    const clock = countingClock(INITIAL_TIME, () => {
+      clockMutationCount += 1;
+    });
+    const fixture = await startControlFixture({
+      clock,
+      sweep: async () => {
+        sweepCount += 1;
+      },
+    });
+    assert.match(fixture.token, /^[A-Za-z0-9_-]{43}$/u);
 
-    const missing = await fetch(`${fixture.origin}/clock`);
-    assert.equal(missing.status, 401);
-    assert.equal(missing.headers.get("cache-control"), "no-store");
+    const authorizationCases: Array<{
+      name: string;
+      headers?: Record<string, string>;
+    }> = [
+      { name: "missing" },
+      { name: "wrong", headers: { authorization: "Bearer wrong-token" } },
+      { name: "stale", headers: { authorization: `Bearer ${staleToken}` } },
+    ];
+    const mutationCases = [
+      { route: "/clock", method: "PUT", partialBody: '{"now":"' },
+      { route: "/sweep", method: "POST", partialBody: "{" },
+    ] as const;
+    for (const authorizationCase of authorizationCases) {
+      for (const mutationCase of mutationCases) {
+        const authorizationHeader = authorizationCase.headers?.authorization;
+        const rawResponse = await readRawHttpResponse(
+          fixture.origin,
+          [
+            `${mutationCase.method} ${mutationCase.route} HTTP/1.1`,
+            `Host: ${new URL(fixture.origin).host}`,
+            ...(authorizationHeader === undefined
+              ? []
+              : [`Authorization: ${authorizationHeader}`]),
+            "Content-Type: application/json",
+            "Content-Length: 100",
+            "Connection: keep-alive",
+            "",
+            mutationCase.partialBody,
+          ].join("\r\n"),
+        );
+        assert.match(rawResponse, /^HTTP\/1\.1 401 Unauthorized\r\n/u);
+        await assertControlError(
+          responseFromRawHttp(rawResponse),
+          401,
+          "CONTROL_UNAUTHORIZED",
+          "A valid control bearer token is required",
+          `${authorizationCase.name} token for ${mutationCase.method} ${mutationCase.route}`,
+        );
+      }
+    }
+    assert.equal(clockMutationCount, 0);
+    assert.equal(clock.now().toISOString(), INITIAL_TIME);
+    assert.equal(sweepCount, 0);
 
-    const wrong = await controlFetch(fixture.origin, "/clock", "wrong-token");
-    assert.equal(wrong.status, 401);
-    assert.equal(fixture.clock.now().toISOString(), INITIAL_TIME);
+    const representative = await fetch(`${fixture.origin}/clock`);
+    assert.equal(representative.headers.get("cache-control"), "no-store");
+    await representative.body?.cancel();
 
     assert.equal(
       hasValidControlAuthorization(
         {
-          headers: { authorization: `Bearer ${token}` },
+          headers: { authorization: `Bearer ${fixture.token}` },
           rawHeaders: [
             "Authorization",
-            `Bearer ${token}`,
+            `Bearer ${fixture.token}`,
             "Authorization",
-            `Bearer ${token}`,
+            `Bearer ${fixture.token}`,
           ],
         },
-        token,
+        fixture.token,
       ),
       false,
     );
@@ -320,6 +471,7 @@ describe("retention QA control listener", () => {
   test("rejects backward, malformed, noncanonical, inexact, and oversized inputs without mutation", async () => {
     const fixture = await startControlFixture({ initialTime: FORWARD_TIME });
     const invalidRequests: Array<{ body: string; expectedStatus?: number }> = [
+      ...INVALID_CONTROL_JSON_BODIES.map((body) => ({ body })),
       { body: JSON.stringify({ now: INITIAL_TIME }), expectedStatus: 409 },
       { body: JSON.stringify({ now: "2026-08-20T01:02:03Z" }) },
       { body: JSON.stringify({ now: "2026-08-20T09:02:03.004+08:00" }) },
@@ -335,7 +487,22 @@ describe("retention QA control listener", () => {
         method: "PUT",
         body: request.body,
       });
-      assert.equal(response.status, request.expectedStatus ?? 400, request.body.slice(0, 80));
+      const isBackward = request.expectedStatus === 409;
+      const isOversized = request.expectedStatus === 413;
+      await assertControlError(
+        response,
+        request.expectedStatus ?? 400,
+        isBackward
+          ? "CLOCK_CANNOT_MOVE_BACKWARD"
+          : isOversized
+            ? "CONTROL_PAYLOAD_TOO_LARGE"
+            : "INVALID_CONTROL_INPUT",
+        isBackward
+          ? "Clock cannot move backward"
+          : isOversized
+            ? "Control request body must not exceed 1024 bytes"
+            : "Control request must contain only a canonical UTC now timestamp",
+      );
       assert.equal(fixture.clock.now().toISOString(), FORWARD_TIME);
     }
 
@@ -347,8 +514,33 @@ describe("retention QA control listener", () => {
       },
       body: JSON.stringify({ now: "2026-08-21T01:02:03.004Z" }),
     });
-    assert.equal(wrongMediaType.status, 400);
+    await assertControlError(
+      wrongMediaType,
+      400,
+      "INVALID_CONTROL_INPUT",
+      "Control request must contain only a canonical UTC now timestamp",
+    );
     assert.equal(fixture.clock.now().toISOString(), FORWARD_TIME);
+
+    const getWithBody = responseFromRawHttp(await readRawHttpResponse(
+      fixture.origin,
+      [
+        "GET /clock HTTP/1.1",
+        `Host: ${new URL(fixture.origin).host}`,
+        `Authorization: Bearer ${fixture.token}`,
+        "Content-Type: application/json",
+        "Content-Length: 2",
+        "Connection: close",
+        "",
+        "{}",
+      ].join("\r\n"),
+    ));
+    await assertControlError(
+      getWithBody,
+      400,
+      "INVALID_CONTROL_INPUT",
+      "Control request must not contain a body",
+    );
   });
 
   test("runs a real injected sweep only for an exact empty object", async () => {
@@ -359,12 +551,22 @@ describe("retention QA control listener", () => {
       },
     });
 
-    const invalid = await controlFetch(fixture.origin, "/sweep", fixture.token, {
-      method: "POST",
-      body: JSON.stringify({ unexpected: true }),
-    });
-    assert.equal(invalid.status, 400);
-    assert.equal(sweepCount, 0);
+    for (const body of [
+      ...INVALID_CONTROL_JSON_BODIES,
+      JSON.stringify({ unexpected: true }),
+    ]) {
+      const invalid = await controlFetch(fixture.origin, "/sweep", fixture.token, {
+        method: "POST",
+        body,
+      });
+      await assertControlError(
+        invalid,
+        400,
+        "INVALID_CONTROL_INPUT",
+        "Control request must contain only an empty JSON object",
+      );
+      assert.equal(sweepCount, 0);
+    }
 
     const response = await controlFetch(fixture.origin, "/sweep", fixture.token, {
       method: "POST",
@@ -399,8 +601,12 @@ describe("retention QA control listener", () => {
       method: "PUT",
       body: JSON.stringify({ now: FORWARD_TIME }),
     });
-    assert.equal(busyResponse.status, 409);
-    assert.equal((await busyResponse.json() as { error: { code: string } }).error.code, "CONTROL_BUSY");
+    await assertControlError(
+      busyResponse,
+      409,
+      "CONTROL_BUSY",
+      "Another control operation is already in progress",
+    );
     assert.equal(fixture.clock.now().toISOString(), INITIAL_TIME);
 
     assert.ok(releaseSweep !== undefined);
@@ -419,21 +625,49 @@ describe("retention QA control listener", () => {
       method: "POST",
       body: "{}",
     });
-    assert.equal(response.status, 500);
-    assert.deepEqual(await response.json(), {
-      error: { code: "SWEEP_FAILED", message: "Retention sweep failed" },
-    });
+    await assertControlError(
+      response,
+      500,
+      "SWEEP_FAILED",
+      "Retention sweep failed",
+    );
     assert.equal((await controlFetch(fixture.origin, "/clock", fixture.token)).status, 200);
   });
 
   test("returns 404 for unregistered methods and paths", async () => {
     const fixture = await startControlFixture();
     const response = await controlFetch(fixture.origin, "/clock?query=true", fixture.token);
-    assert.equal(response.status, 404);
+    await assertControlError(
+      response,
+      404,
+      "CONTROL_NOT_FOUND",
+      "Control route not found",
+    );
   });
 
-  test("force-closes a partial request within the drain period", async () => {
-    const fixture = await startControlFixture();
+  test("maps an unexpected request failure to an exact stable response", async () => {
+    const clock: QaMutableClock = {
+      now: () => new Date(INITIAL_TIME),
+      setNow() {
+        throw new Error("unexpected internal detail");
+      },
+    };
+    const fixture = await startControlFixture({ clock });
+
+    const response = await controlFetch(fixture.origin, "/clock", fixture.token, {
+      method: "PUT",
+      body: JSON.stringify({ now: FORWARD_TIME }),
+    });
+    await assertControlError(
+      response,
+      500,
+      "CONTROL_REQUEST_FAILED",
+      "Control request failed",
+    );
+  });
+
+  test("force-closes a partial request when the injected short drain period elapses", async () => {
+    const fixture = await startControlFixture({ listenerDrainTimeoutMilliseconds: 10 });
     const requestStarted = once(fixture.server.server, "request");
     const socket = await openPartialHttpRequest(
       fixture.origin,
@@ -450,11 +684,9 @@ describe("retention QA control listener", () => {
     );
     await requestStarted;
 
-    const closeStartedAt = Date.now();
-    await fixture.server.close();
-    await waitForSocketClosure(socket, 1_000);
+    await promiseWithin(fixture.server.close(), 1_000, "control listener did not drain");
+    await promiseWithin(waitForSocketClosure(socket, 1_000), 1_100, "partial socket remained open");
 
-    assert.ok(Date.now() - closeStartedAt < 2_000);
     assert.equal(socket.destroyed, true);
   });
 
@@ -465,6 +697,7 @@ describe("retention QA control listener", () => {
       markSweepStarted = resolve;
     });
     const fixture = await startControlFixture({
+      listenerDrainTimeoutMilliseconds: 10,
       sweep: async () => {
         markSweepStarted();
         await new Promise<void>((resolve) => {
@@ -482,27 +715,87 @@ describe("retention QA control listener", () => {
     const closePromise = fixture.server.close().then(() => {
       closeSettled = true;
     });
-    await new Promise<void>((resolve) => setTimeout(resolve, 700));
+    await promiseWithin(
+      responsePromise,
+      1_000,
+      "accepted sweep client was not force-closed after the drain period",
+    );
     assert.equal(closeSettled, false);
 
     releaseSweep();
     await closePromise;
-    await responsePromise;
   });
 });
 
 describe("retention QA harness process shutdown", () => {
+  test("refuses an existing APP_DATA_DIR before creating listeners or temporary data", async () => {
+    const childTemporaryNamespace = await mkdtemp(
+      path.join(tmpdir(), "retention-qa-child-temp-"),
+    );
+    testTemporaryDirectories.push(childTemporaryNamespace);
+    const existingDataDirectory = path.join(
+      childTemporaryNamespace,
+      "existing-data",
+    );
+    await mkdir(existingDataDirectory);
+    const sentinelPath = path.join(existingDataDirectory, "sentinel.txt");
+    const sentinelContents = "existing production-like data\n";
+    await writeFile(sentinelPath, sentinelContents);
+    const namespaceEntriesBefore = await readdir(childTemporaryNamespace);
+    const child = spawnNodeScript("scripts/retention-qa-harness.ts", {
+      appDataDirectory: existingDataDirectory,
+      temporaryDirectory: childTemporaryNamespace,
+    });
+    const stdoutPromise = child.stdout === null
+      ? Promise.resolve("")
+      : readStream(child.stdout);
+    const stderrPromise = child.stderr === null
+      ? Promise.resolve("")
+      : readStream(child.stderr);
+
+    const exit = await childExitWithin(child, 3_000);
+    const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
+
+    assert.notEqual(exit.code, 0);
+    assert.equal(exit.signal, null);
+    assert.equal(await readFile(sentinelPath, "utf8"), sentinelContents);
+    assert.deepEqual(await readdir(existingDataDirectory), ["sentinel.txt"]);
+    assert.doesNotMatch(stdout, /Retention QA ready file:/u);
+    assert.match(stderr, /refuses APP_DATA_DIR overrides/u);
+    assert.deepEqual(
+      await readdir(childTemporaryNamespace),
+      namespaceEntriesBefore,
+    );
+    await rm(childTemporaryNamespace, { recursive: true });
+    testTemporaryDirectories.splice(
+      testTemporaryDirectories.indexOf(childTemporaryNamespace),
+      1,
+    );
+  });
+
   test("latches repeated signals during blocked startup and removes its temp data", async () => {
-    const child = spawnNodeScript("scripts/test/fixtures/retention-qa-blocked-startup.ts");
+    const child = spawnNodeScript(
+      "scripts/test/fixtures/retention-qa-blocked-startup.ts",
+      { pipeStdin: true },
+    );
     const blocked = await readChildJsonLine<{
       event: "blocked";
       runDirectory: string;
       managementOrigin: string;
       artifactOrigin: string;
     }>(child, "blocked");
+    assert.deepEqual(
+      (await readdir(blocked.runDirectory)).filter((entry) =>
+        entry === "ready.json" || entry.endsWith(".pending"),
+      ),
+      [],
+    );
 
-    child.kill("SIGTERM");
-    setTimeout(() => child.kill("SIGINT"), 20).unref();
+    assert.equal(child.kill("SIGTERM"), true);
+    await readChildJsonLine(child, "shutdown-started");
+    assert.equal(child.kill("SIGINT"), true);
+    assert.ok(child.stdin !== null);
+    child.stdin.end("release\n");
     const exit = await childExitWithin(child, 3_000);
 
     assert.deepEqual(exit, { code: 0, signal: null });
@@ -531,15 +824,13 @@ describe("retention QA harness process shutdown", () => {
       ),
     ]);
 
-    const shutdownStartedAt = Date.now();
-    child.kill("SIGTERM");
+    assert.equal(child.kill("SIGTERM"), true);
     const exit = await childExitWithin(child, 4_000);
     await Promise.all(rawRequests.map(async (socket) => {
       await waitForSocketClosure(socket, 1_000);
     }));
 
     assert.deepEqual(exit, { code: 0, signal: null });
-    assert.ok(Date.now() - shutdownStartedAt < 3_000);
     assert.equal(rawRequests.every((socket) => socket.destroyed), true);
     await assert.rejects(stat(path.dirname(readyFilePath)), { code: "ENOENT" });
     await assertOriginsClosed([
@@ -578,24 +869,83 @@ function readyStateFor(directory: OwnedRetentionQaRunDirectory): RetentionQaRead
 async function startControlFixture(options: {
   token?: string;
   initialTime?: string;
+  clock?: QaMutableClock;
   sweep?: () => Promise<void>;
+  listenerDrainTimeoutMilliseconds?: number;
 } = {}): Promise<{
   token: string;
-  clock: MonotonicQaClock;
+  clock: QaMutableClock;
   origin: string;
   server: RetentionQaControlServer;
 }> {
   const token = options.token ?? generateControlToken();
-  const clock = new MonotonicQaClock(options.initialTime ?? INITIAL_TIME);
+  const clock = options.clock ?? new MonotonicQaClock(options.initialTime ?? INITIAL_TIME);
   const server = createRetentionQaControlServer({
     clock,
     controlToken: token,
     sweep: options.sweep ?? (async () => undefined),
     logger: { error() {} },
+    ...(options.listenerDrainTimeoutMilliseconds === undefined
+      ? {}
+      : {
+          listenerDrainTimeoutMilliseconds: options.listenerDrainTimeoutMilliseconds,
+        }),
   });
   openServers.push(server);
   const origin = await server.listen();
+  const nativeAddress = server.server.address();
+  assert.ok(nativeAddress !== null && typeof nativeAddress !== "string");
+  assert.equal(nativeAddress.address, "127.0.0.1");
+  assert.equal(nativeAddress.family, "IPv4");
   return { token, clock, origin, server };
+}
+
+function countingClock(
+  initialTime: string,
+  onMutation: () => void,
+): QaMutableClock {
+  const clock = new MonotonicQaClock(initialTime);
+  return {
+    now: () => clock.now(),
+    setNow(timestamp) {
+      onMutation();
+      return clock.setNow(timestamp);
+    },
+  };
+}
+
+async function assertControlError(
+  response: Response,
+  expectedStatus: number,
+  expectedCode: string,
+  expectedMessage: string,
+  context?: string,
+): Promise<void> {
+  assert.equal(response.status, expectedStatus, context);
+  assert.deepEqual(await response.json(), {
+    error: {
+      code: expectedCode,
+      message: expectedMessage,
+    },
+  }, context);
+}
+
+async function promiseWithin<T>(
+  promise: Promise<T>,
+  timeoutMilliseconds: number,
+  timeoutMessage: string,
+): Promise<T> {
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutHandle = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMilliseconds);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+  }
 }
 
 async function controlFetch(
@@ -637,23 +987,29 @@ async function listFiles(
     .filter(include);
 }
 
-function createHarnessApplicationFixture(): {
+function createHarnessApplicationFixture(options: {
+  reportedManagementHost?: string;
+} = {}): {
   application: RetentionQaHarnessApplication;
   closeCount(): number;
   origins(): string[];
+  addresses(): AddressInfo[];
 } {
   const managementServer = createServer((_request, response) => response.end("management"));
   const artifactServer = createServer((_request, response) => response.end("artifact"));
   let closeCount = 0;
   let managementOrigin: string | undefined;
   let artifactOrigin: string | undefined;
+  const nativeAddresses: AddressInfo[] = [];
 
   return {
     application: {
       async start() {
         await listenOnLoopback(managementServer);
+        nativeAddresses.push(nativeServerAddress(managementServer));
         managementOrigin = serverOrigin(managementServer);
         await listenOnLoopback(artifactServer);
+        nativeAddresses.push(nativeServerAddress(artifactServer));
         artifactOrigin = serverOrigin(artifactServer);
       },
       async close() {
@@ -664,7 +1020,17 @@ function createHarnessApplicationFixture(): {
         ]);
       },
       async sweep() {},
-      managementAddress: () => managementServer.address(),
+      managementAddress: () => {
+        const address = managementServer.address();
+        if (
+          options.reportedManagementHost === undefined ||
+          address === null ||
+          typeof address === "string"
+        ) {
+          return address;
+        }
+        return { ...address, address: options.reportedManagementHost };
+      },
       artifactAddress: () => artifactServer.address(),
       hasOpenListeners: () => managementServer.listening || artifactServer.listening,
       forceCloseConnections() {
@@ -673,6 +1039,7 @@ function createHarnessApplicationFixture(): {
       },
     },
     closeCount: () => closeCount,
+    addresses: () => nativeAddresses,
     origins: () => {
       assert.ok(managementOrigin !== undefined);
       assert.ok(artifactOrigin !== undefined);
@@ -685,16 +1052,19 @@ function createHarnessControlFixture(options: { failAfterListen: boolean }): {
   controlServer: RetentionQaControlServer;
   closeCount(): number;
   origin(): string;
+  address(): AddressInfo;
 } {
   const server = createServer((_request, response) => response.end("control"));
   let closeCount = 0;
   let origin: string | undefined;
+  let nativeAddress: AddressInfo | undefined;
 
   return {
     controlServer: {
       server,
       async listen() {
         await listenOnLoopback(server);
+        nativeAddress = nativeServerAddress(server);
         origin = serverOrigin(server);
         if (options.failAfterListen) {
           throw new Error("simulated control startup failure");
@@ -707,6 +1077,10 @@ function createHarnessControlFixture(options: { failAfterListen: boolean }): {
       },
     },
     closeCount: () => closeCount,
+    address: () => {
+      assert.ok(nativeAddress !== undefined);
+      return nativeAddress;
+    },
     origin: () => {
       assert.ok(origin !== undefined);
       return origin;
@@ -740,9 +1114,24 @@ async function closeNativeServer(server: Server): Promise<void> {
 }
 
 function serverOrigin(server: Server): string {
+  const address = nativeServerAddress(server);
+  return `http://127.0.0.1:${address.port}`;
+}
+
+function nativeServerAddress(server: Server): AddressInfo {
   const address = server.address();
   assert.ok(address !== null && typeof address !== "string");
-  return `http://127.0.0.1:${address.port}`;
+  return address;
+}
+
+function assertNativeLoopbackAddresses(
+  addresses: AddressInfo[],
+): void {
+  assert.equal(addresses.length, 3);
+  for (const address of addresses) {
+    assert.equal(address.address, "127.0.0.1");
+    assert.equal(address.family, "IPv4");
+  }
 }
 
 async function assertOriginsClosed(origins: string[]): Promise<void> {
@@ -751,16 +1140,31 @@ async function assertOriginsClosed(origins: string[]): Promise<void> {
   }
 }
 
-function spawnNodeScript(scriptPath: string): ChildProcess {
+function spawnNodeScript(
+  scriptPath: string,
+  options: {
+    appDataDirectory?: string;
+    pipeStdin?: boolean;
+    temporaryDirectory?: string;
+  } = {},
+): ChildProcess {
   const environment = { ...process.env };
   delete environment.APP_DATA_DIR;
+  if (options.appDataDirectory !== undefined) {
+    environment.APP_DATA_DIR = options.appDataDirectory;
+  }
+  if (options.temporaryDirectory !== undefined) {
+    environment.TMPDIR = options.temporaryDirectory;
+    environment.TMP = options.temporaryDirectory;
+    environment.TEMP = options.temporaryDirectory;
+  }
   return spawn(
     process.execPath,
     ["--experimental-strip-types", scriptPath],
     {
       cwd: workspaceDirectory,
       env: environment,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [options.pipeStdin === true ? "pipe" : "ignore", "pipe", "pipe"],
     },
   );
 }
@@ -854,6 +1258,48 @@ async function openPartialHttpRequest(origin: string, request: string): Promise<
   socket.resume();
   socket.write(request);
   return socket;
+}
+
+async function readRawHttpResponse(origin: string, request: string): Promise<string> {
+  const url = new URL(origin);
+  const socket = createConnection({
+    host: url.hostname,
+    port: Number(url.port),
+  });
+  let response = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk: string) => {
+    response += chunk;
+  });
+  await once(socket, "connect");
+  socket.write(request);
+  await promiseWithin(
+    once(socket, "close").then(() => undefined),
+    1_000,
+    "raw HTTP request did not receive an immediate response",
+  );
+  return response;
+}
+
+function responseFromRawHttp(rawResponse: string): Response {
+  const separatorIndex = rawResponse.indexOf("\r\n\r\n");
+  assert.notEqual(separatorIndex, -1);
+  const headerLines = rawResponse.slice(0, separatorIndex).split("\r\n");
+  const statusMatch = /^HTTP\/1\.1 (\d{3}) /u.exec(headerLines[0] ?? "");
+  assert.ok(statusMatch?.[1] !== undefined);
+  const headers = new Headers();
+  for (const headerLine of headerLines.slice(1)) {
+    const delimiterIndex = headerLine.indexOf(":");
+    assert.notEqual(delimiterIndex, -1);
+    headers.append(
+      headerLine.slice(0, delimiterIndex),
+      headerLine.slice(delimiterIndex + 1).trim(),
+    );
+  }
+  return new Response(rawResponse.slice(separatorIndex + 4), {
+    status: Number(statusMatch[1]),
+    headers,
+  });
 }
 
 async function waitForSocketClosure(
