@@ -246,6 +246,10 @@ RETENTION_SWEEP_INTERVAL_SECONDS=300 \
 pnpm start
 ```
 
+## 用 QA Harness 驗證完整時間 Journey
+
+獨立 QA 要把到期、期限前恢復、期限等值拒絕、永久刪除與 slug 重用標成 PASS 時，依照 [Retention QA Harness 操作手冊](retention-qa-harness.md) 使用真實 HTTP listener、SQLite 與 filesystem 驗證。正式 runtime 不提供修改 clock 的入口。
+
 ## 用自動化測試驗證到期與恢復
 
 Production runtime 不提供修改 clock 的 endpoint。不要為了測試直接修改 SQLite timestamp；使用注入 fake clock 的 integration tests 驗證到期、3 天邊界、恢復、永久刪除與競爭條件：
