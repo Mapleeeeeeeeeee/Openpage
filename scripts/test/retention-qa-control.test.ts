@@ -8,6 +8,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,11 @@ import {
   type RetentionQaControlServer,
   type RetentionQaReadyState,
 } from "../lib/retention-qa-control.ts";
+import {
+  createDefaultRetentionQaHarnessDependencies,
+  runRetentionQaHarness,
+  type RetentionQaHarnessApplication,
+} from "../retention-qa-harness.ts";
 
 const INITIAL_TIME = "2026-08-18T01:02:03.004Z";
 const FORWARD_TIME = "2026-08-19T01:02:03.004Z";
@@ -186,6 +192,67 @@ test("production source and build graphs do not reference QA control modules", a
     }
   }
   assert.deepEqual(violations, []);
+});
+
+describe("retention QA harness startup failure cleanup", () => {
+  test("closes started application and control listeners when control startup fails", async () => {
+    const applicationFixture = createHarnessApplicationFixture();
+    const controlFixture = createHarnessControlFixture({ failAfterListen: true });
+    const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
+    let runDirectoryPath: string | undefined;
+
+    await assert.rejects(
+      runRetentionQaHarness({
+        ...defaultDependencies,
+        async createApplication({ config }) {
+          runDirectoryPath = path.dirname(config.dataDirectory);
+          return applicationFixture.application;
+        },
+        createControlServer: () => controlFixture.controlServer,
+      }),
+      /simulated control startup failure/u,
+    );
+
+    assert.equal(applicationFixture.closeCount(), 1);
+    assert.equal(controlFixture.closeCount(), 1);
+    await assertOriginsClosed([
+      ...applicationFixture.origins(),
+      controlFixture.origin(),
+    ]);
+    assert.ok(runDirectoryPath !== undefined);
+    await assert.rejects(stat(runDirectoryPath), { code: "ENOENT" });
+  });
+
+  test("closes all open resources and removes owned temp data when ready publication fails", async () => {
+    const applicationFixture = createHarnessApplicationFixture();
+    const controlFixture = createHarnessControlFixture({ failAfterListen: false });
+    const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
+    let runDirectoryPath: string | undefined;
+
+    await assert.rejects(
+      runRetentionQaHarness({
+        ...defaultDependencies,
+        async createApplication({ config }) {
+          runDirectoryPath = path.dirname(config.dataDirectory);
+          return applicationFixture.application;
+        },
+        createControlServer: () => controlFixture.controlServer,
+        async publishReadyFile() {
+          throw new Error("simulated ready publication failure");
+        },
+      }),
+      /simulated ready publication failure/u,
+    );
+
+    assert.equal(applicationFixture.closeCount(), 1);
+    assert.equal(controlFixture.closeCount(), 1);
+    await assertOriginsClosed([
+      ...applicationFixture.origins(),
+      controlFixture.origin(),
+    ]);
+    assert.ok(runDirectoryPath !== undefined);
+    await assert.rejects(stat(runDirectoryPath), { code: "ENOENT" });
+  });
 });
 
 describe("retention QA control listener", () => {
@@ -436,4 +503,114 @@ async function listFiles(
     .filter((entry) => entry.isFile())
     .map((entry) => path.join(entry.parentPath, entry.name))
     .filter(include);
+}
+
+function createHarnessApplicationFixture(): {
+  application: RetentionQaHarnessApplication;
+  closeCount(): number;
+  origins(): string[];
+} {
+  const managementServer = createServer((_request, response) => response.end("management"));
+  const artifactServer = createServer((_request, response) => response.end("artifact"));
+  let closeCount = 0;
+  let managementOrigin: string | undefined;
+  let artifactOrigin: string | undefined;
+
+  return {
+    application: {
+      async start() {
+        await listenOnLoopback(managementServer);
+        managementOrigin = serverOrigin(managementServer);
+        await listenOnLoopback(artifactServer);
+        artifactOrigin = serverOrigin(artifactServer);
+      },
+      async close() {
+        closeCount += 1;
+        await Promise.all([
+          closeNativeServer(managementServer),
+          closeNativeServer(artifactServer),
+        ]);
+      },
+      async sweep() {},
+      managementAddress: () => managementServer.address(),
+      artifactAddress: () => artifactServer.address(),
+      hasOpenListeners: () => managementServer.listening || artifactServer.listening,
+    },
+    closeCount: () => closeCount,
+    origins: () => {
+      assert.ok(managementOrigin !== undefined);
+      assert.ok(artifactOrigin !== undefined);
+      return [managementOrigin, artifactOrigin];
+    },
+  };
+}
+
+function createHarnessControlFixture(options: { failAfterListen: boolean }): {
+  controlServer: RetentionQaControlServer;
+  closeCount(): number;
+  origin(): string;
+} {
+  const server = createServer((_request, response) => response.end("control"));
+  let closeCount = 0;
+  let origin: string | undefined;
+
+  return {
+    controlServer: {
+      server,
+      async listen() {
+        await listenOnLoopback(server);
+        origin = serverOrigin(server);
+        if (options.failAfterListen) {
+          throw new Error("simulated control startup failure");
+        }
+        return origin;
+      },
+      async close() {
+        closeCount += 1;
+        await closeNativeServer(server);
+      },
+    },
+    closeCount: () => closeCount,
+    origin: () => {
+      assert.ok(origin !== undefined);
+      return origin;
+    },
+  };
+}
+
+async function listenOnLoopback(server: Server): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+}
+
+async function closeNativeServer(server: Server): Promise<void> {
+  if (!server.listening) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => {
+      if (error === undefined) {
+        resolve();
+        return;
+      }
+      reject(error);
+    });
+  });
+}
+
+function serverOrigin(server: Server): string {
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  return `http://127.0.0.1:${address.port}`;
+}
+
+async function assertOriginsClosed(origins: string[]): Promise<void> {
+  for (const origin of origins) {
+    await assert.rejects(fetch(origin));
+  }
 }

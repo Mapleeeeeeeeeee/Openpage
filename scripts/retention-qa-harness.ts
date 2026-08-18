@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   createApplication,
-  type Application,
   type ApplicationPaths,
 } from "../apps/server/dist/app.js";
-import { loadConfig } from "../apps/server/dist/config.js";
+import { loadConfig, type AppConfig } from "../apps/server/dist/config.js";
+import type { ServiceClock } from "../apps/server/dist/domain/models.js";
 import type { SchedulerTimer } from "../apps/server/dist/services/retention-scheduler.js";
 import {
   cleanupOwnedRetentionQaRunDirectory,
@@ -38,11 +38,57 @@ const inertRetentionTimer: SchedulerTimer = {
 
 type HarnessResources = {
   ownedDirectory: OwnedRetentionQaRunDirectory;
-  application: Application | null;
+  application: RetentionQaHarnessApplication | null;
   controlServer: RetentionQaControlServer | null;
 };
 
-export async function runRetentionQaHarness(): Promise<void> {
+export type RetentionQaHarnessApplication = {
+  start(): Promise<void>;
+  close(): Promise<void>;
+  sweep(): Promise<unknown>;
+  managementAddress(): string | AddressInfo | null;
+  artifactAddress(): string | AddressInfo | null;
+  hasOpenListeners(): boolean;
+};
+
+export type RetentionQaHarnessDependencies = {
+  createApplication(options: {
+    config: AppConfig;
+    paths: ApplicationPaths;
+    clock: ServiceClock;
+    retentionTimer: SchedulerTimer;
+  }): Promise<RetentionQaHarnessApplication>;
+  createControlServer: typeof createRetentionQaControlServer;
+  publishReadyFile: typeof publishRetentionQaReadyFile;
+};
+
+export function createDefaultRetentionQaHarnessDependencies(): RetentionQaHarnessDependencies {
+  return {
+    async createApplication(options) {
+      const application = await createApplication(options.config, options.paths, {
+        clock: options.clock,
+        retentionTimer: options.retentionTimer,
+      });
+      return {
+        start: async () => await application.start(),
+        close: async () => await application.close(),
+        sweep: async () => await application.retentionService.sweep(),
+        managementAddress: () => application.managementServer.server.address(),
+        artifactAddress: () => application.artifactServer.server.address(),
+        hasOpenListeners: () =>
+          application.managementServer.server.listening ||
+          application.artifactServer.server.listening,
+      };
+    },
+    createControlServer: createRetentionQaControlServer,
+    publishReadyFile: publishRetentionQaReadyFile,
+  };
+}
+
+export async function runRetentionQaHarness(
+  dependencies: RetentionQaHarnessDependencies =
+    createDefaultRetentionQaHarnessDependencies(),
+): Promise<void> {
   if (process.env.APP_DATA_DIR !== undefined) {
     throw new Error("Retention QA harness refuses APP_DATA_DIR overrides");
   }
@@ -81,17 +127,19 @@ export async function runRetentionQaHarness(): Promise<void> {
         new URL("../apps/web/dist", import.meta.url),
       ),
     };
-    const application = await createApplication(config, paths, {
+    const application = await dependencies.createApplication({
+      config,
+      paths,
       clock,
       retentionTimer: inertRetentionTimer,
     });
     resources.application = application;
     await application.start();
 
-    const controlServer = createRetentionQaControlServer({
+    const controlServer = dependencies.createControlServer({
       clock,
       controlToken,
-      sweep: async () => await application.retentionService.sweep(),
+      sweep: async () => await application.sweep(),
       logger: console,
     });
     resources.controlServer = controlServer;
@@ -102,8 +150,8 @@ export async function runRetentionQaHarness(): Promise<void> {
       pid: process.pid,
       startedAt,
       clockNow: clock.now().toISOString(),
-      managementOrigin: listenerOrigin(application.managementServer.server.address()),
-      artifactOrigin: listenerOrigin(application.artifactServer.server.address()),
+      managementOrigin: listenerOrigin(application.managementAddress()),
+      artifactOrigin: listenerOrigin(application.artifactAddress()),
       artifactPublicBaseUrl: config.artifactPublicBaseUrl,
       controlOrigin,
       controlToken,
@@ -111,7 +159,7 @@ export async function runRetentionQaHarness(): Promise<void> {
       databasePath: path.join(config.dataDirectory, "db", "app.sqlite"),
       artifactsDirectory: path.join(config.dataDirectory, "artifacts"),
     };
-    const readyFilePath = await publishRetentionQaReadyFile(ownedDirectory, readyState);
+    const readyFilePath = await dependencies.publishReadyFile(ownedDirectory, readyState);
     console.log(`Retention QA ready file: ${readyFilePath}`);
 
     await waitForShutdownSignal(shutdown);
@@ -143,10 +191,7 @@ async function shutdownHarness(resources: HarnessResources): Promise<void> {
   if (resources.application !== null) {
     try {
       await resources.application.close();
-      if (
-        resources.application.managementServer.server.listening ||
-        resources.application.artifactServer.server.listening
-      ) {
+      if (resources.application.hasOpenListeners()) {
         throw new Error("Retention QA product listener remained open after close");
       }
     } catch (error: unknown) {
@@ -189,17 +234,28 @@ function listenerOrigin(address: string | AddressInfo | null): string {
 async function waitForShutdownSignal(shutdown: () => Promise<void>): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     let receivedSignal = false;
+    const removeSignalHandlers = (): void => {
+      process.off("SIGINT", handleSignal);
+      process.off("SIGTERM", handleSignal);
+    };
     const handleSignal = (): void => {
       if (receivedSignal) {
         return;
       }
       receivedSignal = true;
-      process.off("SIGINT", handleSignal);
-      process.off("SIGTERM", handleSignal);
-      void shutdown().then(resolve, reject);
+      void shutdown().then(
+        () => {
+          removeSignalHandlers();
+          resolve();
+        },
+        (error: unknown) => {
+          removeSignalHandlers();
+          reject(error);
+        },
+      );
     };
-    process.once("SIGINT", handleSignal);
-    process.once("SIGTERM", handleSignal);
+    process.on("SIGINT", handleSignal);
+    process.on("SIGTERM", handleSignal);
   });
 }
 
