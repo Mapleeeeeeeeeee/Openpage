@@ -69,6 +69,7 @@ export type ReadyPublicationSeam = {
     pendingFilePath: string;
     readyFilePath: string;
   }): Promise<void>;
+  cleanupPendingFile?(pendingFilePath: string): Promise<void>;
 };
 
 const CONTROL_HOST = "127.0.0.1";
@@ -267,7 +268,18 @@ export async function publishRetentionQaReadyFile(
     await publicationSeam?.beforeRename({ pendingFilePath, readyFilePath });
     await rename(pendingFilePath, readyFilePath);
   } catch (error: unknown) {
-    await rm(pendingFilePath, { force: true }).catch(() => undefined);
+    try {
+      if (publicationSeam?.cleanupPendingFile === undefined) {
+        await rm(pendingFilePath, { force: true });
+      } else {
+        await publicationSeam.cleanupPendingFile(pendingFilePath);
+      }
+    } catch (cleanupError: unknown) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "Retention QA ready publication failed and pending-file cleanup was incomplete",
+      );
+    }
     throw error;
   }
 
@@ -287,7 +299,9 @@ export function createRetentionQaControlServer(options: {
   listenerDrainTimeoutMilliseconds?: number;
 }): RetentionQaControlServer {
   const coordinator = options.coordinator ?? new SingleFlightControlCoordinator();
+  let listenPromise: Promise<string> | null = null;
   let closePromise: Promise<void> | null = null;
+  let isCloseRequested = false;
   const server = createServer((request, response) => {
     void handleControlRequest(request, response, {
       ...options,
@@ -308,33 +322,23 @@ export function createRetentionQaControlServer(options: {
   return {
     server,
     async listen() {
-      await new Promise<void>((resolve, reject) => {
-        const onError = (error: Error): void => {
-          server.off("listening", onListening);
-          reject(error);
-        };
-        const onListening = (): void => {
-          server.off("error", onError);
-          resolve();
-        };
-        server.once("error", onError);
-        server.once("listening", onListening);
-        server.listen(0, CONTROL_HOST);
-      });
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        throw new Error("Expected the control listener to use a TCP address");
+      if (isCloseRequested) {
+        throw new Error("Cannot listen on a closed retention QA control server");
       }
-      if (address.address !== CONTROL_HOST || address.family !== "IPv4") {
-        throw new Error("Retention QA control listener must bind to 127.0.0.1 over IPv4");
+      if (listenPromise === null) {
+        listenPromise = listenOnControlHost(server);
       }
-      return `http://${CONTROL_HOST}:${address.port}`;
+      return await listenPromise;
     },
     async close() {
       if (closePromise !== null) {
         return await closePromise;
       }
+      isCloseRequested = true;
       const pendingClose = (async () => {
+        if (listenPromise !== null) {
+          await Promise.allSettled([listenPromise]);
+        }
         await closeHttpServerWithinDrainPeriod(
           server,
           options.listenerDrainTimeoutMilliseconds,
@@ -345,6 +349,32 @@ export function createRetentionQaControlServer(options: {
       return await pendingClose;
     },
   };
+}
+
+async function listenOnControlHost(
+  server: ReturnType<typeof createServer>,
+): Promise<string> {
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error): void => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(0, CONTROL_HOST);
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("Expected the control listener to use a TCP address");
+  }
+  if (address.address !== CONTROL_HOST || address.family !== "IPv4") {
+    throw new Error("Retention QA control listener must bind to 127.0.0.1 over IPv4");
+  }
+  return `http://${CONTROL_HOST}:${address.port}`;
 }
 
 /** Stops new connections, then force-closes incomplete HTTP requests after the drain period. */

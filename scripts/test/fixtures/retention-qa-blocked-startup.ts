@@ -4,11 +4,16 @@ import path from "node:path";
 
 import {
   createDefaultRetentionQaHarnessDependencies,
+  RetentionQaStartupCancelledError,
   runRetentionQaHarness,
   type RetentionQaHarnessApplication,
 } from "../../retention-qa-harness.ts";
 
 const LOOPBACK_HOST = "127.0.0.1";
+const startupFailureMode = process.argv[2] ?? "cancel";
+if (startupFailureMode !== "cancel" && startupFailureMode !== "generic") {
+  throw new Error("Expected blocked startup fixture mode to be cancel or generic");
+}
 
 await runRetentionQaHarness({
   ...createDefaultRetentionQaHarnessDependencies(),
@@ -39,6 +44,10 @@ function createBlockedApplication(dataDirectory: string): RetentionQaHarnessAppl
         artifactOrigin: serverOrigin(artifactServer),
       }));
       await startupBlock;
+      if (startupFailureMode === "cancel") {
+        throw new RetentionQaStartupCancelledError();
+      }
+      throw new Error("Application was closed during startup");
     },
     async close() {
       if (closePromise !== null) {

@@ -13,6 +13,7 @@ import {
   managementMultipartStagingDirectory,
   type ApplicationPaths,
 } from "./app.js";
+import { ApplicationStartupCancelledError } from "./application-lifecycle-error.js";
 import { loadConfig } from "./config.js";
 import type { ServiceClock } from "./domain/models.js";
 import type { SchedulerTimer } from "./services/retention-scheduler.js";
@@ -323,6 +324,35 @@ describe("runtime composition", () => {
     expect(application.database.open).toBe(false);
     await expect(application.close()).resolves.toBeUndefined();
     await expect(application.close()).resolves.toBeUndefined();
+  });
+
+  it("reports close-driven startup cancellation with its exported lifecycle error", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const startupSweepStarted = deferred<void>();
+    const releaseStartupSweep = deferred<void>();
+    const application = await createApplication(fixture.config, fixture.paths);
+    application.retentionService.sweep = async (): Promise<RetentionSweepResult> => {
+      startupSweepStarted.resolve();
+      await releaseStartupSweep.promise;
+      return {
+        expiredSites: 0,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      };
+    };
+
+    const starting = application.start();
+    await startupSweepStarted.promise;
+    const closing = application.close();
+    releaseStartupSweep.resolve();
+
+    await expect(starting).rejects.toBeInstanceOf(
+      ApplicationStartupCancelledError,
+    );
+    await expect(closing).resolves.toBeUndefined();
+    expect(application.managementServer.server.listening).toBe(false);
+    expect(application.artifactServer.server.listening).toBe(false);
+    expect(application.database.open).toBe(false);
   });
 
   it("cleans up the scheduler, first listener, and database when the second listener fails", async () => {

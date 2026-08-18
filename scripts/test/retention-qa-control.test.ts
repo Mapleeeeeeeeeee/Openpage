@@ -33,7 +33,15 @@ import {
   type RetentionQaReadyState,
 } from "../lib/retention-qa-control.ts";
 import {
+  createApplication as createProductApplication,
+  type Application,
+} from "../../apps/server/dist/app.js";
+import { ApplicationStartupCancelledError } from "../../apps/server/dist/application-lifecycle-error.js";
+import { loadConfig } from "../../apps/server/dist/config.js";
+import {
+  adaptApplicationForRetentionQaHarness,
   createDefaultRetentionQaHarnessDependencies,
+  RetentionQaStartupCancelledError,
   runRetentionQaHarness,
   type RetentionQaHarnessApplication,
 } from "../retention-qa-harness.ts";
@@ -199,6 +207,34 @@ describe("owned retention QA run directory", () => {
       ".retention-qa-owner.json",
       "ready.json",
     ].sort());
+  });
+
+  test("preserves both ready publication and pending cleanup failures", async () => {
+    const directory = await createTrackedDirectory("ready-cleanup-failure");
+    const publicationError = new Error("simulated ready rename failure");
+    const cleanupError = new Error("simulated pending cleanup failure");
+
+    const outcome = await publishRetentionQaReadyFile(
+      directory,
+      readyStateFor(directory),
+      {
+        async beforeRename() {
+          throw publicationError;
+        },
+        async cleanupPendingFile() {
+          throw cleanupError;
+        },
+      },
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    assert.ok(outcome instanceof AggregateError);
+    assertDepthFirstErrorLeafIdentities(outcome, [publicationError, cleanupError]);
+    assert.equal(
+      (await readdir(directory.path)).some((entry) => entry.endsWith(".pending")),
+      true,
+    );
   });
 
   test("preserves a replacement directory when device or inode identity changes", async () => {
@@ -368,7 +404,263 @@ describe("retention QA harness startup failure cleanup", () => {
   });
 });
 
+describe("retention QA harness lifecycle error collection", () => {
+  test("keeps startup and cleanup failures once in fixed causal order", async () => {
+    const startupError = new Error("simulated startup failure after signal");
+    const cleanupError = new Error("simulated cleanup failure after startup");
+    const fixture = createSignalLifecycleApplicationFixture({
+      startupError,
+      cleanupError,
+    });
+    const outcomePromise = runSignalLifecycleHarness(fixture);
+    await fixture.startupReached.promise;
+
+    process.emit("SIGTERM", "SIGTERM");
+    const outcome = await outcomePromise;
+
+    assert.ok(outcome instanceof AggregateError);
+    assertDepthFirstErrorLeafIdentities(outcome, [startupError, cleanupError]);
+    assert.equal(fixture.closeCount(), 1);
+  });
+
+  test("keeps control-listen and cleanup failures once in fixed causal order", async () => {
+    const startupError = new Error("simulated control-listen lifecycle failure");
+    const cleanupError = new Error("simulated cleanup failure after control listen");
+    const applicationFixture = createHarnessApplicationFixture({ cleanupError });
+    const controlFixture = createHarnessControlFixture({
+      failAfterListen: true,
+      listenError: startupError,
+    });
+    const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
+    const outcome = await runRetentionQaHarness({
+      ...defaultDependencies,
+      async createApplication({ config }) {
+        testTemporaryDirectories.push(path.dirname(config.dataDirectory));
+        return applicationFixture.application;
+      },
+      createControlServer: () => controlFixture.controlServer,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    assert.ok(outcome instanceof AggregateError);
+    assertDepthFirstErrorLeafIdentities(outcome, [startupError, cleanupError]);
+    assert.equal(applicationFixture.closeCount(), 1);
+    assert.equal(controlFixture.closeCount(), 1);
+  });
+
+  test("keeps ready-publication and cleanup failures once in fixed causal order", async () => {
+    const startupError = new Error("simulated ready-publication lifecycle failure");
+    const cleanupError = new Error("simulated cleanup failure after ready publication");
+    const applicationFixture = createHarnessApplicationFixture({ cleanupError });
+    const controlFixture = createHarnessControlFixture({ failAfterListen: false });
+    const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
+    const outcome = await runRetentionQaHarness({
+      ...defaultDependencies,
+      async createApplication({ config }) {
+        testTemporaryDirectories.push(path.dirname(config.dataDirectory));
+        return applicationFixture.application;
+      },
+      createControlServer: () => controlFixture.controlServer,
+      async publishReadyFile() {
+        throw startupError;
+      },
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    assert.ok(outcome instanceof AggregateError);
+    assertDepthFirstErrorLeafIdentities(outcome, [startupError, cleanupError]);
+    assert.equal(applicationFixture.closeCount(), 1);
+    assert.equal(controlFixture.closeCount(), 1);
+  });
+
+  test("returns a startup failure unchanged when cleanup succeeds", async () => {
+    const startupError = new Error("simulated standalone startup failure");
+    const fixture = createSignalLifecycleApplicationFixture({ startupError });
+    const outcomePromise = runSignalLifecycleHarness(fixture);
+    await fixture.startupReached.promise;
+
+    process.emit("SIGTERM", "SIGTERM");
+    const outcome = await outcomePromise;
+
+    assert.equal(outcome, startupError);
+    assert.equal(fixture.closeCount(), 1);
+  });
+
+  test("returns one cleanup failure when signalled startup completes", async () => {
+    const cleanupError = new Error("simulated standalone cleanup failure");
+    const fixture = createSignalLifecycleApplicationFixture({ cleanupError });
+    const outcomePromise = runSignalLifecycleHarness(fixture);
+    await fixture.startupReached.promise;
+
+    process.emit("SIGTERM", "SIGTERM");
+    const outcome = await outcomePromise;
+
+    assertDepthFirstErrorLeafIdentities(outcome, [cleanupError]);
+    assert.equal(fixture.closeCount(), 1);
+  });
+
+  test("ignores typed cancellation while keeping one cleanup failure", async () => {
+    const cleanupError = new Error("simulated cleanup failure after cancellation");
+    const fixture = createSignalLifecycleApplicationFixture({
+      startupError: new RetentionQaStartupCancelledError(),
+      cleanupError,
+    });
+    const outcomePromise = runSignalLifecycleHarness(fixture);
+    await fixture.startupReached.promise;
+
+    process.emit("SIGTERM", "SIGTERM");
+    const outcome = await outcomePromise;
+
+    assertDepthFirstErrorLeafIdentities(outcome, [cleanupError]);
+    assert.equal(fixture.closeCount(), 1);
+  });
+
+  test("keeps one cleanup failure when signal arrives during ready publication", async () => {
+    const cleanupError = new Error("simulated ready-signal cleanup failure");
+    const applicationFixture = createHarnessApplicationFixture({ cleanupError });
+    const controlFixture = createHarnessControlFixture({ failAfterListen: false });
+    const readyPublicationStarted = deferred<void>();
+    const releaseReadyPublication = deferred<void>();
+    const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
+    let runDirectoryPath: string | undefined;
+    const outcomePromise = runRetentionQaHarness({
+      ...defaultDependencies,
+      async createApplication({ config }) {
+        runDirectoryPath = path.dirname(config.dataDirectory);
+        testTemporaryDirectories.push(runDirectoryPath);
+        return applicationFixture.application;
+      },
+      createControlServer: () => controlFixture.controlServer,
+      async publishReadyFile(ownedDirectory) {
+        readyPublicationStarted.resolve();
+        await releaseReadyPublication.promise;
+        return path.join(ownedDirectory.path, "ready.json");
+      },
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await readyPublicationStarted.promise;
+
+    process.emit("SIGTERM", "SIGTERM");
+    releaseReadyPublication.resolve();
+    const outcome = await outcomePromise;
+
+    assertDepthFirstErrorLeafIdentities(outcome, [cleanupError]);
+    assert.equal(applicationFixture.closeCount(), 1);
+    assert.equal(controlFixture.closeCount(), 1);
+    assert.ok(runDirectoryPath !== undefined);
+    assert.equal((await stat(runDirectoryPath)).isDirectory(), true);
+  });
+});
+
+describe("retention QA product application adapter", () => {
+  test("maps the real product startup cancellation type and preserves it as the cause", async () => {
+    const application = await createProductApplicationFixture();
+    const startupSweepStarted = deferred<void>();
+    const releaseStartupSweep = deferred<void>();
+    application.retentionService.sweep = async () => {
+      startupSweepStarted.resolve();
+      await releaseStartupSweep.promise;
+      return {
+        expiredSites: 0,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      };
+    };
+    const harnessApplication = adaptApplicationForRetentionQaHarness(application);
+
+    const startupOutcome = harnessApplication.start().then(
+      () => ({ kind: "completed" as const }),
+      (error: unknown) => ({ kind: "failed" as const, error }),
+    );
+    await startupSweepStarted.promise;
+    const closing = harnessApplication.close();
+    releaseStartupSweep.resolve();
+
+    const outcome = await startupOutcome;
+    assert.equal(outcome.kind, "failed");
+    if (outcome.kind !== "failed") {
+      throw new Error("Expected product startup to be cancelled");
+    }
+    assert.ok(outcome.error instanceof RetentionQaStartupCancelledError);
+    assert.ok(outcome.error.cause instanceof ApplicationStartupCancelledError);
+    await closing;
+  });
+
+  test("does not map a generic failure that reuses the former cancellation message", async () => {
+    const application = await createProductApplicationFixture();
+    const startupSweepStarted = deferred<void>();
+    const releaseStartupSweep = deferred<void>();
+    const genericFailure = new Error("Application was closed during startup");
+    application.retentionService.sweep = async () => {
+      startupSweepStarted.resolve();
+      await releaseStartupSweep.promise;
+      throw genericFailure;
+    };
+    const harnessApplication = adaptApplicationForRetentionQaHarness(application);
+
+    const startupOutcome = harnessApplication.start().catch(
+      (error: unknown) => error,
+    );
+    await startupSweepStarted.promise;
+    const closing = harnessApplication.close();
+    releaseStartupSweep.resolve();
+
+    assert.equal(await startupOutcome, genericFailure);
+    await closing;
+  });
+});
+
 describe("retention QA control listener", () => {
+  test("makes concurrent listen calls idempotent and closes the shared listener once", async () => {
+    const server = createRetentionQaControlServer({
+      clock: new MonotonicQaClock(INITIAL_TIME),
+      controlToken: generateControlToken(),
+      sweep: async () => undefined,
+      logger: { error() {} },
+    });
+    openServers.push(server);
+
+    const [firstOrigin, secondOrigin] = await Promise.all([
+      server.listen(),
+      server.listen(),
+    ]);
+    assert.equal(secondOrigin, firstOrigin);
+
+    await Promise.all([server.close(), server.close()]);
+    assert.equal(server.server.listening, false);
+    await assert.rejects(fetch(firstOrigin));
+    await assert.rejects(
+      server.listen(),
+      /Cannot listen on a closed retention QA control server/u,
+    );
+  });
+
+  test("does not let a same-turn listen complete after close has returned", async () => {
+    const server = createRetentionQaControlServer({
+      clock: new MonotonicQaClock(INITIAL_TIME),
+      controlToken: generateControlToken(),
+      sweep: async () => undefined,
+      logger: { error() {} },
+    });
+    openServers.push(server);
+
+    const listenPromise = server.listen();
+    const closePromise = server.close();
+    const origin = await listenPromise;
+    await closePromise;
+
+    assert.equal(server.server.listening, false);
+    await assert.rejects(fetch(origin));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(server.server.listening, false);
+  });
+
   test("rejects missing, wrong, and stale tokens for mutations without side effects", async () => {
     const staleFixture = await startControlFixture();
     const staleToken = staleFixture.token;
@@ -803,6 +1095,94 @@ describe("retention QA harness process shutdown", () => {
     await assertOriginsClosed([blocked.managementOrigin, blocked.artifactOrigin]);
   });
 
+  test("does not suppress a generic same-message startup failure after shutdown", async () => {
+    const child = spawnNodeScript(
+      "scripts/test/fixtures/retention-qa-blocked-startup.ts",
+      { arguments: ["generic"], pipeStdin: true },
+    );
+    assert.ok(child.stderr !== null);
+    const stderrPromise = readStream(child.stderr);
+    const blocked = await readChildJsonLine<{
+      event: "blocked";
+      runDirectory: string;
+      managementOrigin: string;
+      artifactOrigin: string;
+    }>(child, "blocked");
+
+    assert.equal(child.kill("SIGTERM"), true);
+    await readChildJsonLine(child, "shutdown-started");
+    assert.ok(child.stdin !== null);
+    child.stdin.end("release\n");
+    const exit = await childExitWithin(child, 3_000);
+    const stderr = await stderrPromise;
+
+    assert.deepEqual(exit, { code: 1, signal: null });
+    assert.match(stderr, /Error: Application was closed during startup/u);
+    assert.doesNotMatch(stderr, /RetentionQaStartupCancelledError/u);
+    await assert.rejects(stat(blocked.runDirectory), { code: "ENOENT" });
+    await assertOriginsClosed([
+      blocked.managementOrigin,
+      blocked.artifactOrigin,
+    ]);
+  });
+
+  test("closes a delayed control listener when signal cancellation wins", async () => {
+    const child = spawnNodeScript(
+      "scripts/test/fixtures/retention-qa-delayed-control-listen.ts",
+      { arguments: ["cancel"] },
+    );
+    const delayed = await readChildJsonLine<{
+      event: "control-listen-delayed";
+      runDirectory: string;
+      controlOrigin: string;
+      managementOrigin: string;
+      artifactOrigin: string;
+    }>(child, "control-listen-delayed");
+
+    assert.equal(child.kill("SIGTERM"), true);
+    const exit = await childExitWithin(child, 3_000);
+
+    assert.deepEqual(exit, { code: 0, signal: null });
+    await assert.rejects(stat(delayed.runDirectory), { code: "ENOENT" });
+    await assertOriginsClosed([
+      delayed.controlOrigin,
+      delayed.managementOrigin,
+      delayed.artifactOrigin,
+    ]);
+  });
+
+  test("reports an independent startup failure that follows a shutdown signal", async () => {
+    const child = spawnNodeScript(
+      "scripts/test/fixtures/retention-qa-delayed-control-listen.ts",
+      { arguments: ["fail"] },
+    );
+    assert.ok(child.stderr !== null);
+    const stderrPromise = readStream(child.stderr);
+    const delayed = await readChildJsonLine<{
+      event: "control-listen-delayed";
+      runDirectory: string;
+      controlOrigin: string;
+      managementOrigin: string;
+      artifactOrigin: string;
+    }>(child, "control-listen-delayed");
+
+    assert.equal(child.kill("SIGTERM"), true);
+    const exit = await childExitWithin(child, 3_000);
+    const stderr = await stderrPromise;
+
+    assert.deepEqual(exit, { code: 1, signal: null });
+    assert.equal(
+      stderr,
+      "Retention QA delayed-control fixture failed: simulated independent control startup failure\n",
+    );
+    await assert.rejects(stat(delayed.runDirectory), { code: "ENOENT" });
+    await assertOriginsClosed([
+      delayed.controlOrigin,
+      delayed.managementOrigin,
+      delayed.artifactOrigin,
+    ]);
+  });
+
   test("bounds shutdown with partial control, Management, and Artifact requests", async () => {
     const child = spawnNodeScript("scripts/retention-qa-harness.ts");
     const readyFilePath = await readReadyFilePath(child);
@@ -845,6 +1225,38 @@ async function createTrackedDirectory(runId: string): Promise<OwnedRetentionQaRu
   const directory = await createOwnedRetentionQaRunDirectory(runId);
   ownedDirectories.push(directory);
   return directory;
+}
+
+async function createProductApplicationFixture(): Promise<Application> {
+  const root = await mkdtemp(path.join(tmpdir(), "retention-qa-adapter-"));
+  testTemporaryDirectories.push(root);
+  const webDistributionDirectory = path.join(root, "web-dist");
+  await mkdir(webDistributionDirectory, { recursive: true });
+  await writeFile(
+    path.join(webDistributionDirectory, "index.html"),
+    "<!doctype html><p>retention QA adapter fixture</p>",
+  );
+  const loadedConfig = loadConfig(
+    {
+      NODE_ENV: "production",
+      APP_DATA_DIR: path.join(root, "data"),
+    },
+    workspaceDirectory,
+  );
+
+  return await createProductApplication(
+    {
+      ...loadedConfig,
+      managementHost: "127.0.0.1",
+      managementPort: 0,
+      artifactHost: "127.0.0.1",
+      artifactPort: 0,
+    },
+    {
+      migrationsDirectory: path.join(workspaceDirectory, "migrations"),
+      webDistributionDirectory,
+    },
+  );
 }
 
 function readyStateFor(directory: OwnedRetentionQaRunDirectory): RetentionQaReadyState {
@@ -988,6 +1400,7 @@ async function listFiles(
 }
 
 function createHarnessApplicationFixture(options: {
+  cleanupError?: Error;
   reportedManagementHost?: string;
 } = {}): {
   application: RetentionQaHarnessApplication;
@@ -1018,6 +1431,9 @@ function createHarnessApplicationFixture(options: {
           closeNativeServer(managementServer),
           closeNativeServer(artifactServer),
         ]);
+        if (options.cleanupError !== undefined) {
+          throw options.cleanupError;
+        }
       },
       async sweep() {},
       managementAddress: () => {
@@ -1048,7 +1464,85 @@ function createHarnessApplicationFixture(options: {
   };
 }
 
-function createHarnessControlFixture(options: { failAfterListen: boolean }): {
+function createSignalLifecycleApplicationFixture(options: {
+  startupError?: Error;
+  cleanupError?: Error;
+}): {
+  application: RetentionQaHarnessApplication;
+  startupReached: ReturnType<typeof deferred<void>>;
+  closeCount(): number;
+} {
+  const startupReached = deferred<void>();
+  const releaseStartup = deferred<void>();
+  let closeCount = 0;
+  return {
+    application: {
+      async start() {
+        startupReached.resolve();
+        await releaseStartup.promise;
+        if (options.startupError !== undefined) {
+          throw options.startupError;
+        }
+      },
+      async close() {
+        closeCount += 1;
+        releaseStartup.resolve();
+        if (options.cleanupError !== undefined) {
+          throw options.cleanupError;
+        }
+      },
+      async sweep() {},
+      managementAddress: () => null,
+      artifactAddress: () => null,
+      hasOpenListeners: () => false,
+      forceCloseConnections() {},
+    },
+    startupReached,
+    closeCount: () => closeCount,
+  };
+}
+
+async function runSignalLifecycleHarness(
+  fixture: ReturnType<typeof createSignalLifecycleApplicationFixture>,
+): Promise<unknown> {
+  const defaultDependencies = createDefaultRetentionQaHarnessDependencies();
+  return await runRetentionQaHarness({
+    ...defaultDependencies,
+    async createApplication({ config }) {
+      const runDirectory = path.dirname(config.dataDirectory);
+      testTemporaryDirectories.push(runDirectory);
+      return fixture.application;
+    },
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
+function assertDepthFirstErrorLeafIdentities(
+  errorTree: unknown,
+  expectedLeaves: readonly unknown[],
+): void {
+  const actualLeaves = depthFirstErrorLeaves(errorTree);
+  assert.equal(actualLeaves.length, expectedLeaves.length);
+  for (const [index, expectedLeaf] of expectedLeaves.entries()) {
+    assert.equal(actualLeaves[index], expectedLeaf);
+  }
+}
+
+function depthFirstErrorLeaves(errorTree: unknown): unknown[] {
+  if (!(errorTree instanceof AggregateError)) {
+    return [errorTree];
+  }
+  return errorTree.errors.flatMap((nestedError) =>
+    depthFirstErrorLeaves(nestedError),
+  );
+}
+
+function createHarnessControlFixture(options: {
+  failAfterListen: boolean;
+  listenError?: Error;
+}): {
   controlServer: RetentionQaControlServer;
   closeCount(): number;
   origin(): string;
@@ -1067,7 +1561,7 @@ function createHarnessControlFixture(options: { failAfterListen: boolean }): {
         nativeAddress = nativeServerAddress(server);
         origin = serverOrigin(server);
         if (options.failAfterListen) {
-          throw new Error("simulated control startup failure");
+          throw options.listenError ?? new Error("simulated control startup failure");
         }
         return origin;
       },
@@ -1144,6 +1638,7 @@ function spawnNodeScript(
   scriptPath: string,
   options: {
     appDataDirectory?: string;
+    arguments?: string[];
     pipeStdin?: boolean;
     temporaryDirectory?: string;
   } = {},
@@ -1160,7 +1655,7 @@ function spawnNodeScript(
   }
   return spawn(
     process.execPath,
-    ["--experimental-strip-types", scriptPath],
+    ["--experimental-strip-types", scriptPath, ...(options.arguments ?? [])],
     {
       cwd: workspaceDirectory,
       env: environment,
@@ -1359,4 +1854,15 @@ function partialArtifactRequest(origin: string): string {
     "",
     "partial",
   ].join("\r\n");
+}
+
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve(value: T | PromiseLike<T>): void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolver) => {
+    resolve = resolver;
+  });
+  return { promise, resolve };
 }

@@ -28,6 +28,7 @@ import { FilesystemArtifactReader } from "./storage/artifact-reader.js";
 import { FilesystemArtifactStorage } from "./storage/artifact-storage.js";
 import type { UploadPolicy } from "./storage/upload-policy.js";
 import type { AppConfig } from "./config.js";
+import { ApplicationStartupCancelledError } from "./application-lifecycle-error.js";
 
 export type ApplicationPaths = {
   migrationsDirectory: string;
@@ -217,7 +218,7 @@ export async function createApplication(
       try {
         await retentionScheduler.start();
         if (isClosed) {
-          throw new Error("Application was closed during startup");
+          throw new ApplicationStartupCancelledError();
         }
         await artifactServer.listen({
           host: config.artifactHost,
