@@ -17,6 +17,7 @@ import {
   generateControlToken,
   MonotonicQaClock,
   publishRetentionQaReadyFile,
+  RETENTION_QA_LISTENER_DRAIN_TIMEOUT_MILLISECONDS,
   type OwnedRetentionQaRunDirectory,
   type RetentionQaControlServer,
   type RetentionQaReadyState,
@@ -37,7 +38,7 @@ const inertRetentionTimer: SchedulerTimer = {
 };
 
 type HarnessResources = {
-  ownedDirectory: OwnedRetentionQaRunDirectory;
+  ownedDirectory: OwnedRetentionQaRunDirectory | null;
   application: RetentionQaHarnessApplication | null;
   controlServer: RetentionQaControlServer | null;
 };
@@ -49,6 +50,7 @@ export type RetentionQaHarnessApplication = {
   managementAddress(): string | AddressInfo | null;
   artifactAddress(): string | AddressInfo | null;
   hasOpenListeners(): boolean;
+  forceCloseConnections(): void;
 };
 
 export type RetentionQaHarnessDependencies = {
@@ -69,15 +71,33 @@ export function createDefaultRetentionQaHarnessDependencies(): RetentionQaHarnes
         clock: options.clock,
         retentionTimer: options.retentionTimer,
       });
+      let hasStarted = false;
+      let closePromise: Promise<void> | null = null;
       return {
-        start: async () => await application.start(),
-        close: async () => await application.close(),
+        async start() {
+          await application.start();
+          hasStarted = true;
+        },
+        async close() {
+          if (closePromise !== null) {
+            return await closePromise;
+          }
+          const pendingClose = hasStarted
+            ? closeStartedApplicationWithoutRacingMutations(application)
+            : application.close();
+          closePromise = pendingClose;
+          return await pendingClose;
+        },
         sweep: async () => await application.retentionService.sweep(),
         managementAddress: () => application.managementServer.server.address(),
         artifactAddress: () => application.artifactServer.server.address(),
         hasOpenListeners: () =>
           application.managementServer.server.listening ||
           application.artifactServer.server.listening,
+        forceCloseConnections() {
+          application.managementServer.server.closeAllConnections();
+          application.artifactServer.server.closeAllConnections();
+        },
       };
     },
     createControlServer: createRetentionQaControlServer,
@@ -89,17 +109,8 @@ export async function runRetentionQaHarness(
   dependencies: RetentionQaHarnessDependencies =
     createDefaultRetentionQaHarnessDependencies(),
 ): Promise<void> {
-  if (process.env.APP_DATA_DIR !== undefined) {
-    throw new Error("Retention QA harness refuses APP_DATA_DIR overrides");
-  }
-
-  const runId = randomUUID();
-  const controlToken = generateControlToken();
-  const startedAt = new Date().toISOString();
-  const clock = new MonotonicQaClock(startedAt);
-  const ownedDirectory = await createOwnedRetentionQaRunDirectory(runId);
   const resources: HarnessResources = {
-    ownedDirectory,
+    ownedDirectory: null,
     application: null,
     controlServer: null,
   };
@@ -113,7 +124,24 @@ export async function runRetentionQaHarness(
     return await shutdownPromise;
   };
 
+  const shutdownSignal = installShutdownSignalLatch();
+
   try {
+    if (process.env.APP_DATA_DIR !== undefined) {
+      throw new Error("Retention QA harness refuses APP_DATA_DIR overrides");
+    }
+
+    const runId = randomUUID();
+    const controlToken = generateControlToken();
+    const startedAt = new Date().toISOString();
+    const clock = new MonotonicQaClock(startedAt);
+    const ownedDirectory = await createOwnedRetentionQaRunDirectory(runId);
+    resources.ownedDirectory = ownedDirectory;
+    if (shutdownSignal.received()) {
+      await shutdown();
+      return;
+    }
+
     const dataDirectory = path.join(ownedDirectory.path, "data");
     const loadedConfig = loadConfig(safeHarnessEnvironment(dataDirectory), workspaceDirectory);
     const config = {
@@ -134,7 +162,21 @@ export async function runRetentionQaHarness(
       retentionTimer: inertRetentionTimer,
     });
     resources.application = application;
-    await application.start();
+    if (shutdownSignal.received()) {
+      await shutdown();
+      return;
+    }
+    if (!await completeStartupPhaseOrShutdown(
+      application.start(),
+      shutdownSignal.promise,
+      shutdown,
+    )) {
+      return;
+    }
+    if (shutdownSignal.received()) {
+      await shutdown();
+      return;
+    }
 
     const controlServer = dependencies.createControlServer({
       clock,
@@ -143,7 +185,23 @@ export async function runRetentionQaHarness(
       logger: console,
     });
     resources.controlServer = controlServer;
-    const controlOrigin = await controlServer.listen();
+    if (shutdownSignal.received()) {
+      await shutdown();
+      return;
+    }
+    const controlOriginResult = await completeStartupValueOrShutdown(
+      controlServer.listen(),
+      shutdownSignal.promise,
+      shutdown,
+    );
+    if (controlOriginResult.kind === "shutdown") {
+      return;
+    }
+    if (shutdownSignal.received()) {
+      await shutdown();
+      return;
+    }
+    const controlOrigin = controlOriginResult.value;
     const readyState: RetentionQaReadyState = {
       schemaVersion: 1,
       runId,
@@ -160,9 +218,14 @@ export async function runRetentionQaHarness(
       artifactsDirectory: path.join(config.dataDirectory, "artifacts"),
     };
     const readyFilePath = await dependencies.publishReadyFile(ownedDirectory, readyState);
+    if (shutdownSignal.received()) {
+      await shutdown();
+      return;
+    }
     console.log(`Retention QA ready file: ${readyFilePath}`);
 
-    await waitForShutdownSignal(shutdown);
+    await shutdownSignal.promise;
+    await shutdown();
   } catch (error: unknown) {
     try {
       await shutdown();
@@ -173,41 +236,102 @@ export async function runRetentionQaHarness(
       );
     }
     throw error;
+  } finally {
+    shutdownSignal.dispose();
   }
 }
 
 async function shutdownHarness(resources: HarnessResources): Promise<void> {
   const errors: unknown[] = [];
   if (resources.controlServer !== null) {
+    const controlServer = resources.controlServer;
     try {
-      await resources.controlServer.close();
-      if (resources.controlServer.server.listening) {
+      await controlServer.close();
+      if (controlServer.server.listening) {
         throw new Error("Retention QA control listener remained open after close");
       }
+      resources.controlServer = null;
     } catch (error: unknown) {
+      controlServer.server.closeAllConnections();
       errors.push(error);
     }
   }
   if (resources.application !== null) {
+    const application = resources.application;
     try {
-      await resources.application.close();
-      if (resources.application.hasOpenListeners()) {
+      await closeApplicationWithinDrainPeriod(application);
+      if (application.hasOpenListeners()) {
         throw new Error("Retention QA product listener remained open after close");
       }
+      resources.application = null;
     } catch (error: unknown) {
+      application.forceCloseConnections();
       errors.push(error);
     }
   }
 
-  if (errors.length === 0) {
+  if (errors.length === 0 && resources.ownedDirectory !== null) {
     try {
       await cleanupOwnedRetentionQaRunDirectory(resources.ownedDirectory);
+      resources.ownedDirectory = null;
     } catch (error: unknown) {
       errors.push(error);
     }
   }
   if (errors.length > 0) {
     throw new AggregateError(errors, "Retention QA harness cleanup failed");
+  }
+}
+
+async function closeApplicationWithinDrainPeriod(
+  application: RetentionQaHarnessApplication,
+): Promise<void> {
+  const closePromise = application.close();
+  const forceCloseTimer = setTimeout(() => {
+    application.forceCloseConnections();
+  }, RETENTION_QA_LISTENER_DRAIN_TIMEOUT_MILLISECONDS);
+  forceCloseTimer.unref();
+  try {
+    await closePromise;
+  } finally {
+    clearTimeout(forceCloseTimer);
+  }
+}
+
+async function closeStartedApplicationWithoutRacingMutations(
+  application: Awaited<ReturnType<typeof createApplication>>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  const schedulerStopPromise = application.retentionScheduler.stop();
+  const listenerClosePromise = Promise.allSettled([
+    application.managementServer.close(),
+    application.artifactServer.close(),
+  ]);
+  try {
+    await schedulerStopPromise;
+  } catch (error: unknown) {
+    errors.push(error);
+  }
+
+  const listenerCloseResults = await listenerClosePromise;
+  for (const result of listenerCloseResults) {
+    if (result.status === "rejected") {
+      errors.push(result.reason);
+    }
+  }
+
+  try {
+    await application.mutationCoordinator.runExclusive(async () => undefined);
+  } catch (error: unknown) {
+    errors.push(error);
+  }
+  try {
+    await application.close();
+  } catch (error: unknown) {
+    errors.push(error);
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Retention QA application cleanup failed");
   }
 }
 
@@ -231,32 +355,65 @@ function listenerOrigin(address: string | AddressInfo | null): string {
   return `http://${LOOPBACK_HOST}:${address.port}`;
 }
 
-async function waitForShutdownSignal(shutdown: () => Promise<void>): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    let receivedSignal = false;
-    const removeSignalHandlers = (): void => {
+type ShutdownSignalLatch = {
+  promise: Promise<NodeJS.Signals>;
+  received(): boolean;
+  dispose(): void;
+};
+
+function installShutdownSignalLatch(): ShutdownSignalLatch {
+  let receivedSignal: NodeJS.Signals | null = null;
+  let resolveSignal!: (signal: NodeJS.Signals) => void;
+  const promise = new Promise<NodeJS.Signals>((resolve) => {
+    resolveSignal = resolve;
+  });
+  const handleSignal = (signal: NodeJS.Signals): void => {
+    if (receivedSignal !== null) {
+      return;
+    }
+    receivedSignal = signal;
+    resolveSignal(signal);
+  };
+  process.on("SIGINT", handleSignal);
+  process.on("SIGTERM", handleSignal);
+  return {
+    promise,
+    received: () => receivedSignal !== null,
+    dispose() {
       process.off("SIGINT", handleSignal);
       process.off("SIGTERM", handleSignal);
-    };
-    const handleSignal = (): void => {
-      if (receivedSignal) {
-        return;
-      }
-      receivedSignal = true;
-      void shutdown().then(
-        () => {
-          removeSignalHandlers();
-          resolve();
-        },
-        (error: unknown) => {
-          removeSignalHandlers();
-          reject(error);
-        },
-      );
-    };
-    process.on("SIGINT", handleSignal);
-    process.on("SIGTERM", handleSignal);
-  });
+    },
+  };
+}
+
+async function completeStartupPhaseOrShutdown(
+  startupPhase: Promise<void>,
+  shutdownSignal: Promise<NodeJS.Signals>,
+  shutdown: () => Promise<void>,
+): Promise<boolean> {
+  const result = await completeStartupValueOrShutdown(
+    startupPhase,
+    shutdownSignal,
+    shutdown,
+  );
+  return result.kind === "completed";
+}
+
+async function completeStartupValueOrShutdown<T>(
+  startupPhase: Promise<T>,
+  shutdownSignal: Promise<NodeJS.Signals>,
+  shutdown: () => Promise<void>,
+): Promise<{ kind: "completed"; value: T } | { kind: "shutdown" }> {
+  const result = await Promise.race([
+    startupPhase.then((value) => ({ kind: "completed" as const, value })),
+    shutdownSignal.then(() => ({ kind: "shutdown" as const })),
+  ]);
+  if (result.kind === "completed") {
+    return result;
+  }
+  await shutdown();
+  await startupPhase.catch(() => undefined);
+  return result;
 }
 
 const isEntryPoint =

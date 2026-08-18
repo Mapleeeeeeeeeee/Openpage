@@ -71,6 +71,7 @@ const OWNERSHIP_MARKER_NAME = ".retention-qa-owner.json";
 const READY_FILE_NAME = "ready.json";
 const CANONICAL_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const BEARER_PATTERN = /^Bearer ([A-Za-z0-9_-]+)$/u;
+export const RETENTION_QA_LISTENER_DRAIN_TIMEOUT_MILLISECONDS = 500;
 
 const CONTROL_MESSAGES = {
   unauthorized: "A valid control bearer token is required",
@@ -235,18 +236,7 @@ export async function cleanupOwnedRetentionQaRunDirectory(
   ownedDirectory: OwnedRetentionQaRunDirectory,
 ): Promise<void> {
   await assertOwnedRunDirectoryIdentity(ownedDirectory);
-
-  const markerStats = await lstat(ownedDirectory.ownershipMarkerPath);
-  if (!markerStats.isFile() || markerStats.isSymbolicLink()) {
-    throw new Error("Retention QA ownership marker changed; preserving data");
-  }
-  const marker = parseOwnershipMarker(
-    await readFile(ownedDirectory.ownershipMarkerPath, "utf8"),
-  );
-  if (marker.runId !== ownedDirectory.runId) {
-    throw new Error("Retention QA ownership marker does not match; preserving data");
-  }
-
+  await assertOwnershipMarker(ownedDirectory, { allowMissing: false });
   await assertOwnedRunDirectoryIdentity(ownedDirectory);
   await rm(ownedDirectory.path, { recursive: true });
 }
@@ -287,6 +277,7 @@ export function createRetentionQaControlServer(options: {
   coordinator?: SingleFlightControlCoordinator;
 }): RetentionQaControlServer {
   const coordinator = options.coordinator ?? new SingleFlightControlCoordinator();
+  let closePromise: Promise<void> | null = null;
   const server = createServer((request, response) => {
     void handleControlRequest(request, response, {
       ...options,
@@ -327,20 +318,50 @@ export function createRetentionQaControlServer(options: {
       return `http://${CONTROL_HOST}:${address.port}`;
     },
     async close() {
-      if (server.listening) {
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => {
-            if (error === undefined) {
-              resolve();
-              return;
-            }
-            reject(error);
-          });
-        });
+      if (closePromise !== null) {
+        return await closePromise;
       }
-      await coordinator.waitForIdle();
+      const pendingClose = (async () => {
+        await closeHttpServerWithinDrainPeriod(server);
+        await coordinator.waitForIdle();
+      })();
+      closePromise = pendingClose;
+      return await pendingClose;
     },
   };
+}
+
+/** Stops new connections, then force-closes incomplete HTTP requests after the drain period. */
+export async function closeHttpServerWithinDrainPeriod(
+  server: ReturnType<typeof createServer>,
+  drainTimeoutMilliseconds = RETENTION_QA_LISTENER_DRAIN_TIMEOUT_MILLISECONDS,
+): Promise<void> {
+  if (!Number.isFinite(drainTimeoutMilliseconds) || drainTimeoutMilliseconds < 0) {
+    throw new RangeError("Listener drain timeout must be a non-negative number");
+  }
+  if (!server.listening) {
+    server.closeAllConnections();
+    return;
+  }
+
+  const closePromise = new Promise<void>((resolve, reject) => {
+    server.close((error) => {
+      if (error === undefined) {
+        resolve();
+        return;
+      }
+      reject(error);
+    });
+  });
+  const forceCloseTimer = setTimeout(() => {
+    server.closeAllConnections();
+  }, drainTimeoutMilliseconds);
+  forceCloseTimer.unref();
+  try {
+    await closePromise;
+  } finally {
+    clearTimeout(forceCloseTimer);
+  }
 }
 
 async function handleControlRequest(
@@ -549,7 +570,15 @@ async function cleanupRunDirectoryAfterMarkerFailure(
   ownedDirectory: OwnedRetentionQaRunDirectory,
 ): Promise<void> {
   await assertOwnedRunDirectoryIdentity(ownedDirectory);
+  await assertOwnershipMarker(ownedDirectory, { allowMissing: true });
+  await assertOwnedRunDirectoryIdentity(ownedDirectory);
+  await rm(ownedDirectory.path, { recursive: true });
+}
 
+async function assertOwnershipMarker(
+  ownedDirectory: OwnedRetentionQaRunDirectory,
+  options: { allowMissing: boolean },
+): Promise<void> {
   try {
     const markerStats = await lstat(ownedDirectory.ownershipMarkerPath);
     if (!markerStats.isFile() || markerStats.isSymbolicLink()) {
@@ -562,13 +591,11 @@ async function cleanupRunDirectoryAfterMarkerFailure(
       throw new Error("Retention QA ownership marker does not match; preserving data");
     }
   } catch (error: unknown) {
-    if (!isNodeErrorWithCode(error, "ENOENT")) {
-      throw error;
+    if (options.allowMissing && isNodeErrorWithCode(error, "ENOENT")) {
+      return;
     }
+    throw error;
   }
-
-  await assertOwnedRunDirectoryIdentity(ownedDirectory);
-  await rm(ownedDirectory.path, { recursive: true });
 }
 
 async function assertOwnedRunDirectoryIdentity(

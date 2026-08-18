@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import {
   mkdir,
   readFile,
@@ -9,6 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { createConnection, type Socket } from "node:net";
 import path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -168,6 +171,17 @@ describe("owned retention QA run directory", () => {
     await assert.rejects(
       cleanupOwnedRetentionQaRunDirectory(directory),
       /does not match/u,
+    );
+    assert.equal((await stat(directory.path)).isDirectory(), true);
+  });
+
+  test("preserves a published run directory when its ownership marker is missing", async () => {
+    const directory = await createTrackedDirectory("missing-marker");
+    await rm(directory.ownershipMarkerPath);
+
+    await assert.rejects(
+      cleanupOwnedRetentionQaRunDirectory(directory),
+      { code: "ENOENT" },
     );
     assert.equal((await stat(directory.path)).isDirectory(), true);
   });
@@ -417,6 +431,123 @@ describe("retention QA control listener", () => {
     const response = await controlFetch(fixture.origin, "/clock?query=true", fixture.token);
     assert.equal(response.status, 404);
   });
+
+  test("force-closes a partial request within the drain period", async () => {
+    const fixture = await startControlFixture();
+    const requestStarted = once(fixture.server.server, "request");
+    const socket = await openPartialHttpRequest(
+      fixture.origin,
+      [
+        "PUT /clock HTTP/1.1",
+        `Host: ${new URL(fixture.origin).host}`,
+        `Authorization: Bearer ${fixture.token}`,
+        "Content-Type: application/json",
+        "Content-Length: 100",
+        "Connection: keep-alive",
+        "",
+        '{"now":"',
+      ].join("\r\n"),
+    );
+    await requestStarted;
+
+    const closeStartedAt = Date.now();
+    await fixture.server.close();
+    await waitForSocketClosure(socket, 1_000);
+
+    assert.ok(Date.now() - closeStartedAt < 2_000);
+    assert.equal(socket.destroyed, true);
+  });
+
+  test("waits for an accepted sweep after force-closing its client", async () => {
+    let releaseSweep!: () => void;
+    let markSweepStarted!: () => void;
+    const sweepStarted = new Promise<void>((resolve) => {
+      markSweepStarted = resolve;
+    });
+    const fixture = await startControlFixture({
+      sweep: async () => {
+        markSweepStarted();
+        await new Promise<void>((resolve) => {
+          releaseSweep = resolve;
+        });
+      },
+    });
+    const responsePromise = controlFetch(fixture.origin, "/sweep", fixture.token, {
+      method: "POST",
+      body: "{}",
+    }).catch(() => undefined);
+    await sweepStarted;
+
+    let closeSettled = false;
+    const closePromise = fixture.server.close().then(() => {
+      closeSettled = true;
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 700));
+    assert.equal(closeSettled, false);
+
+    releaseSweep();
+    await closePromise;
+    await responsePromise;
+  });
+});
+
+describe("retention QA harness process shutdown", () => {
+  test("latches repeated signals during blocked startup and removes its temp data", async () => {
+    const child = spawnNodeScript("scripts/test/fixtures/retention-qa-blocked-startup.ts");
+    const blocked = await readChildJsonLine<{
+      event: "blocked";
+      runDirectory: string;
+      managementOrigin: string;
+      artifactOrigin: string;
+    }>(child, "blocked");
+
+    child.kill("SIGTERM");
+    setTimeout(() => child.kill("SIGINT"), 20).unref();
+    const exit = await childExitWithin(child, 3_000);
+
+    assert.deepEqual(exit, { code: 0, signal: null });
+    await assert.rejects(stat(blocked.runDirectory), { code: "ENOENT" });
+    await assertOriginsClosed([blocked.managementOrigin, blocked.artifactOrigin]);
+  });
+
+  test("bounds shutdown with partial control, Management, and Artifact requests", async () => {
+    const child = spawnNodeScript("scripts/retention-qa-harness.ts");
+    const readyFilePath = await readReadyFilePath(child);
+    const readyState = JSON.parse(
+      await readFile(readyFilePath, "utf8"),
+    ) as RetentionQaReadyState;
+    const rawRequests = await Promise.all([
+      openPartialHttpRequest(
+        readyState.controlOrigin,
+        partialRequestForControl(readyState),
+      ),
+      openPartialHttpRequest(
+        readyState.managementOrigin,
+        partialMultipartManagementRequest(readyState.managementOrigin),
+      ),
+      openPartialHttpRequest(
+        readyState.artifactOrigin,
+        partialArtifactRequest(readyState.artifactOrigin),
+      ),
+    ]);
+
+    const shutdownStartedAt = Date.now();
+    child.kill("SIGTERM");
+    const exit = await childExitWithin(child, 4_000);
+    await Promise.all(rawRequests.map(async (socket) => {
+      await waitForSocketClosure(socket, 1_000);
+    }));
+
+    assert.deepEqual(exit, { code: 0, signal: null });
+    assert.ok(Date.now() - shutdownStartedAt < 3_000);
+    assert.equal(rawRequests.every((socket) => socket.destroyed), true);
+    await assert.rejects(stat(path.dirname(readyFilePath)), { code: "ENOENT" });
+    await assertOriginsClosed([
+      readyState.controlOrigin,
+      readyState.managementOrigin,
+      readyState.artifactOrigin,
+    ]);
+  });
 });
 
 async function createTrackedDirectory(runId: string): Promise<OwnedRetentionQaRunDirectory> {
@@ -452,6 +583,7 @@ async function startControlFixture(options: {
   token: string;
   clock: MonotonicQaClock;
   origin: string;
+  server: RetentionQaControlServer;
 }> {
   const token = options.token ?? generateControlToken();
   const clock = new MonotonicQaClock(options.initialTime ?? INITIAL_TIME);
@@ -463,7 +595,7 @@ async function startControlFixture(options: {
   });
   openServers.push(server);
   const origin = await server.listen();
-  return { token, clock, origin };
+  return { token, clock, origin, server };
 }
 
 async function controlFetch(
@@ -535,6 +667,10 @@ function createHarnessApplicationFixture(): {
       managementAddress: () => managementServer.address(),
       artifactAddress: () => artifactServer.address(),
       hasOpenListeners: () => managementServer.listening || artifactServer.listening,
+      forceCloseConnections() {
+        managementServer.closeAllConnections();
+        artifactServer.closeAllConnections();
+      },
     },
     closeCount: () => closeCount,
     origins: () => {
@@ -613,4 +749,168 @@ async function assertOriginsClosed(origins: string[]): Promise<void> {
   for (const origin of origins) {
     await assert.rejects(fetch(origin));
   }
+}
+
+function spawnNodeScript(scriptPath: string): ChildProcess {
+  const environment = { ...process.env };
+  delete environment.APP_DATA_DIR;
+  return spawn(
+    process.execPath,
+    ["--experimental-strip-types", scriptPath],
+    {
+      cwd: workspaceDirectory,
+      env: environment,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+}
+
+async function readChildJsonLine<T extends { event: string }>(
+  child: ChildProcess,
+  expectedEvent: T["event"],
+): Promise<T> {
+  const message = JSON.parse(await readChildLine(child)) as T;
+  assert.equal(message.event, expectedEvent);
+  return message;
+}
+
+async function readReadyFilePath(child: ChildProcess): Promise<string> {
+  const prefix = "Retention QA ready file: ";
+  while (true) {
+    const line = await readChildLine(child);
+    if (line.startsWith(prefix)) {
+      return line.slice(prefix.length);
+    }
+  }
+}
+
+const childLineBuffers = new WeakMap<ChildProcess, string>();
+
+async function readChildLine(child: ChildProcess): Promise<string> {
+  assert.ok(child.stdout !== null);
+  let buffer = childLineBuffers.get(child) ?? "";
+  while (true) {
+    const newlineIndex = buffer.indexOf("\n");
+    if (newlineIndex >= 0) {
+      const line = buffer.slice(0, newlineIndex);
+      childLineBuffers.set(child, buffer.slice(newlineIndex + 1));
+      return line;
+    }
+    const chunk = child.stdout.read() as Buffer | null;
+    if (chunk !== null) {
+      buffer += chunk.toString();
+      continue;
+    }
+    const outcome = await Promise.race([
+      once(child.stdout, "readable").then(() => "readable" as const),
+      once(child, "exit").then(() => "exit" as const),
+    ]);
+    if (outcome === "exit") {
+      const stderr = child.stderr === null ? "" : await readStream(child.stderr);
+      throw new Error(`Child exited before emitting a complete line: ${stderr}`);
+    }
+  }
+}
+
+async function readStream(stream: NodeJS.ReadableStream): Promise<string> {
+  let contents = "";
+  for await (const chunk of stream) {
+    contents += chunk.toString();
+  }
+  return contents;
+}
+
+async function childExitWithin(
+  child: ChildProcess,
+  timeoutMilliseconds: number,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutHandle = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`Child did not exit within ${timeoutMilliseconds}ms`));
+    }, timeoutMilliseconds);
+  });
+  try {
+    const [code, signal] = await Promise.race([once(child, "exit"), timeout]);
+    return {
+      code: code as number | null,
+      signal: signal as NodeJS.Signals | null,
+    };
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+  }
+}
+
+async function openPartialHttpRequest(origin: string, request: string): Promise<Socket> {
+  const url = new URL(origin);
+  const socket = createConnection({
+    host: url.hostname,
+    port: Number(url.port),
+  });
+  await once(socket, "connect");
+  socket.resume();
+  socket.write(request);
+  return socket;
+}
+
+async function waitForSocketClosure(
+  socket: Socket,
+  timeoutMilliseconds: number,
+): Promise<void> {
+  if (socket.destroyed) {
+    return;
+  }
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutHandle = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`Socket did not close within ${timeoutMilliseconds}ms`));
+    }, timeoutMilliseconds);
+  });
+  try {
+    await Promise.race([once(socket, "close"), timeout]);
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+  }
+}
+
+function partialRequestForControl(readyState: RetentionQaReadyState): string {
+  return [
+    "PUT /clock HTTP/1.1",
+    `Host: ${new URL(readyState.controlOrigin).host}`,
+    `Authorization: Bearer ${readyState.controlToken}`,
+    "Content-Type: application/json",
+    "Content-Length: 100",
+    "Connection: keep-alive",
+    "",
+    '{"now":"',
+  ].join("\r\n");
+}
+
+function partialMultipartManagementRequest(origin: string): string {
+  return [
+    "POST /api/sites HTTP/1.1",
+    `Host: ${new URL(origin).host}`,
+    "Content-Type: multipart/form-data; boundary=retention-qa-partial",
+    "Content-Length: 1000",
+    "Connection: keep-alive",
+    "",
+    "--retention-qa-partial\r\n",
+  ].join("\r\n");
+}
+
+function partialArtifactRequest(origin: string): string {
+  return [
+    "GET /s/incomplete-artifact/ HTTP/1.1",
+    `Host: ${new URL(origin).host}`,
+    "Content-Length: 1000",
+    "Connection: keep-alive",
+    "",
+    "partial",
+  ].join("\r\n");
 }
