@@ -6,15 +6,22 @@ import type { Readable } from "node:stream";
 
 import multipart from "@fastify/multipart";
 import {
-  createSiteFieldsSchema,
-  errorResponseSchema,
-  healthResponseSchema,
-  rollbackRequestSchema,
-  siteDetailResponseSchema,
-  siteIdParamsSchema,
-  siteListResponseSchema,
-  updateRetentionRequestSchema,
+  createDeploymentRoute,
+  createSiteRoute,
+  deleteSiteRoute,
+  errorStatusForRoute,
+  getHealthRoute,
+  getSiteRoute,
+  listSitesRoute,
+  managementRouteForOperationId,
+  multipartFieldNames,
+  responseSchemaForStatus,
+  restoreSiteRoute,
+  rollbackSiteRoute,
+  routeSchema,
+  updateSiteRetentionRoute,
   type ErrorCode,
+  type ManagementRouteContract,
 } from "@static-html-publishing/contracts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -28,6 +35,13 @@ const MAX_MULTIPART_FIELDS = 10;
 const MAX_MULTIPART_FILES = 10;
 const MAX_MULTIPART_PARTS = 20;
 const MAX_FIELD_BYTES = 1024;
+const MANAGEMENT_OPERATION_CONFIG_KEY = "managementOperationId";
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    managementOperationId?: string;
+  }
+}
 
 type ErrorWithCode = Error & { code?: string };
 
@@ -76,102 +90,206 @@ export async function registerSiteController(
     },
   });
 
+  fastify.setValidatorCompiler(() => (value) => ({ value }));
+  fastify.setSerializerCompiler(() => (value) => JSON.stringify(value));
+
   fastify.setErrorHandler(async (error: unknown, request, reply) => {
     await handleControllerError(error, request, reply, options.maxUploadBytes);
   });
 
-  fastify.get("/health", async (request, reply) => {
-    try {
-      await options.healthCheck();
-      return reply.status(200).send(healthResponseSchema.parse({ status: "ok" }));
-    } catch (error: unknown) {
-      request.log.error(
-        { err: error, requestId: request.id },
-        "Management health check failed",
+  fastify.route({
+    method: getHealthRoute.method,
+    url: getHealthRoute.url,
+    schema: routeSchema(getHealthRoute),
+    config: routeConfig(getHealthRoute),
+    handler: async (request, reply) => {
+      try {
+        await options.healthCheck();
+        return sendSuccess(reply, getHealthRoute, { status: "ok" });
+      } catch (error: unknown) {
+        request.log.error(
+          { err: error, requestId: request.id },
+          "Management health check failed",
+        );
+        return sendError(
+          reply,
+          getHealthRoute,
+          "INTERNAL_ERROR",
+          "Service unavailable",
+        );
+      }
+    },
+  });
+
+  fastify.route({
+    method: listSitesRoute.method,
+    url: listSitesRoute.url,
+    schema: routeSchema(listSitesRoute),
+    config: routeConfig(listSitesRoute),
+    handler: async (_request, reply) => {
+      return sendSuccess(
+        reply,
+        listSitesRoute,
+        options.queryService.listSites(),
       );
-      return sendError(reply, 503, "INTERNAL_ERROR", "Service unavailable");
-    }
+    },
   });
 
-  fastify.get("/api/sites", async (_request, reply) => {
-    const response = siteListResponseSchema.parse(options.queryService.listSites());
-    return reply.status(200).send(response);
-  });
-
-  fastify.post("/api/sites", async (request, reply) => {
-    const { fields, upload } = await stageMultipartUpload(
-      request,
-      ["name", "slug"],
-      options.multipartStagingDirectory,
-      options.maxUploadBytes,
-    );
-    try {
-      const parsedFields = parseRequestInput(createSiteFieldsSchema, fields);
-      const response = await withStagedReadStream(upload, async (stream) =>
-        await options.publishingService.createSite({
-          ...parsedFields,
-          upload: { filename: upload.filename, stream },
-        }),
+  fastify.route({
+    method: createSiteRoute.method,
+    url: createSiteRoute.url,
+    schema: routeSchema(createSiteRoute),
+    config: routeConfig(createSiteRoute),
+    handler: async (request, reply) => {
+      const { fields, upload } = await stageMultipartUpload(
+        request,
+        multipartFieldNames(createSiteRoute),
+        createSiteRoute.multipart.artifactField,
+        options.multipartStagingDirectory,
+        options.maxUploadBytes,
       );
-      return reply.status(201).send(siteDetailResponseSchema.parse(response));
-    } finally {
-      await removeStagedUpload(upload, request);
-    }
+      try {
+        const parsedFields = parseRequestInput(
+          createSiteRoute.multipart.fields,
+          fields,
+        );
+        const response = await withStagedReadStream(
+          upload,
+          async (stream) =>
+            await options.publishingService.createSite({
+              ...parsedFields,
+              upload: { filename: upload.filename, stream },
+            }),
+        );
+        return sendSuccess(reply, createSiteRoute, response);
+      } finally {
+        await removeStagedUpload(upload, request);
+      }
+    },
   });
 
-  fastify.get("/api/sites/:siteId", async (request, reply) => {
-    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
-    const response = siteDetailResponseSchema.parse(options.queryService.getSite(siteId));
-    return reply.status(200).send(response);
-  });
-
-  fastify.post("/api/sites/:siteId/deployments", async (request, reply) => {
-    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
-    const { upload } = await stageMultipartUpload(
-      request,
-      [],
-      options.multipartStagingDirectory,
-      options.maxUploadBytes,
-    );
-    try {
-      const response = await withStagedReadStream(upload, async (stream) =>
-        await options.publishingService.publishDeployment(siteId, {
-          filename: upload.filename,
-          stream,
-        }),
+  fastify.route({
+    method: getSiteRoute.method,
+    url: getSiteRoute.url,
+    schema: routeSchema(getSiteRoute),
+    config: routeConfig(getSiteRoute),
+    handler: async (request, reply) => {
+      const { siteId } = parseRequestInput(getSiteRoute.params, request.params);
+      return sendSuccess(
+        reply,
+        getSiteRoute,
+        options.queryService.getSite(siteId),
       );
-      return reply.status(201).send(siteDetailResponseSchema.parse(response));
-    } finally {
-      await removeStagedUpload(upload, request);
-    }
+    },
   });
 
-  fastify.post("/api/sites/:siteId/rollback", async (request, reply) => {
-    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
-    const { deploymentId } = parseRequestInput(rollbackRequestSchema, request.body);
-    const response = await options.publishingService.rollback(siteId, deploymentId);
-    return reply.status(200).send(siteDetailResponseSchema.parse(response));
+  fastify.route({
+    method: createDeploymentRoute.method,
+    url: createDeploymentRoute.url,
+    schema: routeSchema(createDeploymentRoute),
+    config: routeConfig(createDeploymentRoute),
+    handler: async (request, reply) => {
+      const { siteId } = parseRequestInput(
+        createDeploymentRoute.params,
+        request.params,
+      );
+      const { upload } = await stageMultipartUpload(
+        request,
+        multipartFieldNames(createDeploymentRoute),
+        createDeploymentRoute.multipart.artifactField,
+        options.multipartStagingDirectory,
+        options.maxUploadBytes,
+      );
+      try {
+        const response = await withStagedReadStream(
+          upload,
+          async (stream) =>
+            await options.publishingService.publishDeployment(siteId, {
+              filename: upload.filename,
+              stream,
+            }),
+        );
+        return sendSuccess(reply, createDeploymentRoute, response);
+      } finally {
+        await removeStagedUpload(upload, request);
+      }
+    },
   });
 
-  fastify.patch("/api/sites/:siteId/retention", async (request, reply) => {
-    requireJsonContentType(request);
-    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
-    const policy = parseRequestInput(updateRetentionRequestSchema, request.body);
-    const response = await options.retentionService.updatePolicy(siteId, policy);
-    return reply.status(200).send(siteDetailResponseSchema.parse(response));
+  fastify.route({
+    method: rollbackSiteRoute.method,
+    url: rollbackSiteRoute.url,
+    schema: routeSchema(rollbackSiteRoute),
+    config: routeConfig(rollbackSiteRoute),
+    handler: async (request, reply) => {
+      const { siteId } = parseRequestInput(
+        rollbackSiteRoute.params,
+        request.params,
+      );
+      const { deploymentId } = parseRequestInput(
+        rollbackSiteRoute.body,
+        request.body,
+      );
+      const response = await options.publishingService.rollback(
+        siteId,
+        deploymentId,
+      );
+      return sendSuccess(reply, rollbackSiteRoute, response);
+    },
   });
 
-  fastify.post("/api/sites/:siteId/restore", async (request, reply) => {
-    requireEmptyBody(request);
-    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
-    const response = await options.retentionService.restore(siteId);
-    return reply.status(200).send(siteDetailResponseSchema.parse(response));
+  fastify.route({
+    method: updateSiteRetentionRoute.method,
+    url: updateSiteRetentionRoute.url,
+    schema: routeSchema(updateSiteRetentionRoute),
+    config: routeConfig(updateSiteRetentionRoute),
+    handler: async (request, reply) => {
+      requireJsonContentType(request);
+      const { siteId } = parseRequestInput(
+        updateSiteRetentionRoute.params,
+        request.params,
+      );
+      const policy = parseRequestInput(
+        updateSiteRetentionRoute.body,
+        request.body,
+      );
+      const response = await options.retentionService.updatePolicy(
+        siteId,
+        policy,
+      );
+      return sendSuccess(reply, updateSiteRetentionRoute, response);
+    },
   });
 
-  fastify.delete("/api/sites/:siteId", async (request, reply) => {
-    const { siteId } = parseRequestInput(siteIdParamsSchema, request.params);
-    await options.publishingService.deleteSite(siteId);
-    return reply.status(204).send();
+  fastify.route({
+    method: restoreSiteRoute.method,
+    url: restoreSiteRoute.url,
+    schema: routeSchema(restoreSiteRoute),
+    config: routeConfig(restoreSiteRoute),
+    handler: async (request, reply) => {
+      requireEmptyBody(request);
+      const { siteId } = parseRequestInput(
+        restoreSiteRoute.params,
+        request.params,
+      );
+      const response = await options.retentionService.restore(siteId);
+      return sendSuccess(reply, restoreSiteRoute, response);
+    },
+  });
+
+  fastify.route({
+    method: deleteSiteRoute.method,
+    url: deleteSiteRoute.url,
+    schema: routeSchema(deleteSiteRoute),
+    config: routeConfig(deleteSiteRoute),
+    handler: async (request, reply) => {
+      const { siteId } = parseRequestInput(
+        deleteSiteRoute.params,
+        request.params,
+      );
+      await options.publishingService.deleteSite(siteId);
+      return sendSuccess(reply, deleteSiteRoute, undefined);
+    },
   });
 }
 
@@ -203,6 +321,7 @@ async function closeReadStream(stream: ReadStream): Promise<void> {
 async function stageMultipartUpload(
   request: FastifyRequest,
   expectedFields: readonly string[],
+  artifactField: string,
   stagingDirectory: string | undefined,
   maxUploadBytes: number,
 ): Promise<{ fields: Record<string, string>; upload: StagedUpload }> {
@@ -236,7 +355,7 @@ async function stageMultipartUpload(
         continue;
       }
 
-      if (part.fieldname !== "artifact" || upload !== undefined) {
+      if (part.fieldname !== artifactField || upload !== undefined) {
         part.file.resume();
         validationError ??= new RequestInputError(
           "INVALID_INPUT",
@@ -275,7 +394,7 @@ async function stageMultipartUpload(
   if (validationError === undefined && upload === undefined) {
     validationError = new RequestInputError(
       "INVALID_INPUT",
-      "Missing multipart file 'artifact'",
+      `Missing multipart file '${artifactField}'`,
     );
   }
 
@@ -285,7 +404,10 @@ async function stageMultipartUpload(
     }
     throw (
       validationError ??
-      new RequestInputError("INVALID_INPUT", "Missing multipart file 'artifact'")
+      new RequestInputError(
+        "INVALID_INPUT",
+        `Missing multipart file '${artifactField}'`,
+      )
     );
   }
 
@@ -364,13 +486,22 @@ function mapMultipartError(error: unknown, maxUploadBytes: number): unknown {
     return uploadLimitError(maxUploadBytes);
   }
   if (code === "FST_MP_PREMATURE_CLOSE") {
-    return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
+    return new RequestInputError(
+      "INVALID_ARTIFACT",
+      "Upload stream was truncated",
+    );
   }
   if (code === "ERR_STREAM_PREMATURE_CLOSE") {
-    return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
+    return new RequestInputError(
+      "INVALID_ARTIFACT",
+      "Upload stream was truncated",
+    );
   }
   if (error.message.includes("terminated early")) {
-    return new RequestInputError("INVALID_ARTIFACT", "Upload stream was truncated");
+    return new RequestInputError(
+      "INVALID_ARTIFACT",
+      "Upload stream was truncated",
+    );
   }
   if (
     code === "FST_INVALID_MULTIPART_CONTENT_TYPE" ||
@@ -379,7 +510,10 @@ function mapMultipartError(error: unknown, maxUploadBytes: number): unknown {
     code === "FST_FIELDS_LIMIT" ||
     code === "FST_PROTO_VIOLATION"
   ) {
-    return new RequestInputError("INVALID_INPUT", "Multipart request is invalid");
+    return new RequestInputError(
+      "INVALID_INPUT",
+      "Multipart request is invalid",
+    );
   }
   return error;
 }
@@ -420,30 +554,32 @@ async function handleControllerError(
   reply: FastifyReply,
   maxUploadBytes: number,
 ): Promise<void> {
+  const route = routeForRequest(request);
   if (error instanceof RequestInputError) {
-    const status =
-      error.code === "LIMIT_EXCEEDED"
-        ? 413
-        : error.code === "INVALID_ARTIFACT"
-          ? 422
-          : 400;
-    await sendError(reply, status, error.code, error.message, error.details);
+    await sendError(reply, route, error.code, error.message, error.details);
     return;
   }
   if (error instanceof DomainError) {
-    await sendError(
-      reply,
-      statusForDomainError(error.code),
-      error.code,
-      error.message,
-      error.details,
+    if (errorStatusForRoute(route, error.code) !== undefined) {
+      await sendError(reply, route, error.code, error.message, error.details);
+      return;
+    }
+    request.log.error(
+      { err: error, requestId: request.id, operationId: route.operationId },
+      "Management route returned an undocumented domain error",
     );
+    await sendError(reply, route, "INTERNAL_ERROR", "Internal server error");
     return;
   }
 
   const mappedMultipartError = mapMultipartError(error, maxUploadBytes);
   if (mappedMultipartError instanceof RequestInputError) {
-    await handleControllerError(mappedMultipartError, request, reply, maxUploadBytes);
+    await handleControllerError(
+      mappedMultipartError,
+      request,
+      reply,
+      maxUploadBytes,
+    );
     return;
   }
 
@@ -453,7 +589,7 @@ async function handleControllerError(
       (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
       (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_MEDIA_TYPE")
   ) {
-    await sendError(reply, 400, "INVALID_INPUT", "Request input is invalid");
+    await sendError(reply, route, "INVALID_INPUT", "Request input is invalid");
     return;
   }
 
@@ -461,40 +597,51 @@ async function handleControllerError(
     { err: error, requestId: request.id },
     "Unexpected management API error",
   );
-  await sendError(reply, 500, "INTERNAL_ERROR", "Internal server error");
+  await sendError(reply, route, "INTERNAL_ERROR", "Internal server error");
 }
 
-function statusForDomainError(
-  code: ErrorCode,
-): 400 | 404 | 409 | 413 | 422 | 500 {
-  switch (code) {
-    case "SITE_NOT_FOUND":
-    case "DEPLOYMENT_NOT_FOUND":
-      return 404;
-    case "SLUG_CONFLICT":
-    case "SITE_EXPIRED":
-    case "SITE_NOT_EXPIRED":
-    case "SYSTEM_SITE_IMMUTABLE":
-      return 409;
-    case "LIMIT_EXCEEDED":
-      return 413;
-    case "INVALID_ARTIFACT":
-      return 422;
-    case "INVALID_INPUT":
-      return 400;
-    case "INTERNAL_ERROR":
-      return 500;
+function routeConfig(
+  contract: ManagementRouteContract,
+): Record<string, string> {
+  return { [MANAGEMENT_OPERATION_CONFIG_KEY]: contract.operationId };
+}
+
+function routeForRequest(request: FastifyRequest): ManagementRouteContract {
+  const operationId = request.routeOptions.config.managementOperationId;
+  if (typeof operationId !== "string") {
+    throw new TypeError("Management route is missing its operation ID");
   }
+  const contract = managementRouteForOperationId(operationId);
+  if (contract === undefined) {
+    throw new TypeError(`Unknown management operation '${operationId}'`);
+  }
+  return contract;
+}
+
+function sendSuccess(
+  reply: FastifyReply,
+  contract: ManagementRouteContract,
+  value: unknown,
+): FastifyReply {
+  const status = contract.success.status;
+  const body = responseSchemaForStatus(contract, status).parse(value);
+  return reply.status(status).send(body);
 }
 
 async function sendError(
   reply: FastifyReply,
-  status: number,
+  contract: ManagementRouteContract,
   code: ErrorCode,
   message: string,
   details?: Record<string, string | number>,
 ): Promise<void> {
-  const body = errorResponseSchema.parse({
+  const status = errorStatusForRoute(contract, code);
+  if (status === undefined) {
+    throw new TypeError(
+      `Operation '${contract.operationId}' does not declare error '${code}'`,
+    );
+  }
+  const body = responseSchemaForStatus(contract, status).parse({
     error: {
       code,
       message,

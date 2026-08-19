@@ -1,7 +1,4 @@
-export {
-  DEMO_SITE_IDENTITY,
-  isOwnedDemoSite,
-} from "./demo-identity.js";
+export { DEMO_SITE_IDENTITY, isOwnedDemoSite } from "./demo-identity.js";
 export {
   errorCodeSchema,
   errorDetailsSchema,
@@ -9,6 +6,29 @@ export {
   type ErrorCode,
   type ErrorResponse,
 } from "./error-contracts.js";
+export {
+  createDeploymentRoute,
+  createSiteRoute,
+  defineJsonRoute,
+  defineStreamingMultipartRoute,
+  deleteSiteRoute,
+  errorStatusForRoute,
+  getHealthRoute,
+  getSiteRoute,
+  listSitesRoute,
+  managementRouteForOperationId,
+  managementRouteContracts,
+  multipartBodySchema,
+  multipartFieldNames,
+  restoreSiteRoute,
+  responseSchemaForStatus,
+  rollbackSiteRoute,
+  routeSchema,
+  updateSiteRetentionRoute,
+  type JsonRouteContract,
+  type ManagementRouteContract,
+  type StreamingMultipartRouteContract,
+} from "./route-contracts.js";
 export {
   activeLifecycleSchema,
   createSiteFieldsSchema,

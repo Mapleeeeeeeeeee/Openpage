@@ -1,5 +1,14 @@
 import { deflateRawSync } from "node:zlib";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -14,6 +23,7 @@ import {
 } from "./artifact-storage.js";
 import { FilesystemArtifactReader } from "./artifact-reader.js";
 import { DEFAULT_UPLOAD_POLICY, type UploadPolicy } from "./upload-policy.js";
+import { extractZip } from "./zip-extractor.js";
 
 type ZipEntryFixture = {
   name: string;
@@ -34,7 +44,11 @@ const SECOND_OPERATION_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  await Promise.all(
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true })),
+  );
 });
 
 async function makeDataDirectory(): Promise<string> {
@@ -65,13 +79,17 @@ function createZip(entries: ZipEntryFixture[]): Buffer {
 
   for (const entry of entries) {
     const filename = Buffer.from(entry.name, "utf8");
-    const uncompressed = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(entry.content ?? "", "utf8");
+    const uncompressed = Buffer.isBuffer(entry.content)
+      ? entry.content
+      : Buffer.from(entry.content ?? "", "utf8");
     const compressionMethod = entry.compressionMethod ?? 0;
-    const compressed = compressionMethod === 8 ? deflateRawSync(uncompressed) : uncompressed;
+    const compressed =
+      compressionMethod === 8 ? deflateRawSync(uncompressed) : uncompressed;
     const flags = 0x0800 | (entry.encrypted ? 0x1 : 0);
     const checksum = crc32(uncompressed);
     const declaredSize = entry.declaredUncompressedSize ?? uncompressed.length;
-    const unixMode = entry.unixMode ?? (entry.name.endsWith("/") ? 0o040755 : 0o100644);
+    const unixMode =
+      entry.unixMode ?? (entry.name.endsWith("/") ? 0o040755 : 0o100644);
 
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x0403_4b50, 0);
@@ -116,7 +134,10 @@ async function prepare(
   filename: string,
   bytes: Buffer | string,
   uploadPolicy = policy(),
-): Promise<{ storage: FilesystemArtifactStorage; prepared: PreparedDeployment }> {
+): Promise<{
+  storage: FilesystemArtifactStorage;
+  prepared: PreparedDeployment;
+}> {
   const storage = new FilesystemArtifactStorage({
     dataDirectory,
     uploadPolicy,
@@ -129,14 +150,24 @@ async function prepare(
   return { storage, prepared };
 }
 
-async function expectStorageError(promise: Promise<unknown>, code: ArtifactStorageError["code"]): Promise<void> {
-  await expect(promise).rejects.toMatchObject({ name: "ArtifactStorageError", code });
+async function expectStorageError(
+  promise: Promise<unknown>,
+  code: ArtifactStorageError["code"],
+): Promise<void> {
+  await expect(promise).rejects.toMatchObject({
+    name: "ArtifactStorageError",
+    code,
+  });
 }
 
 describe("FilesystemArtifactStorage", () => {
   it("prepares and promotes a single HTML file under UUID-only directories", async () => {
     const dataDirectory = await makeDataDirectory();
-    const { storage, prepared } = await prepare(dataDirectory, "Quarterly Report.HTML", "<h1>Ready</h1>");
+    const { storage, prepared } = await prepare(
+      dataDirectory,
+      "Quarterly Report.HTML",
+      "<h1>Ready</h1>",
+    );
 
     expect(prepared).toMatchObject({
       operationId: OPERATION_ID,
@@ -148,27 +179,61 @@ describe("FilesystemArtifactStorage", () => {
     await storage.promote(prepared, SITE_ID, DEPLOYMENT_ID);
     await storage.discard(prepared.operationId);
 
-    const publishedPath = path.join(dataDirectory, "artifacts", SITE_ID, DEPLOYMENT_ID, "index.html");
+    const publishedPath = path.join(
+      dataDirectory,
+      "artifacts",
+      SITE_ID,
+      DEPLOYMENT_ID,
+      "index.html",
+    );
     expect(await readFile(publishedPath, "utf8")).toBe("<h1>Ready</h1>");
-    expect(await readdir(path.join(dataDirectory, "artifacts"))).toEqual([SITE_ID]);
-    await expect(stat(path.join(dataDirectory, "tmp", OPERATION_ID))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readdir(path.join(dataDirectory, "artifacts"))).toEqual([
+      SITE_ID,
+    ]);
+    await expect(
+      stat(path.join(dataDirectory, "tmp", OPERATION_ID)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("extracts a ZIP with nested relative assets and preserves exact byte totals", async () => {
     const dataDirectory = await makeDataDirectory();
     const archive = createZip([
-      { name: "index.html", content: '<img src="assets/logo.png">', compressionMethod: 8 },
+      {
+        name: "index.html",
+        content: '<img src="assets/logo.png">',
+        compressionMethod: 8,
+      },
       { name: "assets/", unixMode: 0o040755 },
-      { name: "assets/logo.png", content: Buffer.from([1, 2, 3, 4]), compressionMethod: 8 },
+      {
+        name: "assets/logo.png",
+        content: Buffer.from([1, 2, 3, 4]),
+        compressionMethod: 8,
+      },
     ]);
 
-    const { storage, prepared } = await prepare(dataDirectory, "site.zip", archive);
-    expect(prepared).toMatchObject({ sourceKind: "zip", fileCount: 2, totalBytes: 31 });
+    const { storage, prepared } = await prepare(
+      dataDirectory,
+      "site.zip",
+      archive,
+    );
+    expect(prepared).toMatchObject({
+      sourceKind: "zip",
+      fileCount: 2,
+      totalBytes: 31,
+    });
     await storage.promote(prepared, SITE_ID, DEPLOYMENT_ID);
 
-    expect(await readFile(path.join(dataDirectory, "artifacts", SITE_ID, DEPLOYMENT_ID, "assets/logo.png"))).toEqual(
-      Buffer.from([1, 2, 3, 4]),
-    );
+    expect(
+      await readFile(
+        path.join(
+          dataDirectory,
+          "artifacts",
+          SITE_ID,
+          DEPLOYMENT_ID,
+          "assets/logo.png",
+        ),
+      ),
+    ).toEqual(Buffer.from([1, 2, 3, 4]));
   });
 
   it.each([
@@ -178,47 +243,101 @@ describe("FilesystemArtifactStorage", () => {
     ["backslash path", "folder\\index.html"],
     ["empty segment", "folder//index.html"],
     ["dot segment", "folder/./index.html"],
-  ])("rejects a ZIP %s and removes the incomplete operation", async (_label, unsafePath) => {
-    const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
+  ])(
+    "rejects a ZIP %s and removes the incomplete operation",
+    async (_label, unsafePath) => {
+      const dataDirectory = await makeDataDirectory();
+      const storage = new FilesystemArtifactStorage({
+        dataDirectory,
+        generateOperationId: () => OPERATION_ID,
+      });
 
-    await expectStorageError(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from([createZip([{ name: unsafePath }])]) }),
-      "INVALID_ARTIFACT",
-    );
-    await expect(stat(path.join(dataDirectory, "tmp", OPERATION_ID))).rejects.toMatchObject({ code: "ENOENT" });
-  });
+      await expectStorageError(
+        storage.prepareUpload({
+          filename: "site.zip",
+          stream: Readable.from([createZip([{ name: unsafePath }])]),
+        }),
+        "INVALID_ARTIFACT",
+      );
+      await expect(
+        stat(path.join(dataDirectory, "tmp", OPERATION_ID)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 
   it.each([
     ["symlink", 0o120777],
     ["Unix socket", 0o140777],
   ])("rejects a %s ZIP entry", async (_label, unixMode) => {
     const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
     const archive = createZip([
       { name: "index.html", content: "ok" },
       { name: "asset.txt", content: "target", unixMode },
     ]);
 
     await expectStorageError(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from([archive]) }),
+      storage.prepareUpload({
+        filename: "site.zip",
+        stream: Readable.from([archive]),
+      }),
       "INVALID_ARTIFACT",
     );
   });
 
   it.each([
     ["exact duplicate", [{ name: "index.html" }, { name: "index.html" }]],
-    ["Unicode-normalized duplicate", [{ name: "index.html" }, { name: "caf\u00e9.txt" }, { name: "cafe\u0301.txt" }]],
-    ["case-insensitive collision", [{ name: "index.html" }, { name: "Logo.PNG" }, { name: "logo.png" }]],
-    ["case-insensitive parent collision", [{ name: "index.html" }, { name: "Assets/a.txt" }, { name: "assets/b.txt" }]],
-    ["file used as a parent directory", [{ name: "index.html" }, { name: "asset.html" }, { name: "asset.html/a.txt" }]],
-    ["file replacing an implicit parent directory", [{ name: "index.html" }, { name: "asset.html/a.txt" }, { name: "asset.html" }]],
+    [
+      "Unicode-normalized duplicate",
+      [
+        { name: "index.html" },
+        { name: "caf\u00e9.txt" },
+        { name: "cafe\u0301.txt" },
+      ],
+    ],
+    [
+      "case-insensitive collision",
+      [{ name: "index.html" }, { name: "Logo.PNG" }, { name: "logo.png" }],
+    ],
+    [
+      "case-insensitive parent collision",
+      [
+        { name: "index.html" },
+        { name: "Assets/a.txt" },
+        { name: "assets/b.txt" },
+      ],
+    ],
+    [
+      "file used as a parent directory",
+      [
+        { name: "index.html" },
+        { name: "asset.html" },
+        { name: "asset.html/a.txt" },
+      ],
+    ],
+    [
+      "file replacing an implicit parent directory",
+      [
+        { name: "index.html" },
+        { name: "asset.html/a.txt" },
+        { name: "asset.html" },
+      ],
+    ],
   ])("rejects a ZIP with %s", async (_label, entries) => {
     const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
 
     await expectStorageError(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from([createZip(entries)]) }),
+      storage.prepareUpload({
+        filename: "site.zip",
+        stream: Readable.from([createZip(entries)]),
+      }),
       "INVALID_ARTIFACT",
     );
   });
@@ -228,32 +347,52 @@ describe("FilesystemArtifactStorage", () => {
     ["unsupported compression", { compressionMethod: 99 }],
   ])("rejects an %s", async (_label, options) => {
     const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
-    const archive = createZip([{ name: "index.html", content: "ok", ...options }]);
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
+    const archive = createZip([
+      { name: "index.html", content: "ok", ...options },
+    ]);
 
     await expectStorageError(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from([archive]) }),
+      storage.prepareUpload({
+        filename: "site.zip",
+        stream: Readable.from([archive]),
+      }),
       "INVALID_ARTIFACT",
     );
   });
 
-  it.each([".DS_Store", "__MACOSX/metadata.txt", "assets/.hidden.txt", "script.exe", "LICENSE"])(
-    "rejects disallowed file %s",
-    async (filename) => {
-      const dataDirectory = await makeDataDirectory();
-      const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
-      const archive = createZip([{ name: "index.html" }, { name: filename }]);
+  it.each([
+    ".DS_Store",
+    "__MACOSX/metadata.txt",
+    "assets/.hidden.txt",
+    "script.exe",
+    "LICENSE",
+  ])("rejects disallowed file %s", async (filename) => {
+    const dataDirectory = await makeDataDirectory();
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
+    const archive = createZip([{ name: "index.html" }, { name: filename }]);
 
-      await expectStorageError(
-        storage.prepareUpload({ filename: "site.zip", stream: Readable.from([archive]) }),
-        "INVALID_ARTIFACT",
-      );
-    },
-  );
+    await expectStorageError(
+      storage.prepareUpload({
+        filename: "site.zip",
+        stream: Readable.from([archive]),
+      }),
+      "INVALID_ARTIFACT",
+    );
+  });
 
   it("rejects a ZIP without a root index.html", async () => {
     const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
 
     await expectStorageError(
       storage.prepareUpload({
@@ -266,36 +405,92 @@ describe("FilesystemArtifactStorage", () => {
 
   it("accepts DOS-created regular files without Unix mode metadata", async () => {
     const dataDirectory = await makeDataDirectory();
-    const archive = createZip([{ name: "index.html", content: "portable", platform: 0, unixMode: 0 }]);
+    const archive = createZip([
+      { name: "index.html", content: "portable", platform: 0, unixMode: 0 },
+    ]);
 
     const { prepared } = await prepare(dataDirectory, "site.zip", archive);
 
     expect(prepared).toMatchObject({ fileCount: 1, totalBytes: 8 });
   });
 
+  it("accepts DOS-created directory entries without Unix mode metadata", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const archive = createZip([
+      { name: "index.html", content: "portable", platform: 0, unixMode: 0 },
+      { name: "assets/", platform: 0, unixMode: 0 },
+      {
+        name: "assets/app.js",
+        content: "portable()",
+        platform: 0,
+        unixMode: 0,
+      },
+    ]);
+
+    const { prepared } = await prepare(dataDirectory, "site.zip", archive);
+
+    expect(
+      await readFile(
+        path.join(prepared.contentDirectory, "assets", "app.js"),
+        "utf8",
+      ),
+    ).toBe("portable()");
+  });
+
+  it("preserves a filesystem extraction error instead of reporting an invalid artifact", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const archivePath = path.join(dataDirectory, "site.zip");
+    const blockedContentPath = path.join(dataDirectory, "content-blocker");
+    await writeFile(
+      archivePath,
+      createZip([{ name: "index.html", content: "ready" }]),
+    );
+    await writeFile(blockedContentPath, "not a directory");
+
+    await expect(
+      extractZip(archivePath, blockedContentPath, policy()),
+    ).rejects.toMatchObject({
+      code: "EEXIST",
+    });
+  });
+
   it("rejects a Unix directory whose filename is missing the directory marker", async () => {
     const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
     const archive = createZip([
       { name: "index.html" },
       { name: "assets", unixMode: 0o040755 },
     ]);
 
     await expectStorageError(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from([archive]) }),
+      storage.prepareUpload({
+        filename: "site.zip",
+        stream: Readable.from([archive]),
+      }),
       "INVALID_ARTIFACT",
     );
   });
 
   it("rejects malformed ZIP bytes and cleans the operation", async () => {
     const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
 
     await expectStorageError(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from(["not a zip"]) }),
+      storage.prepareUpload({
+        filename: "site.zip",
+        stream: Readable.from(["not a zip"]),
+      }),
       "INVALID_ARTIFACT",
     );
-    await expect(stat(path.join(dataDirectory, "tmp", OPERATION_ID))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      stat(path.join(dataDirectory, "tmp", OPERATION_ID)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("rejects ZIP content whose streamed size exceeds its declared metadata", async () => {
@@ -306,18 +501,38 @@ describe("FilesystemArtifactStorage", () => {
       generateOperationId: () => OPERATION_ID,
     });
     const archive = createZip([
-      { name: "index.html", content: "1234", declaredUncompressedSize: 1, compressionMethod: 8 },
+      {
+        name: "index.html",
+        content: "1234",
+        declaredUncompressedSize: 1,
+        compressionMethod: 8,
+      },
     ]);
 
     await expectStorageError(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from([archive]) }),
+      storage.prepareUpload({
+        filename: "site.zip",
+        stream: Readable.from([archive]),
+      }),
       "INVALID_ARTIFACT",
     );
   });
 
   it.each([
-    ["upload bytes", { maxUploadBytes: 100 }, createZip([{ name: "index.html" }]), "uploadBytes", 100],
-    ["single-file bytes", { maxFileBytes: 2 }, createZip([{ name: "index.html", content: "123" }]), "singleFileBytes", 2],
+    [
+      "upload bytes",
+      { maxUploadBytes: 100 },
+      createZip([{ name: "index.html" }]),
+      "uploadBytes",
+      100,
+    ],
+    [
+      "single-file bytes",
+      { maxFileBytes: 2 },
+      createZip([{ name: "index.html", content: "123" }]),
+      "singleFileBytes",
+      2,
+    ],
     [
       "total extracted bytes",
       { maxExtractedBytes: 3 },
@@ -331,31 +546,46 @@ describe("FilesystemArtifactStorage", () => {
     [
       "entry count",
       { maxArchiveEntries: 1 },
-      createZip([
-        { name: "index.html" },
-        { name: "a.txt" },
-      ]),
+      createZip([{ name: "index.html" }, { name: "a.txt" }]),
       "archiveEntries",
       1,
     ],
-    ["path bytes", { maxPathBytes: 9 }, createZip([{ name: "index.html" }]), "pathBytes", 9],
-    ["path depth", { maxPathDepth: 1 }, createZip([{ name: "index.html" }, { name: "a/b.txt" }]), "pathDepth", 1],
-  ])("rejects content above the %s limit", async (_label, overrides, archive, limit, maximum) => {
-    const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({
-      dataDirectory,
-      uploadPolicy: policy(overrides),
-      generateOperationId: () => OPERATION_ID,
-    });
+    [
+      "path bytes",
+      { maxPathBytes: 9 },
+      createZip([{ name: "index.html" }]),
+      "pathBytes",
+      9,
+    ],
+    [
+      "path depth",
+      { maxPathDepth: 1 },
+      createZip([{ name: "index.html" }, { name: "a/b.txt" }]),
+      "pathDepth",
+      1,
+    ],
+  ])(
+    "rejects content above the %s limit",
+    async (_label, overrides, archive, limit, maximum) => {
+      const dataDirectory = await makeDataDirectory();
+      const storage = new FilesystemArtifactStorage({
+        dataDirectory,
+        uploadPolicy: policy(overrides),
+        generateOperationId: () => OPERATION_ID,
+      });
 
-    await expect(
-      storage.prepareUpload({ filename: "site.zip", stream: Readable.from([archive]) }),
-    ).rejects.toMatchObject({
-      name: "ArtifactStorageError",
-      code: "LIMIT_EXCEEDED",
-      details: { limit, maximum },
-    });
-  });
+      await expect(
+        storage.prepareUpload({
+          filename: "site.zip",
+          stream: Readable.from([archive]),
+        }),
+      ).rejects.toMatchObject({
+        name: "ArtifactStorageError",
+        code: "LIMIT_EXCEEDED",
+        details: { limit, maximum },
+      });
+    },
+  );
 
   it("accepts values exactly on file, total, entry, path, and depth limits", async () => {
     const dataDirectory = await makeDataDirectory();
@@ -376,9 +606,27 @@ describe("FilesystemArtifactStorage", () => {
   });
 
   it.each([
-    ["unsupported source extension", "page.md", { maxFileBytes: 2 }, "INVALID_ARTIFACT", undefined],
-    ["empty source filename", "", { maxFileBytes: 2 }, "INVALID_ARTIFACT", undefined],
-    ["HTML over the single-file limit", "page.html", { maxFileBytes: 2 }, "LIMIT_EXCEEDED", "singleFileBytes"],
+    [
+      "unsupported source extension",
+      "page.md",
+      { maxFileBytes: 2 },
+      "INVALID_ARTIFACT",
+      undefined,
+    ],
+    [
+      "empty source filename",
+      "",
+      { maxFileBytes: 2 },
+      "INVALID_ARTIFACT",
+      undefined,
+    ],
+    [
+      "HTML over the single-file limit",
+      "page.html",
+      { maxFileBytes: 2 },
+      "LIMIT_EXCEEDED",
+      "singleFileBytes",
+    ],
     [
       "HTML over the total extracted limit",
       "page.html",
@@ -386,26 +634,32 @@ describe("FilesystemArtifactStorage", () => {
       "LIMIT_EXCEEDED",
       "extractedBytes",
     ],
-  ])("rejects %s before content can be published", async (_label, filename, overrides, expectedCode, limit) => {
-    const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({
-      dataDirectory,
-      uploadPolicy: policy(overrides),
-      generateOperationId: () => OPERATION_ID,
-    });
+  ])(
+    "rejects %s before content can be published",
+    async (_label, filename, overrides, expectedCode, limit) => {
+      const dataDirectory = await makeDataDirectory();
+      const storage = new FilesystemArtifactStorage({
+        dataDirectory,
+        uploadPolicy: policy(overrides),
+        generateOperationId: () => OPERATION_ID,
+      });
 
-    await expect(
-      storage.prepareUpload({ filename, stream: Readable.from(["123"]) }),
-    ).rejects.toMatchObject({
-      name: "ArtifactStorageError",
-      code: expectedCode as ArtifactStorageError["code"],
-      ...(limit === undefined ? {} : { details: { limit, maximum: 2 } }),
-    });
-  });
+      await expect(
+        storage.prepareUpload({ filename, stream: Readable.from(["123"]) }),
+      ).rejects.toMatchObject({
+        name: "ArtifactStorageError",
+        code: expectedCode as ArtifactStorageError["code"],
+        ...(limit === undefined ? {} : { details: { limit, maximum: 2 } }),
+      });
+    },
+  );
 
   it("propagates an upload stream I/O failure after cleaning partial bytes", async () => {
     const dataDirectory = await makeDataDirectory();
-    const storage = new FilesystemArtifactStorage({ dataDirectory, generateOperationId: () => OPERATION_ID });
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+    });
     const failedStream = Readable.from(
       (async function* () {
         yield "partial";
@@ -413,17 +667,29 @@ describe("FilesystemArtifactStorage", () => {
       })(),
     );
 
-    await expect(storage.prepareUpload({ filename: "page.html", stream: failedStream })).rejects.toThrow(
-      "source disconnected",
-    );
-    await expect(stat(path.join(dataDirectory, "tmp", OPERATION_ID))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      storage.prepareUpload({ filename: "page.html", stream: failedStream }),
+    ).rejects.toThrow("source disconnected");
+    await expect(
+      stat(path.join(dataDirectory, "tmp", OPERATION_ID)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("removes a site and reconciles temporary, trash, and orphan deployments", async () => {
     const dataDirectory = await makeDataDirectory();
     const storage = new FilesystemArtifactStorage({ dataDirectory });
-    const referencedPath = path.join(dataDirectory, "artifacts", SITE_ID, DEPLOYMENT_ID);
-    const orphanPath = path.join(dataDirectory, "artifacts", SITE_ID, SECOND_DEPLOYMENT_ID);
+    const referencedPath = path.join(
+      dataDirectory,
+      "artifacts",
+      SITE_ID,
+      DEPLOYMENT_ID,
+    );
+    const orphanPath = path.join(
+      dataDirectory,
+      "artifacts",
+      SITE_ID,
+      SECOND_DEPLOYMENT_ID,
+    );
     await mkdir(referencedPath, { recursive: true });
     await mkdir(orphanPath, { recursive: true });
     await writeFile(path.join(referencedPath, "index.html"), "kept");
@@ -433,15 +699,21 @@ describe("FilesystemArtifactStorage", () => {
     await mkdir(unfinished, { recursive: true });
     await mkdir(trash, { recursive: true });
 
-    await storage.reconcile(new Set([deploymentStorageKey(SITE_ID, DEPLOYMENT_ID)]));
+    await storage.reconcile(
+      new Set([deploymentStorageKey(SITE_ID, DEPLOYMENT_ID)]),
+    );
 
-    expect(await readFile(path.join(referencedPath, "index.html"), "utf8")).toBe("kept");
+    expect(
+      await readFile(path.join(referencedPath, "index.html"), "utf8"),
+    ).toBe("kept");
     await expect(stat(orphanPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readdir(path.join(dataDirectory, "tmp"))).toEqual([]);
     expect(await readdir(path.join(dataDirectory, "trash"))).toEqual([]);
 
     await storage.removeSite(SITE_ID);
-    await expect(stat(path.join(dataDirectory, "artifacts", SITE_ID))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      stat(path.join(dataDirectory, "artifacts", SITE_ID)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("removes only the requested deployment and cleans the site directory after its last deployment", async () => {
@@ -457,8 +729,12 @@ describe("FilesystemArtifactStorage", () => {
 
     await storage.removeDeployment(SITE_ID, DEPLOYMENT_ID);
 
-    await expect(stat(firstDeployment)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await readFile(path.join(siblingDeployment, "index.html"), "utf8")).toBe("sibling");
+    await expect(stat(firstDeployment)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(
+      await readFile(path.join(siblingDeployment, "index.html"), "utf8"),
+    ).toBe("sibling");
     expect(await readdir(siteDirectory)).toEqual([SECOND_DEPLOYMENT_ID]);
 
     await storage.removeDeployment(SITE_ID, SECOND_DEPLOYMENT_ID);
@@ -470,18 +746,28 @@ describe("FilesystemArtifactStorage", () => {
     const dataDirectory = await makeDataDirectory();
     const storage = new FilesystemArtifactStorage({ dataDirectory });
 
-    await expect(storage.removeDeployment(SITE_ID, DEPLOYMENT_ID)).resolves.toBeUndefined();
-    await expect(storage.removeDeployment("not-a-uuid", DEPLOYMENT_ID)).rejects.toThrow("siteId must be a UUID");
-    await expect(storage.removeDeployment(SITE_ID, "not-a-uuid")).rejects.toThrow("deploymentId must be a UUID");
+    await expect(
+      storage.removeDeployment(SITE_ID, DEPLOYMENT_ID),
+    ).resolves.toBeUndefined();
+    await expect(
+      storage.removeDeployment("not-a-uuid", DEPLOYMENT_ID),
+    ).rejects.toThrow("siteId must be a UUID");
+    await expect(
+      storage.removeDeployment(SITE_ID, "not-a-uuid"),
+    ).rejects.toThrow("deploymentId must be a UUID");
   });
 
   it("removes unexpected files and non-UUID directories during reconciliation", async () => {
     const dataDirectory = await makeDataDirectory();
     const storage = new FilesystemArtifactStorage({ dataDirectory });
     const artifactsDirectory = path.join(dataDirectory, "artifacts");
-    await mkdir(path.join(artifactsDirectory, "not-a-site"), { recursive: true });
+    await mkdir(path.join(artifactsDirectory, "not-a-site"), {
+      recursive: true,
+    });
     await writeFile(path.join(artifactsDirectory, "loose.txt"), "orphan");
-    await mkdir(path.join(artifactsDirectory, SITE_ID, "not-a-deployment"), { recursive: true });
+    await mkdir(path.join(artifactsDirectory, SITE_ID, "not-a-deployment"), {
+      recursive: true,
+    });
 
     await storage.reconcile(new Set());
 
@@ -490,10 +776,18 @@ describe("FilesystemArtifactStorage", () => {
 
   it("rejects a forged prepared content path before promote", async () => {
     const dataDirectory = await makeDataDirectory();
-    const { storage, prepared } = await prepare(dataDirectory, "index.html", "safe");
+    const { storage, prepared } = await prepare(
+      dataDirectory,
+      "index.html",
+      "safe",
+    );
 
     await expect(
-      storage.promote({ ...prepared, contentDirectory: path.join(dataDirectory, "outside") }, SITE_ID, DEPLOYMENT_ID),
+      storage.promote(
+        { ...prepared, contentDirectory: path.join(dataDirectory, "outside") },
+        SITE_ID,
+        DEPLOYMENT_ID,
+      ),
     ).rejects.toThrow("does not belong");
   });
 
@@ -510,10 +804,21 @@ describe("FilesystemArtifactStorage", () => {
       stream: Readable.from(["replacement"]),
     });
 
-    await expect(secondStorage.promote(secondPrepared, SITE_ID, DEPLOYMENT_ID)).rejects.toThrow("already exists");
-    expect(await readFile(path.join(dataDirectory, "artifacts", SITE_ID, DEPLOYMENT_ID, "index.html"), "utf8")).toBe(
-      "original",
-    );
+    await expect(
+      secondStorage.promote(secondPrepared, SITE_ID, DEPLOYMENT_ID),
+    ).rejects.toThrow("already exists");
+    expect(
+      await readFile(
+        path.join(
+          dataDirectory,
+          "artifacts",
+          SITE_ID,
+          DEPLOYMENT_ID,
+          "index.html",
+        ),
+        "utf8",
+      ),
+    ).toBe("original");
   });
 });
 
@@ -536,12 +841,19 @@ describe("FilesystemArtifactReader", () => {
     const docs = await reader.read(SITE_ID, DEPLOYMENT_ID, "docs/");
     const script = await reader.read(SITE_ID, DEPLOYMENT_ID, "assets%2Fapp.js");
 
-    expect(root).toMatchObject({ size: 4, contentType: "text/html; charset=utf-8" });
+    expect(root).toMatchObject({
+      size: 4,
+      contentType: "text/html; charset=utf-8",
+    });
     expect(root?.etag).toMatch(/^"[A-Za-z0-9_-]+"$/u);
     expect(await consume(root?.openStream())).toBe("home");
     expect(await consume(docs?.openStream())).toBe("docs");
     expect(script).toBeNull();
-    const directScript = await reader.read(SITE_ID, DEPLOYMENT_ID, "assets/app.js");
+    const directScript = await reader.read(
+      SITE_ID,
+      DEPLOYMENT_ID,
+      "assets/app.js",
+    );
     expect(directScript?.contentType).toBe("text/javascript; charset=utf-8");
     expect(await consume(directScript?.openStream())).toBe("alert(1)");
   });
@@ -559,34 +871,58 @@ describe("FilesystemArtifactReader", () => {
     await storage.promote(prepared, SITE_ID, DEPLOYMENT_ID);
     const reader = new FilesystemArtifactReader(dataDirectory);
 
-    const artifact = await reader.read(SITE_ID, DEPLOYMENT_ID, "cafe%CC%81/rapport.html");
+    const artifact = await reader.read(
+      SITE_ID,
+      DEPLOYMENT_ID,
+      "cafe%CC%81/rapport.html",
+    );
 
     expect(await consume(artifact?.openStream())).toBe("normalized");
   });
 
-  it.each(["../index.html", "%2e%2e/index.html", "/index.html", "a//index.html", "a\\index.html", "%", "%5cindex.html"])(
-    "returns null for unsafe raw path %s",
-    async (rawPath) => {
-      const reader = new FilesystemArtifactReader(await makeDataDirectory());
-      expect(await reader.read(SITE_ID, DEPLOYMENT_ID, rawPath)).toBeNull();
-    },
-  );
+  it.each([
+    "../index.html",
+    "%2e%2e/index.html",
+    "/index.html",
+    "a//index.html",
+    "a\\index.html",
+    "%",
+    "%5cindex.html",
+  ])("returns null for unsafe raw path %s", async (rawPath) => {
+    const reader = new FilesystemArtifactReader(await makeDataDirectory());
+    expect(await reader.read(SITE_ID, DEPLOYMENT_ID, rawPath)).toBeNull();
+  });
 
   it("returns null for missing files and symlinks", async () => {
     const dataDirectory = await makeDataDirectory();
-    const deploymentPath = path.join(dataDirectory, "artifacts", SITE_ID, DEPLOYMENT_ID);
+    const deploymentPath = path.join(
+      dataDirectory,
+      "artifacts",
+      SITE_ID,
+      DEPLOYMENT_ID,
+    );
     await mkdir(deploymentPath, { recursive: true });
     await writeFile(path.join(deploymentPath, "index.html"), "safe");
-    await symlink(path.join(deploymentPath, "index.html"), path.join(deploymentPath, "link.html"));
+    await symlink(
+      path.join(deploymentPath, "index.html"),
+      path.join(deploymentPath, "link.html"),
+    );
     const reader = new FilesystemArtifactReader(dataDirectory);
 
-    expect(await reader.read(SITE_ID, DEPLOYMENT_ID, "missing.html")).toBeNull();
+    expect(
+      await reader.read(SITE_ID, DEPLOYMENT_ID, "missing.html"),
+    ).toBeNull();
     expect(await reader.read(SITE_ID, DEPLOYMENT_ID, "link.html")).toBeNull();
   });
 
   it("returns null for invalid IDs, unknown extensions, directories, and symlinked parent paths", async () => {
     const dataDirectory = await makeDataDirectory();
-    const deploymentPath = path.join(dataDirectory, "artifacts", SITE_ID, DEPLOYMENT_ID);
+    const deploymentPath = path.join(
+      dataDirectory,
+      "artifacts",
+      SITE_ID,
+      DEPLOYMENT_ID,
+    );
     const outsidePath = path.join(dataDirectory, "outside");
     await mkdir(deploymentPath, { recursive: true });
     await mkdir(outsidePath, { recursive: true });
@@ -595,15 +931,21 @@ describe("FilesystemArtifactReader", () => {
     await symlink(outsidePath, path.join(deploymentPath, "linked"));
     const reader = new FilesystemArtifactReader(dataDirectory);
 
-    expect(await reader.read("not-a-uuid", DEPLOYMENT_ID, "index.html")).toBeNull();
+    expect(
+      await reader.read("not-a-uuid", DEPLOYMENT_ID, "index.html"),
+    ).toBeNull();
     expect(await reader.read(SITE_ID, "not-a-uuid", "index.html")).toBeNull();
     expect(await reader.read(SITE_ID, DEPLOYMENT_ID, "payload.exe")).toBeNull();
     expect(await reader.read(SITE_ID, DEPLOYMENT_ID, "folder.html")).toBeNull();
-    expect(await reader.read(SITE_ID, DEPLOYMENT_ID, "linked/index.html")).toBeNull();
+    expect(
+      await reader.read(SITE_ID, DEPLOYMENT_ID, "linked/index.html"),
+    ).toBeNull();
   });
 });
 
-async function consume(stream: NodeJS.ReadableStream | undefined): Promise<string> {
+async function consume(
+  stream: NodeJS.ReadableStream | undefined,
+): Promise<string> {
   if (stream === undefined) {
     throw new Error("Expected a readable stream");
   }

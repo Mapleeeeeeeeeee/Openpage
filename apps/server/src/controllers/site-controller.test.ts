@@ -24,7 +24,10 @@ import {
   SystemSiteImmutableError,
 } from "../domain/errors.js";
 import { DEFAULT_UPLOAD_POLICY } from "../storage/upload-policy.js";
-import { registerSiteController, type SiteControllerOptions } from "./site-controller.js";
+import {
+  registerSiteController,
+  type SiteControllerOptions,
+} from "./site-controller.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -436,10 +439,19 @@ describe("management API", () => {
     const multipart = multipartPayload([
       { type: "field", name: "name", value: " Design review " },
       { type: "field", name: "slug", value: "design-review" },
-      { type: "file", name: "artifact", filename: "index.html", value: "<h1>Hello</h1>" },
+      {
+        type: "file",
+        name: "artifact",
+        filename: "index.html",
+        value: "<h1>Hello</h1>",
+      },
     ]);
 
-    const response = await app.inject({ method: "POST", url: "/api/sites", ...multipart });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/sites",
+      ...multipart,
+    });
 
     expect(response.statusCode).toBe(201);
     expect(response.json()).toEqual(siteDetail);
@@ -481,7 +493,12 @@ describe("management API", () => {
         { type: "field", name: "name", value: "Review" },
         { type: "field", name: "slug", value: "review" },
         { type: "file", name: "artifact", filename: "index.html", value: "ok" },
-        { type: "file", name: "artifact", filename: "second.html", value: "no" },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "second.html",
+          value: "no",
+        },
       ] satisfies MultipartPart[],
     },
   ])("rejects $name without publishing", async ({ parts }) => {
@@ -510,7 +527,12 @@ describe("management API", () => {
       ...multipartPayload([
         { type: "field", name: "name", value: "Review" },
         { type: "field", name: "slug", value: "review" },
-        { type: "file", name: "artifact", filename: "index.html", value: "12345" },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "index.html",
+          value: "12345",
+        },
       ]),
     });
 
@@ -527,8 +549,12 @@ describe("management API", () => {
   });
 
   it("removes staged bytes when validation fails after receiving the artifact", async () => {
-    const stagingDirectory = await mkdtemp(join(tmpdir(), "management-api-test-"));
-    const services = createServices({ multipartStagingDirectory: stagingDirectory });
+    const stagingDirectory = await mkdtemp(
+      join(tmpdir(), "management-api-test-"),
+    );
+    const services = createServices({
+      multipartStagingDirectory: stagingDirectory,
+    });
     const app = await createApp(services);
     try {
       const response = await app.inject({
@@ -537,7 +563,12 @@ describe("management API", () => {
         ...multipartPayload([
           { type: "field", name: "name", value: "Review" },
           { type: "field", name: "slug", value: "review" },
-          { type: "file", name: "artifact", filename: "index.html", value: "secret" },
+          {
+            type: "file",
+            name: "artifact",
+            filename: "index.html",
+            value: "secret",
+          },
           { type: "field", name: "extra", value: "invalid" },
         ]),
       });
@@ -551,13 +582,17 @@ describe("management API", () => {
   });
 
   it("closes the staged file stream when artifact validation rejects before consuming it", async () => {
-    const stagingDirectory = await mkdtemp(join(tmpdir(), "management-api-test-"));
+    const stagingDirectory = await mkdtemp(
+      join(tmpdir(), "management-api-test-"),
+    );
     let stagedStream: ReadStream | undefined;
     const services = createServices();
-    services.publishingService.createSite.mockImplementationOnce(async (input) => {
-      stagedStream = input.upload.stream as ReadStream;
-      throw new InvalidArtifactError("Unsupported upload filename");
-    });
+    services.publishingService.createSite.mockImplementationOnce(
+      async (input) => {
+        stagedStream = input.upload.stream as ReadStream;
+        throw new InvalidArtifactError("Unsupported upload filename");
+      },
+    );
     const app = await createApp({
       ...services,
       multipartStagingDirectory: stagingDirectory,
@@ -569,7 +604,12 @@ describe("management API", () => {
         ...multipartPayload([
           { type: "field", name: "name", value: "Review" },
           { type: "field", name: "slug", value: "review" },
-          { type: "file", name: "artifact", filename: "notes.txt", value: "no" },
+          {
+            type: "file",
+            name: "artifact",
+            filename: "notes.txt",
+            value: "no",
+          },
         ]),
       });
 
@@ -588,11 +628,13 @@ describe("management API", () => {
     const services = createServices();
     const app = await createApp(services);
     const boundary = "truncated-management-upload";
-    const payload = Buffer.from([
-      `--${boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\nReview\r\n`,
-      `--${boundary}\r\nContent-Disposition: form-data; name="slug"\r\n\r\nreview\r\n`,
-      `--${boundary}\r\nContent-Disposition: form-data; name="artifact"; filename="index.html"\r\nContent-Type: text/html\r\n\r\n<h1>cut off`,
-    ].join(""));
+    const payload = Buffer.from(
+      [
+        `--${boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\nReview\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="slug"\r\n\r\nreview\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="artifact"; filename="index.html"\r\nContent-Type: text/html\r\n\r\n<h1>cut off`,
+      ].join(""),
+    );
 
     await app.listen({ host: "127.0.0.1", port: 0 });
     const address = app.server.address();
@@ -620,7 +662,12 @@ describe("management API", () => {
       method: "POST",
       url: `/api/sites/${SITE_ID}/deployments`,
       ...multipartPayload([
-        { type: "file", name: "artifact", filename: "site.zip", value: "zip bytes" },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "site.zip",
+          value: "zip bytes",
+        },
       ]),
     });
     const rollbackResponse = await app.inject({
@@ -667,7 +714,12 @@ describe("management API", () => {
       method: "POST",
       url: `/api/sites/${SITE_ID}/deployments`,
       ...multipartPayload([
-        { type: "file", name: "artifact", filename: "site.zip", value: "zip bytes" },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "site.zip",
+          value: "zip bytes",
+        },
       ]),
     });
     const rollbackResponse = await app.inject({
@@ -705,24 +757,31 @@ describe("management API", () => {
   it.each([
     [new SlugConflictDomainError("review"), 409, "SLUG_CONFLICT"],
     [new SiteNotFoundError(SITE_ID), 404, "SITE_NOT_FOUND"],
-    [new DeploymentNotFoundError(SITE_ID, DEPLOYMENT_ID), 404, "DEPLOYMENT_NOT_FOUND"],
+    [
+      new DeploymentNotFoundError(SITE_ID, DEPLOYMENT_ID),
+      404,
+      "DEPLOYMENT_NOT_FOUND",
+    ],
     [new LimitExceededError("too large"), 413, "LIMIT_EXCEEDED"],
     [new InvalidArtifactError("bad archive"), 422, "INVALID_ARTIFACT"],
-  ] as const)("maps %s to its HTTP contract", async (domainError, status, code) => {
-    const services = createServices();
-    services.publishingService.rollback.mockRejectedValueOnce(domainError);
-    const app = await createApp(services);
+  ] as const)(
+    "maps %s to its HTTP contract",
+    async (domainError, status, code) => {
+      const services = createServices();
+      services.publishingService.rollback.mockRejectedValueOnce(domainError);
+      const app = await createApp(services);
 
-    const response = await app.inject({
-      method: "POST",
-      url: `/api/sites/${SITE_ID}/rollback`,
-      payload: { deploymentId: DEPLOYMENT_ID },
-    });
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/sites/${SITE_ID}/rollback`,
+        payload: { deploymentId: DEPLOYMENT_ID },
+      });
 
-    expect(response.statusCode).toBe(status);
-    expect(response.json().error.code).toBe(code);
-    await app.close();
-  });
+      expect(response.statusCode).toBe(status);
+      expect(response.json().error.code).toBe(code);
+      await app.close();
+    },
+  );
 
   it("preserves limit details in the HTTP response", async () => {
     const services = createServices();
@@ -754,7 +813,14 @@ describe("management API", () => {
   it("rejects malformed UUIDs and JSON bodies as invalid input", async () => {
     const app = await createApp();
 
-    const invalidPath = await app.inject({ method: "GET", url: "/api/sites/not-a-uuid" });
+    const invalidPath = await app.inject({
+      method: "GET",
+      url: "/api/sites/not-a-uuid",
+    });
+    const invalidDeploymentPath = await app.inject({
+      method: "POST",
+      url: "/api/sites/not-a-uuid/deployments",
+    });
     const invalidBody = await app.inject({
       method: "POST",
       url: `/api/sites/${SITE_ID}/rollback`,
@@ -776,17 +842,26 @@ describe("management API", () => {
       method: "POST",
       url: "/api/sites/not-a-uuid/restore",
     });
+    const invalidDeletePath = await app.inject({
+      method: "DELETE",
+      url: "/api/sites/not-a-uuid",
+    });
 
-    expect(invalidPath.statusCode).toBe(400);
-    expect(invalidPath.json().error.code).toBe("INVALID_INPUT");
-    expect(invalidBody.statusCode).toBe(400);
-    expect(invalidBody.json().error.code).toBe("INVALID_INPUT");
-    expect(malformedJson.statusCode).toBe(400);
-    expect(malformedJson.json().error.code).toBe("INVALID_INPUT");
-    expect(invalidRetentionPath.statusCode).toBe(400);
-    expect(invalidRetentionPath.json().error.code).toBe("INVALID_INPUT");
-    expect(invalidRestorePath.statusCode).toBe(400);
-    expect(invalidRestorePath.json().error.code).toBe("INVALID_INPUT");
+    const expectedInvalidInput = {
+      error: { code: "INVALID_INPUT", message: "Request input is invalid" },
+    };
+    for (const response of [
+      invalidPath,
+      invalidDeploymentPath,
+      invalidBody,
+      malformedJson,
+      invalidRetentionPath,
+      invalidRestorePath,
+      invalidDeletePath,
+    ]) {
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual(expectedInvalidInput);
+    }
     await app.close();
   });
 

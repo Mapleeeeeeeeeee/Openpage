@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  buildOpenApiDocument,
+  serializeOpenApiDocument,
+  type OpenApiDocument,
+} from "./openapi-document.js";
+
+describe("OpenAPI document", () => {
+  it("describes the current management routes with operation-specific statuses", async () => {
+    const document = await buildOpenApiDocument();
+
+    expect(document.openapi).toBe("3.1.0");
+    expect(readOperation(document, "/api/sites", "get").operationId).toBe(
+      "listSites",
+    );
+    expect(readOperation(document, "/api/sites", "post").operationId).toBe(
+      "createSite",
+    );
+    expect(
+      Object.keys(readResponses(document, "/api/sites", "post")).sort(),
+    ).toEqual(["201", "400", "409", "413", "422", "500"]);
+    expect(
+      Object.keys(
+        readResponses(document, "/api/sites/{siteId}/deployments", "post"),
+      ).sort(),
+    ).toEqual(["201", "400", "404", "409", "413", "422", "500"]);
+    expect(readOperation(document, "/health", "get").operationId).toBe(
+      "getHealth",
+    );
+  });
+
+  it("documents streaming uploads as required binary multipart without changing the handler", async () => {
+    const document = await buildOpenApiDocument();
+    const requestBody = readObject(
+      readOperation(document, "/api/sites", "post").requestBody,
+    );
+    const content = readObject(requestBody.content);
+    const multipart = readObject(content["multipart/form-data"]);
+    const schema = readObject(multipart.schema);
+    const properties = readObject(schema.properties);
+
+    expect(schema.required).toEqual(["name", "slug", "artifact"]);
+    expect(properties.artifact).toEqual({ format: "binary", type: "string" });
+    expect(readObject(properties.name).type).toBe("string");
+    expect(readObject(properties.slug).type).toBe("string");
+  });
+
+  it("serializes the same discovered routes to byte-identical JSON", async () => {
+    const first = serializeOpenApiDocument(await buildOpenApiDocument());
+    const second = serializeOpenApiDocument(await buildOpenApiDocument());
+
+    expect(first).toBe(second);
+    expect(first.endsWith("\n")).toBe(true);
+    expect(first.endsWith("\n\n")).toBe(false);
+  });
+});
+
+function readOperation(
+  document: OpenApiDocument,
+  routePath: string,
+  method: string,
+): Record<string, unknown> {
+  const paths = readObject(document.paths);
+  const pathItem = readObject(paths[routePath]);
+  return readObject(pathItem[method]);
+}
+
+function readResponses(
+  document: OpenApiDocument,
+  routePath: string,
+  method: string,
+): Record<string, unknown> {
+  return readObject(readOperation(document, routePath, method).responses);
+}
+
+function readObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("Expected an object in the generated OpenAPI document");
+  }
+  return value as Record<string, unknown>;
+}

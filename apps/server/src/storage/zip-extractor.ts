@@ -6,11 +6,11 @@ import { pipeline } from "node:stream/promises";
 import { type Entry, openPromise } from "yauzl";
 
 import {
-  isAllowedFilePath,
-  PathValidationError,
-  type UploadPolicy,
-  validateArchivePath,
-} from "./upload-policy.js";
+  ArtifactEntryManifest,
+  ArtifactPolicyError,
+} from "@static-html-publishing/artifact-policy";
+
+import { type UploadPolicy } from "./upload-policy.js";
 
 const ENCRYPTED_FLAG = 0x1;
 const UNIX_FILE_TYPE_MASK = 0o170000;
@@ -47,40 +47,31 @@ function classifyEntry(entry: Entry): "directory" | "file" {
     if (unixFileType === UNIX_REGULAR_FILE_TYPE && !hasDirectoryMarker) {
       return "file";
     }
-    throw new ZipValidationError("invalid", "Archive contains a symlink or non-regular entry");
+    throw new ZipValidationError(
+      "invalid",
+      "Archive contains a symlink or non-regular entry",
+    );
   }
 
   return hasDirectoryMarker ? "directory" : "file";
 }
 
 function validateEntryData(entry: Entry): void {
-  if ((entry.generalPurposeBitFlag & ENCRYPTED_FLAG) !== 0 || entry.isEncrypted()) {
-    throw new ZipValidationError("invalid", "Encrypted archive entries are not supported");
+  if (
+    (entry.generalPurposeBitFlag & ENCRYPTED_FLAG) !== 0 ||
+    entry.isEncrypted()
+  ) {
+    throw new ZipValidationError(
+      "invalid",
+      "Encrypted archive entries are not supported",
+    );
   }
   if (!entry.canDecodeFileData()) {
-    throw new ZipValidationError("invalid", "Archive entry uses an unsupported compression method");
+    throw new ZipValidationError(
+      "invalid",
+      "Archive entry uses an unsupported compression method",
+    );
   }
-}
-
-function registerUniquePath(relativePath: string, seenPaths: Set<string>): void {
-  const caseInsensitiveKey = relativePath.toLowerCase();
-  if (seenPaths.has(caseInsensitiveKey)) {
-    throw new ZipValidationError("invalid", "Archive contains duplicate or colliding paths");
-  }
-  seenPaths.add(caseInsensitiveKey);
-}
-
-function registerCanonicalPath(relativePath: string, canonicalPaths: Map<string, string>): void {
-  const key = relativePath.toLowerCase();
-  const existingPath = canonicalPaths.get(key);
-  if (existingPath !== undefined && existingPath !== relativePath) {
-    throw new ZipValidationError("invalid", "Archive contains paths that collide on a case-insensitive filesystem");
-  }
-  canonicalPaths.set(key, relativePath);
-}
-
-function pathPrefixes(segments: string[]): string[] {
-  return segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join("/"));
 }
 
 async function writeEntry(
@@ -95,26 +86,34 @@ async function writeEntry(
     transform(chunk: Buffer, _encoding, callback) {
       writtenBytes += chunk.length;
       if (writtenBytes > maxFileBytes) {
-        callback(new ZipValidationError(
-          "limit",
-          `Archive file exceeds the single-file size limit of ${maxFileBytes} bytes`,
-          { limit: "singleFileBytes", maximum: maxFileBytes },
-        ));
+        callback(
+          new ZipValidationError(
+            "limit",
+            `Archive file exceeds the single-file size limit of ${maxFileBytes} bytes`,
+            { limit: "singleFileBytes", maximum: maxFileBytes },
+          ),
+        );
         return;
       }
       if (writtenBytes > remainingTotalBytes) {
-        callback(new ZipValidationError(
-          "limit",
-          `Archive exceeds the total extracted size limit of ${maxExtractedBytes} bytes`,
-          { limit: "extractedBytes", maximum: maxExtractedBytes },
-        ));
+        callback(
+          new ZipValidationError(
+            "limit",
+            `Archive exceeds the total extracted size limit of ${maxExtractedBytes} bytes`,
+            { limit: "extractedBytes", maximum: maxExtractedBytes },
+          ),
+        );
         return;
       }
       callback(null, chunk);
     },
   });
 
-  await pipeline(source, byteCounter, createWriteStream(destination, { flags: "wx", mode: 0o600 }));
+  await pipeline(
+    source,
+    byteCounter,
+    createWriteStream(destination, { flags: "wx", mode: 0o600 }),
+  );
   const fileHandle = await open(destination, "r");
   try {
     await fileHandle.sync();
@@ -136,16 +135,16 @@ export async function extractZip(
       validateEntrySizes: true,
     });
   } catch (error: unknown) {
-    throw new ZipValidationError("invalid", error instanceof Error ? error.message : "Invalid ZIP archive");
+    throw new ZipValidationError(
+      "invalid",
+      error instanceof Error ? error.message : "Invalid ZIP archive",
+    );
   }
 
   let entryCount = 0;
   let fileCount = 0;
   let totalBytes = 0;
-  let hasRootIndex = false;
-  const seenEntryPaths = new Set<string>();
-  const regularFilePaths = new Set<string>();
-  const canonicalPaths = new Map<string, string>();
+  const manifest = new ArtifactEntryManifest(policy);
 
   try {
     for await (const entry of zipFile.eachEntry()) {
@@ -162,33 +161,27 @@ export async function extractZip(
       const entryKind = classifyEntry(entry);
       let validatedPath;
       try {
-        validatedPath = validateArchivePath(entry.fileName, entryKind === "directory", policy);
+        validatedPath = manifest.register(entry.fileName, entryKind);
       } catch (error: unknown) {
-        if (error instanceof PathValidationError) {
-          throw new ZipValidationError(error.failure, error.message, error.details);
+        if (error instanceof ArtifactPolicyError) {
+          throw new ZipValidationError(
+            error.failure,
+            error.message,
+            error.details,
+          );
         }
         throw error;
       }
 
-      registerUniquePath(validatedPath.relativePath, seenEntryPaths);
-      const prefixes = pathPrefixes(validatedPath.segments);
-      for (const prefix of prefixes) {
-        registerCanonicalPath(prefix, canonicalPaths);
-      }
-      registerCanonicalPath(validatedPath.relativePath, canonicalPaths);
-      if (prefixes.some((prefix) => regularFilePaths.has(prefix.toLowerCase()))) {
-        throw new ZipValidationError("invalid", "Archive file conflicts with a child path");
-      }
-
-      const destination = path.join(contentDirectory, ...validatedPath.segments);
+      const destination = path.join(
+        contentDirectory,
+        ...validatedPath.segments,
+      );
       if (entryKind === "directory") {
         await mkdir(destination, { recursive: true, mode: 0o700 });
         continue;
       }
 
-      if (!isAllowedFilePath(validatedPath.relativePath)) {
-        throw new ZipValidationError("invalid", `File type is not allowed: ${validatedPath.relativePath}`);
-      }
       if (entry.uncompressedSize > policy.maxFileBytes) {
         throw new ZipValidationError(
           "limit",
@@ -204,13 +197,6 @@ export async function extractZip(
         );
       }
 
-      const ownKey = validatedPath.relativePath.toLowerCase();
-      const hasExistingChildren = [...seenEntryPaths].some((seenPath) => seenPath.startsWith(`${ownKey}/`));
-      if (hasExistingChildren) {
-        throw new ZipValidationError("invalid", "Archive file conflicts with an existing directory path");
-      }
-      regularFilePaths.add(ownKey);
-
       await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
       const readStream = await zipFile.openReadStreamPromise(entry);
       const actualBytes = await writeEntry(
@@ -222,7 +208,19 @@ export async function extractZip(
       );
       totalBytes += actualBytes;
       fileCount += 1;
-      hasRootIndex ||= validatedPath.relativePath === "index.html";
+    }
+
+    try {
+      manifest.assertHasRootIndex();
+    } catch (error: unknown) {
+      if (error instanceof ArtifactPolicyError) {
+        throw new ZipValidationError(
+          error.failure,
+          error.message,
+          error.details,
+        );
+      }
+      throw error;
     }
   } catch (error: unknown) {
     await rm(contentDirectory, { recursive: true, force: true });
@@ -232,19 +230,22 @@ export async function extractZip(
     if (isFilesystemError(error)) {
       throw error;
     }
-    throw new ZipValidationError("invalid", error instanceof Error ? error.message : "Invalid ZIP archive");
+    throw new ZipValidationError(
+      "invalid",
+      error instanceof Error ? error.message : "Invalid ZIP archive",
+    );
   } finally {
     zipFile.close();
-  }
-
-  if (!hasRootIndex) {
-    await rm(contentDirectory, { recursive: true, force: true });
-    throw new ZipValidationError("invalid", "ZIP archive must contain index.html at its root");
   }
 
   return { fileCount, totalBytes };
 }
 
 function isFilesystemError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && "code" in error && typeof error.code === "string" && /^E[A-Z]+$/u.test(error.code);
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    /^E[A-Z]+$/u.test(error.code)
+  );
 }
