@@ -9,13 +9,13 @@ import { openPromise } from "yauzl";
 
 import { CliError } from "../cli-error.js";
 import { artifactInputError, throwIfAborted } from "./artifact-errors.js";
+import {
+  fileIdentitiesMatch,
+  snapshotFileIdentity,
+  type FileIdentity,
+} from "./verified-file.js";
 
-export type ZipSourceIdentity = {
-  device: bigint;
-  inode: bigint;
-  size: bigint;
-  modifiedNanoseconds: bigint;
-};
+export type ZipSourceIdentity = FileIdentity;
 
 export type ZipPreflightHooks = {
   afterEntry?(entryCount: number): Promise<void> | void;
@@ -108,7 +108,7 @@ export async function preflightZip(
       error,
     );
   }
-  if (!identitiesMatch(initialIdentity, finalIdentity)) {
+  if (!fileIdentitiesMatch(initialIdentity, finalIdentity)) {
     throw artifactInputError(
       "SOURCE_CHANGED",
       "The artifact changed while it was being prepared.",
@@ -140,23 +140,6 @@ async function readRegularFileIdentity(
     );
   }
   return {
-    device: stats.dev,
-    inode: stats.ino,
-    size: stats.size,
-    modifiedNanoseconds: stats.mtimeNs,
+    ...snapshotFileIdentity(stats),
   };
 }
-
-export function matchesZipSourceIdentity(
-  left: ZipSourceIdentity,
-  right: ZipSourceIdentity,
-): boolean {
-  return (
-    left.device === right.device &&
-    left.inode === right.inode &&
-    left.size === right.size &&
-    left.modifiedNanoseconds === right.modifiedNanoseconds
-  );
-}
-
-const identitiesMatch = matchesZipSourceIdentity;

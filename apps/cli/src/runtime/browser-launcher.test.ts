@@ -17,6 +17,23 @@ describe("DefaultBrowserLauncher", () => {
     expect(opened).toEqual(["https://pages.example/s/canonical/"]);
   });
 
+  it.each([
+    "file:///s/demo/",
+    "https://user@pages.example/s/demo/",
+    "https://pages.example/s/demo/?download=1",
+  ])("does not pass an unsafe Artifact URL to the OS: %s", async (url) => {
+    const openUrl = vi.fn(async () => undefined);
+    const launcher = new DefaultBrowserLauncher(openUrl);
+
+    await expect(
+      launcher.openArtifact(url, new AbortController().signal),
+    ).rejects.toMatchObject({
+      code: "MALFORMED_RESPONSE",
+      exitCode: 7,
+    });
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
   it("maps launcher rejection to OS integration failure", async () => {
     const launcher = new DefaultBrowserLauncher(async () => {
       throw new Error("no application");

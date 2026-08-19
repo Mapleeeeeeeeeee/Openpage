@@ -14,11 +14,11 @@ import {
   createSiteRoute,
   deleteSiteRoute,
   errorStatusForRoute,
-  errorResponseSchema,
   getSiteBySlugRoute,
   getSiteRoute,
   listSitesRoute,
   restoreSiteRoute,
+  responseSchemaForStatus,
   rollbackSiteRoute,
   siteDetailResponseSchema,
   siteListResponseSchema,
@@ -241,7 +241,7 @@ export class PageApiClient implements PageApi {
   async deleteSite(siteId: string): Promise<void> {
     await this.#request(
       deleteSiteRoute,
-      undefinedResponseSchema,
+      deleteSiteRoute.success.schema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
       (options, fetchTransport) =>
         generatedDeleteSite(siteId, options, fetchTransport),
@@ -348,19 +348,18 @@ function parseServerError(
   status: number,
   data: unknown,
 ): CliError {
-  const parsed = errorResponseSchema.safeParse(data);
+  const parsed = responseSchemaForStatus(contract, status).safeParse(data);
   if (!parsed.success) {
     return malformedResponse(status, parsed.error);
   }
-  if (errorStatusForRoute(contract, parsed.data.error.code) !== status) {
+  const response = parsed.data as ErrorResponse;
+  if (errorStatusForRoute(contract, response.error.code) !== status) {
     return malformedResponse(
       status,
-      new Error(
-        `Error code ${parsed.data.error.code} is not declared for HTTP ${status}`,
-      ),
+      new Error("Error code does not match the operation's HTTP status"),
     );
   }
-  return serverError(status, parsed.data);
+  return serverError(status, response);
 }
 
 function serverError(status: number, response: ErrorResponse): CliError {
@@ -425,14 +424,3 @@ function assertCanonicalUrlTarget(
     );
   }
 }
-
-const undefinedResponseSchema: ResponseSchema<void> = {
-  safeParse(input: unknown) {
-    return input === undefined
-      ? { success: true, data: undefined }
-      : {
-          success: false,
-          error: new TypeError("Expected an empty response"),
-        };
-  },
-};

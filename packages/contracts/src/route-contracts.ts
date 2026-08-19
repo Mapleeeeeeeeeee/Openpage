@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-import { errorResponseSchema, type ErrorCode } from "./error-contracts.js";
+import {
+  errorResponseSchemaForCodes,
+  type ErrorCode,
+} from "./error-contracts.js";
 import {
   createSiteFieldsSchema,
   createDeploymentFieldsSchema,
@@ -144,8 +147,24 @@ function buildResponses(
   const responses: Record<number, z.ZodType> = {
     [success.status]: success.schema,
   };
-  for (const status of Object.values(errorStatuses)) {
-    responses[status] = errorResponseSchema;
+  const codesByStatus = new Map<ErrorHttpStatus, ErrorCode[]>();
+  for (const [code, status] of Object.entries(errorStatuses) as [
+    ErrorCode,
+    ErrorHttpStatus,
+  ][]) {
+    const codes = codesByStatus.get(status) ?? [];
+    codes.push(code);
+    codesByStatus.set(status, codes);
+  }
+  for (const [status, codes] of codesByStatus) {
+    const firstCode = codes[0];
+    if (firstCode === undefined) {
+      throw new TypeError(`HTTP ${status} has no declared error codes`);
+    }
+    responses[status] = errorResponseSchemaForCodes([
+      firstCode,
+      ...codes.slice(1),
+    ]);
   }
   return Object.freeze(responses);
 }

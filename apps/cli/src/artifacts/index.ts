@@ -1,6 +1,5 @@
 export {
   NodeArtifactPreparer,
-  artifactPreparationError,
   type ArtifactPreparer,
   type ArtifactPreparerOptions,
   type PreparedArtifact,
@@ -14,4 +13,4 @@ export {
 export {
   type OpenVerifiedArtifactHandle,
   type VerifiedArtifactHandle,
-} from "./verified-file-handle.js";
+} from "./verified-file.js";

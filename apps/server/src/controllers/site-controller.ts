@@ -25,6 +25,13 @@ import {
   type ManagementRouteContract,
 } from "@static-html-publishing/contracts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifySchemaCompiler } from "fastify/types/schema.js";
+import {
+  hasZodFastifySchemaValidationErrors,
+  serializerCompiler,
+  validatorCompiler,
+  type ZodTypeProvider,
+} from "fastify-type-provider-zod";
 import { z } from "zod";
 
 import { DomainError } from "../domain/errors.js";
@@ -82,6 +89,7 @@ export async function registerSiteController(
   fastify: FastifyInstance,
   options: SiteControllerOptions,
 ): Promise<void> {
+  const routes = fastify.withTypeProvider<ZodTypeProvider>();
   await fastify.register(multipart, {
     attachFieldsToBody: false,
     throwFileSizeLimit: true,
@@ -94,14 +102,14 @@ export async function registerSiteController(
     },
   });
 
-  fastify.setValidatorCompiler(() => (value) => ({ value }));
-  fastify.setSerializerCompiler(() => (value) => JSON.stringify(value));
+  fastify.setValidatorCompiler(validatorCompiler);
+  fastify.setSerializerCompiler(serializerCompiler);
 
   fastify.setErrorHandler(async (error: unknown, request, reply) => {
     await handleControllerError(error, request, reply, options.maxUploadBytes);
   });
 
-  fastify.route({
+  routes.route({
     method: getHealthRoute.method,
     url: getHealthRoute.url,
     schema: routeSchema(getHealthRoute),
@@ -125,7 +133,7 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: listSitesRoute.method,
     url: listSitesRoute.url,
     schema: routeSchema(listSitesRoute),
@@ -139,10 +147,11 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: createSiteRoute.method,
     url: createSiteRoute.url,
     schema: routeSchema(createSiteRoute),
+    validatorCompiler: streamingMultipartValidatorCompiler,
     config: routeConfig(createSiteRoute),
     handler: async (request, reply) => {
       const { fields, upload } = await stageMultipartUpload(
@@ -190,7 +199,7 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: getSiteBySlugRoute.method,
     url: getSiteBySlugRoute.url,
     schema: routeSchema(getSiteBySlugRoute),
@@ -208,7 +217,7 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: getSiteRoute.method,
     url: getSiteRoute.url,
     schema: routeSchema(getSiteRoute),
@@ -223,10 +232,11 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: createDeploymentRoute.method,
     url: createDeploymentRoute.url,
     schema: routeSchema(createDeploymentRoute),
+    validatorCompiler: streamingMultipartValidatorCompiler,
     config: routeConfig(createDeploymentRoute),
     handler: async (request, reply) => {
       const { siteId } = parseRequestInput(
@@ -265,7 +275,7 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: rollbackSiteRoute.method,
     url: rollbackSiteRoute.url,
     schema: routeSchema(rollbackSiteRoute),
@@ -287,7 +297,7 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: updateSiteRetentionRoute.method,
     url: updateSiteRetentionRoute.url,
     schema: routeSchema(updateSiteRetentionRoute),
@@ -310,7 +320,7 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: restoreSiteRoute.method,
     url: restoreSiteRoute.url,
     schema: routeSchema(restoreSiteRoute),
@@ -326,7 +336,7 @@ export async function registerSiteController(
     },
   });
 
-  fastify.route({
+  routes.route({
     method: deleteSiteRoute.method,
     url: deleteSiteRoute.url,
     schema: routeSchema(deleteSiteRoute),
@@ -597,6 +607,15 @@ async function handleControllerError(
     await sendError(reply, route, error.code, error.message, error.details);
     return;
   }
+  if (hasZodFastifySchemaValidationErrors(error)) {
+    await sendError(
+      reply,
+      route,
+      "INVALID_INPUT",
+      "Request input is invalid",
+    );
+    return;
+  }
   if (error instanceof DomainError) {
     if (errorStatusForRoute(route, error.code) !== undefined) {
       await sendError(reply, route, error.code, error.message, error.details);
@@ -636,6 +655,18 @@ async function handleControllerError(
     "Unexpected management API error",
   );
   await sendError(reply, route, "INTERNAL_ERROR", "Internal server error");
+}
+
+function streamingMultipartValidatorCompiler<SchemaCompiler>(
+  context: Parameters<FastifySchemaCompiler<SchemaCompiler>>[0],
+): ReturnType<FastifySchemaCompiler<SchemaCompiler>> {
+  if (context.httpPart === "body") {
+    return (value) => ({ value });
+  }
+  return validatorCompiler({
+    ...context,
+    schema: context.schema as unknown as z.ZodType,
+  });
 }
 
 function routeConfig(

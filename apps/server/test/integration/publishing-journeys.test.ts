@@ -61,6 +61,93 @@ afterEach(async () => {
 });
 
 describe("publishing journeys", () => {
+  it("serves legacy control characters as visible safe metadata without losing list rows", async () => {
+    const harness = await startHarness();
+    const legacy = await createHtmlSite(
+      harness,
+      "legacy-controls",
+      "legacy",
+    );
+    const unaffected = await createHtmlSite(
+      harness,
+      "unaffected-site",
+      "unaffected",
+    );
+    harness.application.database
+      .prepare("UPDATE sites SET name = ? WHERE id = ?")
+      .run("Report\u001b]8;;https://evil.test\u0007link", legacy.id);
+    harness.application.database
+      .prepare("UPDATE deployments SET label = ? WHERE id = ?")
+      .run("release\u009b31m", legacy.activeDeploymentId);
+
+    const listResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites`,
+    );
+    const detailResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites/${legacy.id}`,
+    );
+
+    expect(listResponse.status).toBe(200);
+    expect(detailResponse.status).toBe(200);
+    const listBody = await listResponse.text();
+    const detailBody = await detailResponse.text();
+    expect(`${listBody}${detailBody}`).not.toMatch(/\p{Cc}/u);
+    const sites = siteListResponseSchema.parse(JSON.parse(listBody)).sites;
+    expect(sites.map(({ id }) => id)).toEqual(
+      expect.arrayContaining([legacy.id, unaffected.id]),
+    );
+    expect(sites.find(({ id }) => id === legacy.id)?.name).toBe(
+      "Report�]8;;https://evil.test�link",
+    );
+    const detail = siteDetailResponseSchema.parse(JSON.parse(detailBody));
+    expect(detail.name).toBe("Report�]8;;https://evil.test�link");
+    expect(detail.deployments[0]?.label).toBe("release�31m");
+  });
+
+  it("rejects controls in new metadata before changing SQLite", async () => {
+    const harness = await startHarness();
+    const createForm = new FormData();
+    createForm.append("name", "Report\u001b]8;;bad");
+    createForm.append(
+      "artifact",
+      new Blob(["<!doctype html><p>bad</p>"], { type: "text/html" }),
+      "index.html",
+    );
+
+    const createResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites`,
+      { method: "POST", body: createForm },
+    );
+    expect(createResponse.status).toBe(400);
+    expect(await listSites(harness.managementBaseUrl)).toHaveLength(0);
+
+    const site = await createHtmlSite(harness, "safe-site", "safe");
+    const publishForm = new FormData();
+    publishForm.append(
+      "expectedActiveDeploymentId",
+      site.activeDeploymentId,
+    );
+    publishForm.append("label", "release\u009b31m");
+    publishForm.append(
+      "artifact",
+      new Blob(["<!doctype html><p>bad label</p>"], { type: "text/html" }),
+      "index.html",
+    );
+    const publishResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites/${site.id}/deployments`,
+      { method: "POST", body: publishForm },
+    );
+
+    expect(publishResponse.status).toBe(400);
+    const unchanged = siteDetailResponseSchema.parse(
+      await (
+        await fetch(`${harness.managementBaseUrl}/api/sites/${site.id}`)
+      ).json(),
+    );
+    expect(unchanged.deployments).toHaveLength(1);
+    expect(unchanged.activeDeploymentId).toBe(site.activeDeploymentId);
+  });
+
   it("creates UUID defaults and applies optional label and initial retention", async () => {
     const harness = await startHarness();
     const defaultsForm = new FormData();

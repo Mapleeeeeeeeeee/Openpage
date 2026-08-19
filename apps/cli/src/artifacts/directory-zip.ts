@@ -25,9 +25,13 @@ import {
 import {
   manageArtifactHandle,
   openVerifiedArtifactHandle,
+  fileIdentitiesMatch,
+  fileIdentityMatchesStats,
+  snapshotFileIdentity,
+  type FileIdentity,
   type ManagedArtifactHandle,
   type OpenVerifiedArtifactHandle,
-} from "./verified-file-handle.js";
+} from "./verified-file.js";
 
 const TEMP_DIRECTORY_MODE = 0o700;
 const TEMP_FILE_MODE = 0o600;
@@ -41,11 +45,7 @@ type EntrySnapshot = {
   absolutePath: string;
   archivePath: string;
   kind: "directory" | "file";
-  device: bigint;
-  inode: bigint;
-  size: bigint;
-  modifiedNanoseconds: bigint;
-};
+} & FileIdentity;
 
 type SafeOpenStrategy = "auto" | "identity-fallback" | "no-follow";
 
@@ -456,10 +456,7 @@ function snapshotFromStats(
     absolutePath,
     archivePath,
     kind,
-    device: stats.dev,
-    inode: stats.ino,
-    size: stats.size,
-    modifiedNanoseconds: stats.mtimeNs,
+    ...snapshotFileIdentity(stats),
   };
 }
 
@@ -467,12 +464,7 @@ function snapshotMatchesStats(
   snapshot: EntrySnapshot,
   stats: BigIntStats,
 ): boolean {
-  return (
-    snapshot.device === stats.dev &&
-    snapshot.inode === stats.ino &&
-    snapshot.size === stats.size &&
-    snapshot.modifiedNanoseconds === stats.mtimeNs
-  );
+  return fileIdentityMatchesStats(snapshot, stats);
 }
 
 function snapshotListsMatch(
@@ -489,9 +481,7 @@ function snapshotListsMatch(
         entry.kind === candidate.kind &&
         entry.device === candidate.device &&
         entry.inode === candidate.inode &&
-        (entry.kind === "directory" ||
-          (entry.size === candidate.size &&
-            entry.modifiedNanoseconds === candidate.modifiedNanoseconds))
+        (entry.kind === "directory" || fileIdentitiesMatch(entry, candidate))
       );
     })
   );

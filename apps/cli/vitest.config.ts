@@ -28,7 +28,7 @@ export default defineConfig({
         "src/artifacts/artifact-preparer.ts": foundationCoverageThreshold,
         "src/artifacts/directory-zip.ts": foundationCoverageThreshold,
         "src/artifacts/index.ts": foundationCoverageThreshold,
-        "src/artifacts/verified-file-handle.ts": foundationCoverageThreshold,
+        "src/artifacts/verified-file.ts": foundationCoverageThreshold,
         "src/artifacts/zip-preflight.ts": foundationCoverageThreshold,
         "src/commands/**/*.ts": foundationCoverageThreshold,
         "src/config/**/*.ts": foundationCoverageThreshold,

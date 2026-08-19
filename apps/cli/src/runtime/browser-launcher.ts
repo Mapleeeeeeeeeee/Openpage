@@ -1,4 +1,5 @@
 import open from "open";
+import { canonicalArtifactUrlSchema } from "@static-html-publishing/contracts";
 
 import { CliError } from "../cli-error.js";
 import {
@@ -23,9 +24,19 @@ export class DefaultBrowserLauncher implements BrowserLauncher {
     artifactUrl: string,
     signal: AbortSignal,
   ): Promise<void> {
+    const parsedUrl = canonicalArtifactUrlSchema.safeParse(artifactUrl);
+    if (!parsedUrl.success) {
+      throw new CliError(
+        7,
+        "MALFORMED_RESPONSE",
+        "The Management API returned a response that does not match its contract.",
+        {},
+        { cause: parsedUrl.error },
+      );
+    }
     try {
       await runWithTimeout(signal, BROWSER_LAUNCH_TIMEOUT_MS, async () => {
-        await this.#openUrl(artifactUrl);
+        await this.#openUrl(parsedUrl.data);
       });
     } catch (error) {
       if (error instanceof CliError && error.code === "REQUEST_TIMEOUT") {

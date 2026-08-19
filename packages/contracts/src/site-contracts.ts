@@ -9,7 +9,35 @@ export const sourceKindSchema = z.enum(["html", "zip"]);
 
 export type SourceKind = z.infer<typeof sourceKindSchema>;
 
-export const siteNameSchema = z.string().trim().min(1).max(120);
+const controlCharacterPattern = /\p{Cc}/u;
+
+function terminalSafeDisplayTextSchema(maxLength: number) {
+  return z
+    .string()
+    .trim()
+    .min(1)
+    .max(maxLength)
+    .refine(
+      (value) => !controlCharacterPattern.test(value),
+      "Control characters are not allowed",
+    );
+}
+
+export const siteNameInputSchema = terminalSafeDisplayTextSchema(120);
+export const siteNameSchema = siteNameInputSchema;
+
+function legacySafeDisplayTextResponseSchema(maxLength: number) {
+  return z
+    .string()
+    .min(1)
+    .max(maxLength)
+    .overwrite((value) => value.replace(/\p{Cc}/gu, "�").trim())
+    .min(1)
+    .max(maxLength);
+}
+
+export const siteNameResponseSchema =
+  legacySafeDisplayTextResponseSchema(120);
 
 export const slugSchema = z
   .string()
@@ -18,7 +46,50 @@ export const slugSchema = z
 export const siteIdSchema = z.uuid();
 export const deploymentIdSchema = z.uuid();
 export const utcDateTimeSchema = z.iso.datetime();
-export const deploymentLabelSchema = z.string().trim().min(1).max(120);
+export const deploymentLabelInputSchema = terminalSafeDisplayTextSchema(120);
+export const deploymentLabelSchema = deploymentLabelInputSchema;
+export const deploymentLabelResponseSchema =
+  legacySafeDisplayTextResponseSchema(120);
+
+export const canonicalArtifactUrlSchema = z
+  .url()
+  .superRefine((value, context) => {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      context.addIssue({
+        code: "custom",
+        message: "Artifact URL must be a canonical HTTP(S) Site URL",
+      });
+      return;
+    }
+    const pathMatch = /^\/s\/([^/]+)\/$/u.exec(url.pathname);
+    let decodedSlug: string | undefined;
+    try {
+      decodedSlug =
+        pathMatch?.[1] === undefined
+          ? undefined
+          : decodeURIComponent(pathMatch[1]);
+    } catch {
+      decodedSlug = undefined;
+    }
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.username !== "" ||
+      url.password !== "" ||
+      url.search !== "" ||
+      url.hash !== "" ||
+      decodedSlug === undefined ||
+      !slugSchema.safeParse(decodedSlug).success ||
+      url.pathname !== `/s/${encodeURIComponent(decodedSlug)}/`
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Artifact URL must be a canonical HTTP(S) Site URL",
+      });
+    }
+  });
 
 export const retentionPolicySchema = z.discriminatedUnion("mode", [
   z
@@ -80,9 +151,9 @@ const retentionDaysWireSchema = z
 
 export const createSiteFieldsSchema = z
   .object({
-    name: siteNameSchema.optional(),
+    name: siteNameInputSchema.optional(),
     slug: slugSchema.optional(),
-    label: deploymentLabelSchema.optional(),
+    label: deploymentLabelInputSchema.optional(),
     retentionDays: retentionDaysWireSchema
       .optional()
       .describe("Finite retention in days; mutually exclusive with forever"),
@@ -106,7 +177,7 @@ export type CreateSiteFields = z.infer<typeof createSiteFieldsSchema>;
 
 export const createDeploymentFieldsSchema = z
   .object({
-    label: deploymentLabelSchema.optional(),
+    label: deploymentLabelInputSchema.optional(),
     expectedActiveDeploymentId: deploymentIdSchema,
     force: z.literal("true").optional(),
   })
@@ -137,7 +208,7 @@ export type RollbackRequest = z.infer<typeof rollbackRequestSchema>;
 export const deploymentResponseSchema = z.object({
   id: deploymentIdSchema,
   versionNumber: z.int().positive(),
-  label: deploymentLabelSchema,
+  label: deploymentLabelResponseSchema,
   sourceKind: sourceKindSchema,
   sourceFilename: z.string().min(1).max(255),
   fileCount: z.int().positive(),
@@ -150,10 +221,10 @@ export type DeploymentResponse = z.infer<typeof deploymentResponseSchema>;
 
 const siteSummaryResponseObjectSchema = z.object({
   id: siteIdSchema,
-  name: siteNameSchema,
+  name: siteNameResponseSchema,
   slug: slugSchema,
   isSystem: z.boolean(),
-  artifactUrl: z.url(),
+  artifactUrl: canonicalArtifactUrlSchema,
   activeDeploymentId: deploymentIdSchema,
   createdAt: utcDateTimeSchema,
   updatedAt: utcDateTimeSchema,
@@ -202,8 +273,34 @@ function validateRetentionLifecycle(
   }
 }
 
+function validateCanonicalArtifactUrl(
+  value: { slug: string; artifactUrl: string },
+  context: z.RefinementCtx,
+): void {
+  const parsedUrl = canonicalArtifactUrlSchema.safeParse(value.artifactUrl);
+  if (
+    !parsedUrl.success ||
+    new URL(parsedUrl.data).pathname !==
+      `/s/${encodeURIComponent(value.slug)}/`
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Artifact URL must identify the response slug",
+      path: ["artifactUrl"],
+    });
+  }
+}
+
+function validateSiteSummary(
+  value: SiteRetentionFields & { slug: string; artifactUrl: string },
+  context: z.RefinementCtx,
+): void {
+  validateRetentionLifecycle(value, context);
+  validateCanonicalArtifactUrl(value, context);
+}
+
 export const siteSummaryResponseSchema =
-  siteSummaryResponseObjectSchema.superRefine(validateRetentionLifecycle);
+  siteSummaryResponseObjectSchema.superRefine(validateSiteSummary);
 
 export type SiteSummaryResponse = z.infer<typeof siteSummaryResponseSchema>;
 
@@ -211,7 +308,7 @@ export const siteDetailResponseSchema = siteSummaryResponseObjectSchema
   .extend({
     deployments: z.array(deploymentResponseSchema),
   })
-  .superRefine(validateRetentionLifecycle);
+  .superRefine(validateSiteSummary);
 
 export type SiteDetailResponse = z.infer<typeof siteDetailResponseSchema>;
 

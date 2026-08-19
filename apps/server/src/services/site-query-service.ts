@@ -1,8 +1,10 @@
-import type {
-  DeploymentResponse,
-  SiteDetailResponse,
-  SiteListResponse,
-  SiteSummaryResponse,
+import {
+  deploymentLabelResponseSchema,
+  siteNameResponseSchema,
+  type DeploymentResponse,
+  type SiteDetailResponse,
+  type SiteListResponse,
+  type SiteSummaryResponse,
 } from "@static-html-publishing/contracts";
 
 import { SiteNotFoundError } from "../domain/errors.js";
@@ -57,6 +59,7 @@ export class SiteQueryService {
   public mapSummary(site: SiteSummary): SiteSummaryResponse {
     return {
       ...site,
+      name: siteNameResponseSchema.parse(site.name),
       artifactUrl: `${this.#artifactPublicBaseUrl}/s/${encodeURIComponent(site.slug)}/`,
     };
   }
@@ -66,7 +69,7 @@ function mapDeployment(deployment: Deployment): DeploymentResponse {
   return {
     id: deployment.id,
     versionNumber: deployment.versionNumber,
-    label: deployment.label,
+    label: deploymentLabelResponseSchema.parse(deployment.label),
     sourceKind: deployment.sourceKind,
     sourceFilename: deployment.sourceFilename,
     fileCount: deployment.fileCount,

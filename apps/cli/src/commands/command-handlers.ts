@@ -291,7 +291,7 @@ function formatSiteList(sites: readonly SiteSummaryResponse[]): string[] {
     "SITE ID\tNAME\tSTATUS\tUPDATED\tURL",
     ...sites.map(
       (site) =>
-        `${site.id}\t${site.name}\t${site.lifecycle.status}\t${site.updatedAt}\t${site.artifactUrl}`,
+        `${site.id}\t${terminalSafeText(site.name)}\t${site.lifecycle.status}\t${site.updatedAt}\t${site.artifactUrl}`,
     ),
   ];
 }
@@ -299,7 +299,7 @@ function formatSiteList(sites: readonly SiteSummaryResponse[]): string[] {
 function formatSite(site: SiteDetailResponse): string[] {
   return [
     `Site: ${site.id}`,
-    `Name: ${site.name}`,
+    `Name: ${terminalSafeText(site.name)}`,
     `Status: ${site.lifecycle.status}`,
     `Active version: ${activeDeployment(site).versionNumber}`,
     `Retention: ${formatRetention(site.retention)}`,
@@ -313,9 +313,13 @@ function formatHistory(site: SiteDetailResponse): string[] {
     "VERSION\tLABEL\tCREATED\tACTIVE",
     ...site.deployments.map(
       (deployment) =>
-        `${deployment.versionNumber}\t${deployment.label}\t${deployment.createdAt}\t${deployment.isActive ? "yes" : "no"}`,
+        `${deployment.versionNumber}\t${terminalSafeText(deployment.label)}\t${deployment.createdAt}\t${deployment.isActive ? "yes" : "no"}`,
     ),
   ];
+}
+
+function terminalSafeText(value: string): string {
+  return value.replace(/\p{Cc}/gu, "�");
 }
 
 function formatRetention(retention: RetentionPolicy): string {

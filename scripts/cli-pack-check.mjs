@@ -18,7 +18,7 @@ const expectedModuleBases = [
   "dist/artifacts/artifact-preparer",
   "dist/artifacts/directory-zip",
   "dist/artifacts/index",
-  "dist/artifacts/verified-file-handle",
+  "dist/artifacts/verified-file",
   "dist/artifacts/zip-preflight",
   "dist/cli",
   "dist/cli-error",

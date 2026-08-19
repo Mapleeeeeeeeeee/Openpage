@@ -1,4 +1,8 @@
 import { Command, CommanderError } from "commander";
+import {
+  MAX_SITE_RETENTION_DAYS,
+  MIN_SITE_RETENTION_DAYS,
+} from "@static-html-publishing/contracts";
 
 import {
   AnonymousCredentialProvider,
@@ -12,7 +16,10 @@ import {
 } from "./commands/command-handlers.js";
 import type { FetchTransport } from "./api/page-api.js";
 import type { ArtifactPreparer } from "./artifacts/index.js";
-import { resolveApiUrl } from "./config/api-url.js";
+import {
+  API_URL_ENVIRONMENT_VARIABLE,
+  resolveApiUrl,
+} from "./config/api-url.js";
 import { ConfigStore } from "./config/config-store.js";
 import {
   createRenderer,
@@ -29,9 +36,6 @@ import {
   type CliSignalContext,
 } from "./runtime/signal-context.js";
 import { parseSiteTarget } from "./targets/site-target.js";
-
-const MIN_RETENTION_DAYS = 1;
-const MAX_RETENTION_DAYS = 365;
 
 interface GlobalOptions {
   apiUrl?: string;
@@ -123,7 +127,7 @@ export async function runCli(
   ): Promise<RemoteCommandContext> => {
     const hasHigherPrecedenceValue =
       options.apiUrl !== undefined ||
-      Object.hasOwn(environment, "PAGE_API_URL");
+      Object.hasOwn(environment, API_URL_ENVIRONMENT_VARIABLE);
     const storedConfig = hasHigherPrecedenceValue
       ? null
       : await configStore.read();
@@ -488,9 +492,9 @@ function parseRetentionOptions(
   }
   if (options.days !== undefined) {
     const days = parsePositiveInteger(options.days, "days");
-    if (days < MIN_RETENTION_DAYS || days > MAX_RETENTION_DAYS) {
+    if (days < MIN_SITE_RETENTION_DAYS || days > MAX_SITE_RETENTION_DAYS) {
       throw usageError(
-        `days must be between ${MIN_RETENTION_DAYS} and ${MAX_RETENTION_DAYS}.`,
+        `days must be between ${MIN_SITE_RETENTION_DAYS} and ${MAX_SITE_RETENTION_DAYS}.`,
       );
     }
     return { mode: "finite", days };

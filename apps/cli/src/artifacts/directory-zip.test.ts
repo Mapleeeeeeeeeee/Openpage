@@ -30,7 +30,7 @@ import { createDirectoryZip } from "./directory-zip.js";
 import type {
   OpenVerifiedArtifactHandle,
   VerifiedArtifactHandle,
-} from "./verified-file-handle.js";
+} from "./verified-file.js";
 
 const roots: string[] = [];
 

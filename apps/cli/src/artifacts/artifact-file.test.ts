@@ -9,7 +9,7 @@ import {
   NodeArtifactFileFactory,
   descriptorPathForPlatform,
 } from "./artifact-file.js";
-import type { VerifiedArtifactHandle } from "./verified-file-handle.js";
+import type { VerifiedArtifactHandle } from "./verified-file.js";
 
 const roots: string[] = [];
 

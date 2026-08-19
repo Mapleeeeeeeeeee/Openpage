@@ -24,10 +24,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ZipFile } from "yazl";
 
 import { CliError } from "../cli-error.js";
-import {
-  NodeArtifactPreparer,
-  artifactPreparationError,
-} from "./artifact-preparer.js";
+import { NodeArtifactPreparer } from "./artifact-preparer.js";
 import {
   NodeArtifactFileFactory,
   type ArtifactFileFactory,
@@ -35,7 +32,7 @@ import {
 import type {
   OpenVerifiedArtifactHandle,
   VerifiedArtifactHandle,
-} from "./verified-file-handle.js";
+} from "./verified-file.js";
 
 const roots: string[] = [];
 
@@ -58,7 +55,6 @@ describe("artifact preparation", () => {
     }).prepare(htmlPath, new AbortController().signal);
 
     try {
-      expect(prepared.sourceFilename).toBe("report.HTML");
       expect(prepared.file.name).toBe("report.HTML");
       expect(prepared.file.type).toBe("text/html; charset=utf-8");
       expect(await new Response(prepared.file.stream()).text()).toBe(
@@ -82,7 +78,6 @@ describe("artifact preparation", () => {
     );
 
     try {
-      expect(prepared.sourceFilename).toBe("site.ZIP");
       expect(prepared.file.name).toBe("site.ZIP");
       expect(prepared.file.type).toBe("application/zip");
       expect(prepared.file.size).toBe((await readFile(archive)).length);
@@ -101,7 +96,6 @@ describe("artifact preparation", () => {
       tempParent: root,
     }).prepare(source, new AbortController().signal);
 
-    expect(prepared.sourceFilename).toBe("artifact.zip");
     expect(prepared.file.name).toBe("artifact.zip");
     expect(prepared.file.type).toBe("application/zip");
     expect(prepared.file.size).toBeGreaterThan(0);
@@ -392,15 +386,6 @@ describe("artifact preparation", () => {
       }).prepare(source, new AbortController().signal),
     ).rejects.toMatchObject({ code: "ARTIFACT_PREPARATION_FAILED" });
     await expect(tempDirectories(root)).resolves.toEqual([]);
-  });
-
-  it("preserves typed errors and normalizes unexpected preparation failures", () => {
-    const typed = new CliError(2, "KNOWN", "known");
-    expect(artifactPreparationError(typed)).toBe(typed);
-    expect(artifactPreparationError(new Error("unexpected"))).toMatchObject({
-      code: "ARTIFACT_PREPARATION_FAILED",
-      exitCode: 1,
-    });
   });
 });
 

@@ -143,6 +143,13 @@ describe("multipart create and deployment fields", () => {
       force: "true",
     });
   });
+
+  it.each([
+    { name: "Report\u001b]8;;https://evil.test\u0007link" },
+    { label: "release\u009b31m" },
+  ])("rejects terminal controls before metadata reaches storage: %o", (fields) => {
+    expect(createSiteFieldsSchema.safeParse(fields).success).toBe(false);
+  });
 });
 
 describe("siteLifecycleSchema variants", () => {
@@ -299,6 +306,55 @@ describe("site response contracts", () => {
         label: "x".repeat(121),
       }).success,
     ).toBe(false);
+  });
+
+  it("makes legacy response controls visible without dropping the Site", () => {
+    const parsed = siteDetailResponseSchema.parse({
+      ...site,
+      name: "Report\u001b]8;;https://evil.test\u0007link",
+      deployments: [{ ...deployment, label: "release\u009b31m" }],
+    });
+
+    expect(parsed.name).toBe("Report�]8;;https://evil.test�link");
+    expect(parsed.deployments[0]?.label).toBe("release�31m");
+    expect(`${parsed.name}${parsed.deployments[0]?.label}`).not.toMatch(
+      /\p{Cc}/u,
+    );
+  });
+
+  it("allows ordinary Unicode and spaces in display text", () => {
+    const parsed = siteDetailResponseSchema.parse({
+      ...site,
+      name: "季度報告 甲",
+      deployments: [{ ...deployment, label: "手機版 修正" }],
+    });
+
+    expect(parsed.name).toBe("季度報告 甲");
+    expect(parsed.deployments[0]?.label).toBe("手機版 修正");
+  });
+
+  it.each([
+    "not-a-url",
+    "https://pages.example/s/other/",
+    "https://user@pages.example/s/welcome/",
+    "https://pages.example/s/welcome/?preview=1",
+    "https://pages.example/s/welcome/#section",
+    "file:///s/welcome/",
+    "https://pages.example/s/welcome",
+    "https://pages.example/s/welcome%2Fextra/",
+  ])("rejects a non-canonical Artifact URL: %s", (artifactUrl) => {
+    expect(
+      siteDetailResponseSchema.safeParse({ ...site, artifactUrl }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    "https://pages.example/s/welcome/",
+    "http://127.0.0.1:3001/s/welcome/",
+  ])("accepts a canonical HTTP(S) Artifact URL: %s", (artifactUrl) => {
+    expect(
+      siteDetailResponseSchema.safeParse({ ...site, artifactUrl }).success,
+    ).toBe(true);
   });
 
   it.each(["retention", "lifecycle"])(

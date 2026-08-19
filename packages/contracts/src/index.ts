@@ -3,6 +3,7 @@ export {
   errorCodeSchema,
   errorDetailsSchema,
   errorResponseSchema,
+  errorResponseSchemaForCodes,
   type ErrorCode,
   type ErrorResponse,
 } from "./error-contracts.js";
@@ -32,11 +33,14 @@ export {
 } from "./route-contracts.js";
 export {
   activeLifecycleSchema,
+  canonicalArtifactUrlSchema,
   createSiteFieldsSchema,
   createDeploymentFieldsSchema,
   DEFAULT_SITE_RETENTION_DAYS,
   deploymentIdSchema,
   deploymentLabelSchema,
+  deploymentLabelInputSchema,
+  deploymentLabelResponseSchema,
   deploymentResponseSchema,
   expiredLifecycleSchema,
   healthResponseSchema,
@@ -52,6 +56,8 @@ export {
   siteLifecycleSchema,
   siteListResponseSchema,
   siteNameSchema,
+  siteNameInputSchema,
+  siteNameResponseSchema,
   siteSummaryResponseSchema,
   slugSchema,
   sourceKindSchema,

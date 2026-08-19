@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 
-import type { VerifiedArtifactHandle } from "./verified-file-handle.js";
+import type { VerifiedArtifactHandle } from "./verified-file.js";
 
 const TEMP_DIRECTORY_MODE = 0o700;
 const TEMP_FILE_MODE = 0o600;

@@ -21,16 +21,27 @@ export const errorDetailsSchema = z.record(
   z.union([z.string(), z.number()]),
 );
 
-export const errorResponseSchema = z
-  .object({
-    error: z
-      .object({
-        code: errorCodeSchema,
-        message: z.string(),
-        details: errorDetailsSchema,
-      })
-      .strict(),
-  })
-  .strict();
+function errorResponseSchemaWithCodeSchema(codeSchema: z.ZodType<ErrorCode>) {
+  return z
+    .object({
+      error: z
+        .object({
+          code: codeSchema,
+          message: z.string(),
+          details: errorDetailsSchema,
+        })
+        .strict(),
+    })
+    .strict();
+}
+
+export const errorResponseSchema =
+  errorResponseSchemaWithCodeSchema(errorCodeSchema);
+
+export function errorResponseSchemaForCodes(
+  codes: readonly [ErrorCode, ...ErrorCode[]],
+) {
+  return errorResponseSchemaWithCodeSchema(z.enum(codes));
+}
 
 export type ErrorResponse = z.infer<typeof errorResponseSchema>;

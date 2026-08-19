@@ -1,4 +1,4 @@
-import { constants as fsConstants, type BigIntStats } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 
@@ -21,14 +21,14 @@ import {
 import {
   manageArtifactHandle,
   openVerifiedArtifactHandle,
+  snapshotFileIdentity,
+  fileIdentitiesMatch,
+  fileIdentityMatchesStats,
+  type FileIdentity,
   type ManagedArtifactHandle,
   type OpenVerifiedArtifactHandle,
-} from "./verified-file-handle.js";
-import {
-  matchesZipSourceIdentity,
-  preflightZip,
-  type ZipSourceIdentity,
-} from "./zip-preflight.js";
+} from "./verified-file.js";
+import { preflightZip } from "./zip-preflight.js";
 
 const HTML_CONTENT_TYPE = "text/html; charset=utf-8";
 const ZIP_CONTENT_TYPE = "application/zip";
@@ -36,7 +36,6 @@ const DIRECTORY_UPLOAD_FILENAME = "artifact.zip";
 
 export interface PreparedArtifact {
   readonly file: File;
-  readonly sourceFilename: string;
   dispose(): Promise<void>;
 }
 
@@ -145,7 +144,6 @@ export class NodeArtifactPreparer implements ArtifactPreparer {
       let disposed = false;
       return {
         file: prepared.file,
-        sourceFilename: DIRECTORY_UPLOAD_FILENAME,
         async dispose() {
           if (disposed) {
             return;
@@ -176,7 +174,7 @@ export class NodeArtifactPreparer implements ArtifactPreparer {
     sourceFilename: string,
     contentType: string,
     signal: AbortSignal,
-    expectedIdentity?: ZipSourceIdentity,
+    expectedIdentity?: FileIdentity,
   ): Promise<PreparedArtifact> {
     const before = await inspectInput(sourcePath);
     if (before.kind !== "file") {
@@ -188,7 +186,7 @@ export class NodeArtifactPreparer implements ArtifactPreparer {
     }
     if (
       expectedIdentity !== undefined &&
-      !matchesZipSourceIdentity(expectedIdentity, before)
+      !fileIdentitiesMatch(expectedIdentity, before)
     ) {
       throw artifactInputError(
         "SOURCE_CHANGED",
@@ -208,7 +206,10 @@ export class NodeArtifactPreparer implements ArtifactPreparer {
         await this.#openFile(sourcePath, flags),
       );
       const openedStats = await managedHandle.handle.stat({ bigint: true });
-      if (!openedStats.isFile() || !sameStatsIdentity(before, openedStats)) {
+      if (
+        !openedStats.isFile() ||
+        !fileIdentityMatchesStats(before, openedStats)
+      ) {
         throw artifactInputError(
           "SOURCE_CHANGED",
           "The artifact changed before it could be opened.",
@@ -223,7 +224,10 @@ export class NodeArtifactPreparer implements ArtifactPreparer {
         signal,
       );
       const finalStats = await managedHandle.handle.stat({ bigint: true });
-      if (!finalStats.isFile() || !sameStatsIdentity(before, finalStats)) {
+      if (
+        !finalStats.isFile() ||
+        !fileIdentityMatchesStats(before, finalStats)
+      ) {
         throw artifactInputError(
           "SOURCE_CHANGED",
           "The artifact changed while it was being prepared.",
@@ -253,7 +257,6 @@ export class NodeArtifactPreparer implements ArtifactPreparer {
     let disposed = false;
     return {
       file,
-      sourceFilename,
       async dispose() {
         if (disposed) {
           return;
@@ -267,11 +270,7 @@ export class NodeArtifactPreparer implements ArtifactPreparer {
 
 type InspectedInput = {
   kind: "directory" | "file";
-  device: bigint;
-  inode: bigint;
-  size: bigint;
-  modifiedNanoseconds: bigint;
-};
+} & FileIdentity;
 
 async function inspectInput(sourcePath: string): Promise<InspectedInput> {
   let stats;
@@ -299,23 +298,8 @@ async function inspectInput(sourcePath: string): Promise<InspectedInput> {
   }
   return {
     kind,
-    device: stats.dev,
-    inode: stats.ino,
-    size: stats.size,
-    modifiedNanoseconds: stats.mtimeNs,
+    ...snapshotFileIdentity(stats),
   };
-}
-
-function sameStatsIdentity(
-  expected: InspectedInput,
-  actual: BigIntStats,
-): boolean {
-  return (
-    expected.device === actual.dev &&
-    expected.inode === actual.ino &&
-    expected.size === actual.size &&
-    expected.modifiedNanoseconds === actual.mtimeNs
-  );
 }
 
 async function disposeAll(
@@ -338,17 +322,4 @@ async function disposeAll(
   if (failures.length > 1) {
     throw new AggregateError(failures, "Artifact cleanup failed");
   }
-}
-
-export function artifactPreparationError(error: unknown): CliError {
-  if (error instanceof CliError) {
-    return error;
-  }
-  return new CliError(
-    1,
-    "ARTIFACT_PREPARATION_FAILED",
-    "The artifact could not be prepared.",
-    {},
-    { cause: error },
-  );
 }

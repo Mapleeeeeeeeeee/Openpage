@@ -209,6 +209,7 @@ export class ArtifactEntryManifest {
     { kind: ArtifactEntryKind; relativePath: string }
   >();
   readonly #canonicalPaths = new Map<string, string>();
+  readonly #ancestorKeys = new Set<string>();
   #hasRootIndex = false;
 
   constructor(limits?: ArtifactPathLimits) {
@@ -258,13 +259,11 @@ export class ArtifactEntryManifest {
     }
 
     if (kind === "file") {
-      for (const existingKey of this.#entriesByKey.keys()) {
-        if (existingKey.startsWith(`${entryKey}/`)) {
-          throw new ArtifactPolicyError(
-            "invalid",
-            "Archive file conflicts with an existing directory path",
-          );
-        }
+      if (this.#ancestorKeys.has(entryKey)) {
+        throw new ArtifactPolicyError(
+          "invalid",
+          "Archive file conflicts with an existing directory path",
+        );
       }
       this.#hasRootIndex ||= validatedPath.relativePath === "index.html";
     }
@@ -276,6 +275,9 @@ export class ArtifactEntryManifest {
       kind,
       relativePath: validatedPath.relativePath,
     });
+    for (const prefix of prefixes) {
+      this.#ancestorKeys.add(canonicalKey(prefix));
+    }
     return validatedPath;
   }
 

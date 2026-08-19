@@ -43,6 +43,25 @@ describe("OpenAPI document", () => {
       expect.arrayContaining(["code", "details", "message"]),
     );
     expect(errorObject.required).toHaveLength(3);
+
+    expect(
+      readErrorCodeEnum(document, "/api/sites/{siteId}", "get", "404"),
+    ).toEqual(["SITE_NOT_FOUND"]);
+    expect(
+      readErrorCodeEnum(
+        document,
+        "/api/sites/{siteId}/deployments",
+        "post",
+        "409",
+      ),
+    ).toEqual([
+      "SITE_EXPIRED",
+      "STALE_DEPLOYMENT",
+      "SYSTEM_SITE_IMMUTABLE",
+    ]);
+    expect(
+      readErrorCodeEnum(document, "/api/sites", "post", "409"),
+    ).toEqual(["SLUG_CONFLICT"]);
   });
 
   it("documents streaming uploads as required binary multipart without changing the handler", async () => {
@@ -96,6 +115,20 @@ function readOperation(
   const paths = readObject(document.paths);
   const pathItem = readObject(paths[routePath]);
   return readObject(pathItem[method]);
+}
+
+function readErrorCodeEnum(
+  document: OpenApiDocument,
+  routePath: string,
+  method: string,
+  status: string,
+): unknown {
+  const response = readObject(readResponses(document, routePath, method)[status]);
+  const content = readObject(response.content);
+  const schema = readObject(readObject(content["application/json"]).schema);
+  const error = readObject(readObject(schema.properties).error);
+  const code = readObject(readObject(error.properties).code);
+  return code.enum;
 }
 
 function readResponses(

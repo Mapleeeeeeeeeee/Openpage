@@ -12,10 +12,11 @@ import {
   createDeploymentRoute,
   createSiteRoute,
   deleteSiteRoute,
-  errorResponseSchema,
+  errorStatusForRoute,
   getSiteRoute,
   listSitesRoute,
   restoreSiteRoute,
+  responseSchemaForStatus,
   rollbackSiteRoute,
   siteDetailResponseSchema,
   siteListResponseSchema,
@@ -207,7 +208,7 @@ export class SiteApiClient implements SiteApi {
   public async deleteSite(siteId: string): Promise<void> {
     await this.#request(
       deleteSiteRoute,
-      undefinedResponseSchema,
+      deleteSiteRoute.success.schema,
       (fetchTransport) =>
         generatedDeleteSite(siteId, undefined, fetchTransport),
     );
@@ -239,7 +240,7 @@ export class SiteApiClient implements SiteApi {
       return parseCanonicalResponse(response.status, response.data, schema);
     }
     if (isDocumentedErrorStatus(contract, response.status)) {
-      throw parseDocumentedApiError(response.status, response.data);
+      throw parseDocumentedApiError(contract, response.status, response.data);
     }
     throw malformedResponseError(
       response.status,
@@ -285,12 +286,23 @@ function parseCanonicalResponse<T>(
   return parsed.data;
 }
 
-function parseDocumentedApiError(status: number, data: unknown): ApiError {
-  const parsed = errorResponseSchema.safeParse(data);
+function parseDocumentedApiError(
+  contract: ManagementRouteContract,
+  status: number,
+  data: unknown,
+): ApiError {
+  const parsed = responseSchemaForStatus(contract, status).safeParse(data);
   if (!parsed.success) {
     return malformedResponseError(status, parsed.error);
   }
-  return documentedApiError(status, parsed.data);
+  const response = parsed.data as ErrorResponse;
+  if (errorStatusForRoute(contract, response.error.code) !== status) {
+    return malformedResponseError(
+      status,
+      new Error("Error code does not match the operation's HTTP status"),
+    );
+  }
+  return documentedApiError(status, response);
 }
 
 function documentedApiError(status: number, response: ErrorResponse): ApiError {
@@ -305,16 +317,5 @@ function documentedApiError(status: number, response: ErrorResponse): ApiError {
 function malformedResponseError(status: number, cause: unknown): ApiError {
   return new ApiError(MALFORMED_RESPONSE_MESSAGE, status, null, {}, { cause });
 }
-
-const undefinedResponseSchema: ResponseSchema<void> = {
-  safeParse(input: unknown) {
-    return input === undefined
-      ? { success: true, data: undefined }
-      : {
-          success: false,
-          error: new TypeError("Expected an empty response"),
-        };
-  },
-};
 
 export const siteApi: SiteApi = new SiteApiClient();

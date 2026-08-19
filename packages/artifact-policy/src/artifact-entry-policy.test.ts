@@ -171,6 +171,39 @@ describe("artifact manifest", () => {
       "ZIP archive must contain index.html at its root",
     );
   });
+
+  it("validates a large flat manifest without scanning prior entries for descendants", () => {
+    const originalKeys = Map.prototype.keys;
+    let iteratorSteps = 0;
+    Map.prototype.keys = function trackedKeys<TKey, TValue>(
+      this: Map<TKey, TValue>,
+    ): MapIterator<TKey> {
+      const iterator = originalKeys.call(this) as MapIterator<TKey>;
+      return {
+        next(): IteratorResult<TKey> {
+          iteratorSteps += 1;
+          return iterator.next();
+        },
+        [Symbol.iterator]() {
+          return this;
+        },
+        [Symbol.dispose]() {
+          iterator[Symbol.dispose]();
+        },
+      } as MapIterator<TKey>;
+    };
+
+    try {
+      const manifest = new ArtifactEntryManifest();
+      manifest.register("index.html", "file");
+      for (let index = 0; index < 10_000; index += 1) {
+        manifest.register(`asset-${index}.js`, "file");
+      }
+      expect(iteratorSteps).toBeLessThan(20_000);
+    } finally {
+      Map.prototype.keys = originalKeys;
+    }
+  });
 });
 
 describe("ZIP entry metadata", () => {

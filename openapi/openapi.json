@@ -207,16 +207,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -558,17 +548,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -620,17 +600,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SLUG_CONFLICT"
                           ],
                           "type": "string"
                         },
@@ -682,17 +652,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "LIMIT_EXCEEDED"
                           ],
                           "type": "string"
                         },
@@ -744,17 +704,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_ARTIFACT"
                           ],
                           "type": "string"
                         },
@@ -806,16 +756,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -1124,17 +1064,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -1186,17 +1116,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SITE_NOT_FOUND"
                           ],
                           "type": "string"
                         },
@@ -1248,16 +1168,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -1332,17 +1242,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -1394,17 +1294,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SITE_NOT_FOUND"
                           ],
                           "type": "string"
                         },
@@ -1456,17 +1346,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SYSTEM_SITE_IMMUTABLE"
                           ],
                           "type": "string"
                         },
@@ -1518,16 +1398,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -1835,17 +1705,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -1897,17 +1757,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SITE_NOT_FOUND"
                           ],
                           "type": "string"
                         },
@@ -1959,16 +1809,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -2315,17 +2155,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -2377,17 +2207,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SITE_NOT_FOUND"
                           ],
                           "type": "string"
                         },
@@ -2439,17 +2259,9 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
                             "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
                             "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SYSTEM_SITE_IMMUTABLE"
                           ],
                           "type": "string"
                         },
@@ -2501,17 +2313,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "LIMIT_EXCEEDED"
                           ],
                           "type": "string"
                         },
@@ -2563,17 +2365,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_ARTIFACT"
                           ],
                           "type": "string"
                         },
@@ -2625,16 +2417,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -2944,17 +2726,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -3006,17 +2778,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SITE_NOT_FOUND"
                           ],
                           "type": "string"
                         },
@@ -3068,17 +2830,8 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
                             "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SYSTEM_SITE_IMMUTABLE"
                           ],
                           "type": "string"
                         },
@@ -3130,16 +2883,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -3496,17 +3239,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -3558,17 +3291,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SITE_NOT_FOUND"
                           ],
                           "type": "string"
                         },
@@ -3620,17 +3343,8 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
                             "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SYSTEM_SITE_IMMUTABLE"
                           ],
                           "type": "string"
                         },
@@ -3682,16 +3396,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -4021,17 +3725,7 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "INVALID_INPUT"
                           ],
                           "type": "string"
                         },
@@ -4083,17 +3777,8 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
                             "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "DEPLOYMENT_NOT_FOUND"
                           ],
                           "type": "string"
                         },
@@ -4145,17 +3830,8 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
                             "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
-                            "INTERNAL_ERROR"
+                            "SYSTEM_SITE_IMMUTABLE"
                           ],
                           "type": "string"
                         },
@@ -4207,16 +3883,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"
@@ -4298,16 +3964,6 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "INVALID_INPUT",
-                            "SLUG_CONFLICT",
-                            "SITE_NOT_FOUND",
-                            "SITE_EXPIRED",
-                            "SITE_NOT_EXPIRED",
-                            "SYSTEM_SITE_IMMUTABLE",
-                            "DEPLOYMENT_NOT_FOUND",
-                            "STALE_DEPLOYMENT",
-                            "LIMIT_EXCEEDED",
-                            "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
                           ],
                           "type": "string"

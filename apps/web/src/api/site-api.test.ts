@@ -281,6 +281,54 @@ describe("SiteApiClient", () => {
     });
   });
 
+  it("rejects an error code paired with another operation's status", async () => {
+    const client = new SiteApiClient(
+      "",
+      responseFetch(
+        jsonResponse(
+          {
+            error: {
+              code: "SITE_EXPIRED",
+              message: "This code is not valid when creating a Site",
+              details: {},
+            },
+          },
+          409,
+        ),
+      ),
+    );
+
+    const error = await client
+      .createSite({
+        name: "Handbook",
+        slug: "handbook",
+        artifact: new File(["html"], "index.html"),
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({
+      status: 409,
+      message: MALFORMED_RESPONSE_MESSAGE,
+      code: null,
+    });
+  });
+
+  it("rejects an Artifact URL that does not canonically identify its slug", async () => {
+    const malformedSite = siteSummary({
+      artifactUrl: "https://pages.example/s/other/?preview=1",
+    });
+    const client = new SiteApiClient(
+      "",
+      responseFetch(jsonResponse({ sites: [malformedSite] })),
+    );
+
+    await expect(client.listSites()).rejects.toMatchObject({
+      status: 200,
+      message: MALFORMED_RESPONSE_MESSAGE,
+      code: null,
+    });
+  });
+
   it.each([
     [413, "LIMIT_EXCEEDED"],
     [422, "INVALID_ARTIFACT"],

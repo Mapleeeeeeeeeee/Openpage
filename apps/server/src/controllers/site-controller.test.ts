@@ -508,6 +508,59 @@ describe("management API", () => {
     await app.close();
   });
 
+  it("rejects terminal controls in new Site names and deployment labels", async () => {
+    const services = createServices();
+    const app = await createApp(services);
+
+    const createResponse = await app.inject({
+      method: "POST",
+      url: "/api/sites",
+      ...multipartPayload([
+        { type: "field", name: "name", value: "Report\u001b]8;;bad" },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "index.html",
+          value: "<h1>Report</h1>",
+        },
+      ]),
+    });
+    const publishResponse = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/deployments`,
+      ...multipartPayload([
+        {
+          type: "field",
+          name: "expectedActiveDeploymentId",
+          value: DEPLOYMENT_ID,
+        },
+        { type: "field", name: "label", value: "release\u009b31m" },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "index.html",
+          value: "<h1>Updated</h1>",
+        },
+      ]),
+    });
+
+    for (const response of [createResponse, publishResponse]) {
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: {
+          code: "INVALID_INPUT",
+          message: "Request input is invalid",
+          details: {},
+        },
+      });
+    }
+    expect(services.publishingService.createSite).not.toHaveBeenCalled();
+    expect(
+      services.publishingService.publishDeployment,
+    ).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it.each([
     {
       name: "contradictory retention fields",
@@ -1048,6 +1101,31 @@ describe("management API", () => {
     });
     expect(response.body).not.toContain("/secret/database.sqlite");
     expect(response.body).not.toContain("stack");
+    await app.close();
+  });
+
+  it("turns a non-canonical service response into the route's internal error", async () => {
+    const services = createServices();
+    services.queryService.getSite.mockReturnValueOnce({
+      ...siteDetail,
+      artifactUrl: "file:///s/design-review/",
+    });
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/sites/${SITE_ID}`,
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Internal server error",
+        details: {},
+      },
+    });
+    expect(response.body).not.toContain("file:");
     await app.close();
   });
 });

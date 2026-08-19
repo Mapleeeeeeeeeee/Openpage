@@ -150,6 +150,21 @@ describe("management route contracts", () => {
       successSchema,
     );
     expect(errorStatusForRoute(contract, "INVALID_INPUT")).toBe(400);
+    expect(
+      responseSchemaForStatus(contract, 400).safeParse({
+        error: { code: "INVALID_INPUT", message: "Invalid", details: {} },
+      }).success,
+    ).toBe(true);
+    expect(
+      responseSchemaForStatus(contract, 400).safeParse({
+        error: { code: "INTERNAL_ERROR", message: "Wrong status", details: {} },
+      }).success,
+    ).toBe(false);
+    expect(
+      responseSchemaForStatus(contract, 500).safeParse({
+        error: { code: "INTERNAL_ERROR", message: "Failed", details: {} },
+      }).success,
+    ).toBe(true);
     expect(() => responseSchemaForStatus(contract, 201)).toThrowError(
       "Operation 'contractTest' does not declare HTTP 201",
     );

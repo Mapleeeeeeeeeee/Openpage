@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   DEFAULT_SITE_RETENTION_DAYS,
-  deploymentLabelSchema,
+  deploymentLabelInputSchema,
   retentionPolicySchema,
   type RetentionPolicy,
   type SiteDetailResponse,
@@ -350,5 +350,5 @@ export class PublishingService {
 }
 
 function normalizeLabel(label: string | undefined): string | null {
-  return label === undefined ? null : deploymentLabelSchema.parse(label);
+  return label === undefined ? null : deploymentLabelInputSchema.parse(label);
 }

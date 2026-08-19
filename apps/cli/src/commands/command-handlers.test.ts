@@ -240,6 +240,41 @@ describe("remote command handlers", () => {
     });
   });
 
+  it("keeps terminal controls out of human list, show, and history output", async () => {
+    const pageApi = fakePageApi();
+    const unsafeDetail = detail({
+      name: "Report\u001b]8;;https://evil.test\u0007link",
+      deployments: detail().deployments.map((deployment, index) =>
+        index === 0
+          ? { ...deployment, label: "release\u009b31m" }
+          : deployment,
+      ),
+    });
+    vi.mocked(pageApi.listSites).mockResolvedValue({
+      sites: [
+        {
+          ...summary(),
+          name: unsafeDetail.name,
+        },
+      ],
+    });
+    vi.mocked(pageApi.resolveSite).mockResolvedValue(unsafeDetail);
+    const handlers = createCommandHandlers({ pageApiFactory: () => pageApi });
+    const target = { kind: "site-id" as const, siteId: SITE_ID };
+
+    const humanOutput = [
+      ...(await handlers.list(context())).humanLines,
+      ...(await handlers.show({ ...context(), target })).humanLines,
+      ...(await handlers.history({ ...context(), target })).humanLines,
+    ].join("\n");
+
+    expect(humanOutput).not.toMatch(
+      /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u,
+    );
+    expect(humanOutput).toContain("Report�]8;;https://evil.test�link");
+    expect(humanOutput).toContain("release�31m");
+  });
+
   it("rolls back by immutable deployment ID without creating a version", async () => {
     const pageApi = fakePageApi();
     const handlers = createCommandHandlers({ pageApiFactory: () => pageApi });
@@ -372,7 +407,6 @@ function preparer(prepared: PreparedArtifact): ArtifactPreparer {
 function preparedArtifact(): PreparedArtifact {
   return {
     file: new File(["<h1>Report</h1>"], "report.html"),
-    sourceFilename: "report.html",
     dispose: vi.fn().mockResolvedValue(undefined),
   };
 }
