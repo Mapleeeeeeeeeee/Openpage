@@ -41,10 +41,14 @@ describe("SiteApiClient", () => {
   });
 
   it("parses the documented list response", async () => {
-    const fetchTransport = responseFetch(jsonResponse({ sites: [siteSummary()] }));
+    const fetchTransport = responseFetch(
+      jsonResponse({ sites: [siteSummary()] }),
+    );
     const client = new SiteApiClient("http://localhost:3000/", fetchTransport);
 
-    await expect(client.listSites()).resolves.toEqual({ sites: [siteSummary()] });
+    await expect(client.listSites()).resolves.toEqual({
+      sites: [siteSummary()],
+    });
     expect(fetchTransport).toHaveBeenCalledWith(
       "http://localhost:3000/api/sites",
       undefined,
@@ -81,7 +85,7 @@ describe("SiteApiClient", () => {
     const artifact = new File(["updated"], "updated.html");
 
     await client.getSite(SITE_ID);
-    await client.publishDeployment(SITE_ID, artifact);
+    await client.publishDeployment(SITE_ID, artifact, FIRST_DEPLOYMENT_ID);
     await client.rollback(SITE_ID, FIRST_DEPLOYMENT_ID);
     await client.updateRetention(SITE_ID, { mode: "finite", days: 30 });
     await client.restore(SITE_ID);
@@ -92,6 +96,9 @@ describe("SiteApiClient", () => {
       `/api/sites/${SITE_ID}/deployments`,
     );
     expect((publishInit?.body as FormData).get("artifact")).toBe(artifact);
+    expect(
+      (publishInit?.body as FormData).get("expectedActiveDeploymentId"),
+    ).toBe(FIRST_DEPLOYMENT_ID);
     const rollbackInit = fetchTransport.mock.calls[2]?.[1];
     expect(fetchTransport.mock.calls[2]?.[0]).toBe(
       `/api/sites/${SITE_ID}/rollback`,
@@ -116,14 +123,18 @@ describe("SiteApiClient", () => {
   });
 
   it("sends a forever retention policy without inventing a days field", async () => {
-    const fetchTransport = responseFetch(jsonResponse(siteDetail({
-      retention: { mode: "forever" },
-      lifecycle: {
-        status: "active",
-        lastActivityAt: "2026-08-16T08:30:00.000Z",
-        expiresAt: null,
-      },
-    })));
+    const fetchTransport = responseFetch(
+      jsonResponse(
+        siteDetail({
+          retention: { mode: "forever" },
+          lifecycle: {
+            status: "active",
+            lastActivityAt: "2026-08-16T08:30:00.000Z",
+            expiresAt: null,
+          },
+        }),
+      ),
+    );
     const client = new SiteApiClient("", fetchTransport);
 
     const response = await client.updateRetention(SITE_ID, { mode: "forever" });
@@ -135,12 +146,18 @@ describe("SiteApiClient", () => {
   });
 
   it.each([
-    ["retention", (client: SiteApiClient) => client.updateRetention(SITE_ID, { mode: "finite", days: 30 })],
+    [
+      "retention",
+      (client: SiteApiClient) =>
+        client.updateRetention(SITE_ID, { mode: "finite", days: 30 }),
+    ],
     ["restore", (client: SiteApiClient) => client.restore(SITE_ID)],
   ])("rejects a malformed %s success response", async (_operation, request) => {
     const client = new SiteApiClient(
       "",
-      responseFetch(jsonResponse({ ...siteDetail(), lifecycle: { status: "active" } })),
+      responseFetch(
+        jsonResponse({ ...siteDetail(), lifecycle: { status: "active" } }),
+      ),
     );
 
     const error = await request(client).catch((caught: unknown) => caught);
@@ -191,14 +208,18 @@ describe("SiteApiClient", () => {
   it.each([
     ["invalid JSON", new Response("not-json", { status: 200 })],
     ["invalid success schema", jsonResponse({ sites: [{ id: "not-a-uuid" }] })],
-    ["invalid error schema", jsonResponse({ message: "missing envelope" }, 500)],
+    [
+      "invalid error schema",
+      jsonResponse({ message: "missing envelope" }, 500),
+    ],
     ["unexpected delete status", new Response(null, { status: 200 })],
   ])("preserves the parse cause for %s", async (_case, response) => {
     const client = new SiteApiClient("", responseFetch(response));
 
-    const error = await (_case === "unexpected delete status"
-      ? client.deleteSite(SITE_ID)
-      : client.listSites()
+    const error = await (
+      _case === "unexpected delete status"
+        ? client.deleteSite(SITE_ID)
+        : client.listSites()
     ).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(ApiError);

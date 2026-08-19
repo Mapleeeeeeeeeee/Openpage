@@ -140,6 +140,7 @@ describe("site retention lifecycle journeys", () => {
         error: {
           code: "INVALID_INPUT",
           message: "Request input is invalid",
+          details: {},
         },
       });
     }
@@ -158,14 +159,15 @@ describe("site retention lifecycle journeys", () => {
       expiresAt: null,
     });
 
-    const systemSite = await harness.application.publishingService.createSystemSite({
-      name: "System retention fixture",
-      slug: "system-retention-fixture",
-      upload: {
-        filename: "index.html",
-        stream: Readable.from("<!doctype html><p>system-forever</p>"),
-      },
-    });
+    const systemSite =
+      await harness.application.publishingService.createSystemSite({
+        name: "System retention fixture",
+        slug: "system-retention-fixture",
+        upload: {
+          filename: "index.html",
+          stream: Readable.from("<!doctype html><p>system-forever</p>"),
+        },
+      });
     expect(systemSite).toMatchObject({
       isSystem: true,
       retention: { mode: "forever" },
@@ -177,11 +179,13 @@ describe("site retention lifecycle journeys", () => {
     });
 
     harness.clock.set("2036-08-16T02:00:00.000Z");
-    await expect(harness.application.retentionService.sweep()).resolves.toEqual({
-      expiredSites: 0,
-      purgedSites: 0,
-      artifactCleanupFailures: 0,
-    });
+    await expect(harness.application.retentionService.sweep()).resolves.toEqual(
+      {
+        expiredSites: 0,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      },
+    );
     expect((await getSite(harness, created.id)).lifecycle).toEqual(
       forever.lifecycle,
     );
@@ -204,11 +208,7 @@ describe("site retention lifecycle journeys", () => {
           '<svg xmlns="http://www.w3.org/2000/svg"><text>nested-logo</text></svg>',
       },
     ]);
-    const created = await createZipSite(
-      harness,
-      "retention-access",
-      archive,
-    );
+    const created = await createZipSite(harness, "retention-access", archive);
     const unslashedUrl = created.artifactUrl.slice(0, -1);
     const assetUrl = new URL("assets/logo.svg", created.artifactUrl);
 
@@ -232,9 +232,7 @@ describe("site retention lifecycle journeys", () => {
       { method: "HEAD", redirect: "manual" },
     );
     expect(redirectHead.status).toBe(308);
-    expect(redirectHead.headers.get("location")).toBe(
-      "/s/retention-access/",
-    );
+    expect(redirectHead.headers.get("location")).toBe("/s/retention-access/");
     expect(await redirectHead.text()).toBe("");
     await expectActiveLifecycle(
       harness,
@@ -326,7 +324,10 @@ describe("site retention lifecycle journeys", () => {
       harness,
       created.id,
       createZip([
-        { name: "index.html", content: "<!doctype html><p>expiry-version-two</p>" },
+        {
+          name: "index.html",
+          content: "<!doctype html><p>expiry-version-two</p>",
+        },
         { name: "assets/data.json", content: '{"version":2}' },
       ]),
     );
@@ -344,11 +345,13 @@ describe("site retention lifecycle journeys", () => {
     });
 
     harness.clock.set("2026-08-17T00:20:00.000Z");
-    await expect(harness.application.retentionService.sweep()).resolves.toEqual({
-      expiredSites: 1,
-      purgedSites: 0,
-      artifactCleanupFailures: 0,
-    });
+    await expect(harness.application.retentionService.sweep()).resolves.toEqual(
+      {
+        expiredSites: 1,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      },
+    );
 
     const expired = await getSite(harness, created.id);
     expect(expired.lifecycle).toEqual({
@@ -359,6 +362,14 @@ describe("site retention lifecycle journeys", () => {
     });
     expect(expired.activeDeploymentId).toBe(updated.activeDeploymentId);
     expect(expired.deployments).toEqual(updated.deployments);
+
+    const resolvedBySlugResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites/by-slug/${created.slug}`,
+    );
+    expect(resolvedBySlugResponse.status).toBe(200);
+    expect(
+      siteDetailResponseSchema.parse(await resolvedBySlugResponse.json()),
+    ).toEqual(expired);
 
     const activeDeploymentDirectory = path.join(
       harness.dataDirectory,
@@ -375,11 +386,17 @@ describe("site retention lifecycle journeys", () => {
     expect((await stat(activeDeploymentDirectory)).isDirectory()).toBe(true);
     expect((await stat(inactiveDeploymentDirectory)).isDirectory()).toBe(true);
     expect(
-      await readFile(path.join(inactiveDeploymentDirectory, "index.html"), "utf8"),
+      await readFile(
+        path.join(inactiveDeploymentDirectory, "index.html"),
+        "utf8",
+      ),
     ).toBe("<!doctype html><p>expiry-version-one</p>");
-    expect(await readFile(path.join(activeDeploymentDirectory, "index.html"), "utf8")).toBe(
-      "<!doctype html><p>expiry-version-two</p>",
-    );
+    expect(
+      await readFile(
+        path.join(activeDeploymentDirectory, "index.html"),
+        "utf8",
+      ),
+    ).toBe("<!doctype html><p>expiry-version-two</p>");
     expect(
       await readFile(
         path.join(activeDeploymentDirectory, "assets", "data.json"),
@@ -413,11 +430,17 @@ describe("site retention lifecycle journeys", () => {
     expect((await stat(activeDeploymentDirectory)).isDirectory()).toBe(true);
     expect((await stat(inactiveDeploymentDirectory)).isDirectory()).toBe(true);
     expect(
-      await readFile(path.join(inactiveDeploymentDirectory, "index.html"), "utf8"),
+      await readFile(
+        path.join(inactiveDeploymentDirectory, "index.html"),
+        "utf8",
+      ),
     ).toBe("<!doctype html><p>expiry-version-one</p>");
-    expect(await readFile(path.join(activeDeploymentDirectory, "index.html"), "utf8")).toBe(
-      "<!doctype html><p>expiry-version-two</p>",
-    );
+    expect(
+      await readFile(
+        path.join(activeDeploymentDirectory, "index.html"),
+        "utf8",
+      ),
+    ).toBe("<!doctype html><p>expiry-version-two</p>");
     expect(
       await readFile(
         path.join(activeDeploymentDirectory, "assets", "data.json"),
@@ -460,11 +483,13 @@ describe("site retention lifecycle journeys", () => {
     }
 
     harness.clock.set("2026-08-17T00:10:00.000Z");
-    await expect(harness.application.retentionService.sweep()).resolves.toEqual({
-      expiredSites: 3,
-      purgedSites: 0,
-      artifactCleanupFailures: 0,
-    });
+    await expect(harness.application.retentionService.sweep()).resolves.toEqual(
+      {
+        expiredSites: 3,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      },
+    );
     const equalityExpired = await getSite(harness, equality.id);
     const elapsedExpired = await getSite(harness, elapsed.id);
     expect(equalityExpired.lifecycle).toEqual({
@@ -499,7 +524,9 @@ describe("site retention lifecycle journeys", () => {
       { method: "POST" },
     );
     expect(restoreResponse.status).toBe(200);
-    const restored = siteDetailResponseSchema.parse(await restoreResponse.json());
+    const restored = siteDetailResponseSchema.parse(
+      await restoreResponse.json(),
+    );
     expect(restored.artifactUrl).toBe(restorable.artifactUrl);
     expect(restored.activeDeploymentId).toBe(
       restorableWithHistory.activeDeploymentId,
@@ -548,16 +575,20 @@ describe("site retention lifecycle journeys", () => {
       elapsedFilesBeforeFailedRestore,
     );
 
-    await expect(harness.application.retentionService.sweep()).resolves.toEqual({
-      expiredSites: 0,
-      purgedSites: 2,
-      artifactCleanupFailures: 0,
-    });
+    await expect(harness.application.retentionService.sweep()).resolves.toEqual(
+      {
+        expiredSites: 0,
+        purgedSites: 2,
+        artifactCleanupFailures: 0,
+      },
+    );
     await expectSiteNotFound(harness, equality.id);
     await expectSiteNotFound(harness, elapsed.id);
     await expectSiteDirectory(harness, equality.id, false);
     await expectSiteDirectory(harness, elapsed.id, false);
-    expect((await getSite(harness, restored.id)).lifecycle.status).toBe("active");
+    expect((await getSite(harness, restored.id)).lifecycle.status).toBe(
+      "active",
+    );
   });
 
   it("Journey 5 permanently deletes metadata, history, and files and permits an unrelated site at the same slug", async () => {
@@ -573,7 +604,10 @@ describe("site retention lifecycle journeys", () => {
       harness,
       created.id,
       createZip([
-        { name: "index.html", content: "<!doctype html><p>deleted-version-two</p>" },
+        {
+          name: "index.html",
+          content: "<!doctype html><p>deleted-version-two</p>",
+        },
         { name: "assets/old.json", content: '{"old":true}' },
       ]),
     );
@@ -583,26 +617,34 @@ describe("site retention lifecycle journeys", () => {
     harness.clock.set("2026-08-16T00:10:00.000Z");
     await patchRetention(harness, created.id, { mode: "finite", days: 1 });
     harness.clock.set("2026-08-17T00:10:00.000Z");
-    await expect(harness.application.retentionService.sweep()).resolves.toEqual({
-      expiredSites: 1,
-      purgedSites: 0,
-      artifactCleanupFailures: 0,
-    });
+    await expect(harness.application.retentionService.sweep()).resolves.toEqual(
+      {
+        expiredSites: 1,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      },
+    );
 
     harness.clock.set("2026-08-20T00:10:00.000Z");
-    await expect(harness.application.retentionService.sweep()).resolves.toEqual({
-      expiredSites: 0,
-      purgedSites: 1,
-      artifactCleanupFailures: 0,
-    });
+    await expect(harness.application.retentionService.sweep()).resolves.toEqual(
+      {
+        expiredSites: 0,
+        purgedSites: 1,
+        artifactCleanupFailures: 0,
+      },
+    );
 
     const listedAfterPurge = await listSites(harness);
     expect(listedAfterPurge.some((site) => site.id === created.id)).toBe(false);
     await expectSiteNotFound(harness, created.id);
     await expectSiteDirectory(harness, created.id, false);
     expect(databaseCount(harness, "sites", "id", created.id)).toBe(0);
-    expect(databaseCount(harness, "site_retention", "site_id", created.id)).toBe(0);
-    expect(databaseCount(harness, "deployments", "site_id", created.id)).toBe(0);
+    expect(
+      databaseCount(harness, "site_retention", "site_id", created.id),
+    ).toBe(0);
+    expect(databaseCount(harness, "deployments", "site_id", created.id)).toBe(
+      0,
+    );
 
     for (const url of [
       updated.artifactUrl,
@@ -629,9 +671,9 @@ describe("site retention lifecycle journeys", () => {
     expect(recreated.deployments.map(({ id }) => id)).not.toEqual(
       deletedDeploymentIds,
     );
-    expect((await listSites(harness)).filter((site) => site.slug === recreated.slug)).toEqual([
-      expect.objectContaining({ id: recreated.id }),
-    ]);
+    expect(
+      (await listSites(harness)).filter((site) => site.slug === recreated.slug),
+    ).toEqual([expect.objectContaining({ id: recreated.id })]);
     const recreatedArtifact = await fetch(
       artifactRequestUrl(harness, recreated.artifactUrl),
     );
@@ -741,11 +783,7 @@ async function createSite(
   const form = new FormData();
   form.append("name", `Site ${slug}`);
   form.append("slug", slug);
-  form.append(
-    "artifact",
-    new Blob([Uint8Array.from(content)]),
-    filename,
-  );
+  form.append("artifact", new Blob([Uint8Array.from(content)]), filename);
   const response = await fetch(`${harness.managementBaseUrl}/api/sites`, {
     method: "POST",
     body: form,
@@ -786,11 +824,12 @@ async function publish(
   content: Buffer,
 ): Promise<SiteDetailResponse> {
   const form = new FormData();
-  form.append(
-    "artifact",
-    new Blob([Uint8Array.from(content)]),
-    filename,
-  );
+  const current = harness.application.repository.findDetailById(siteId);
+  if (current === null) {
+    throw new Error(`Test site '${siteId}' was not found before publish`);
+  }
+  form.append("expectedActiveDeploymentId", current.activeDeploymentId);
+  form.append("artifact", new Blob([Uint8Array.from(content)]), filename);
   const response = await fetch(
     `${harness.managementBaseUrl}/api/sites/${siteId}/deployments`,
     { method: "POST", body: form },
@@ -900,11 +939,7 @@ async function snapshotSiteArtifacts(
   harness: RetentionHarness,
   siteId: string,
 ): Promise<Record<string, Buffer>> {
-  const siteDirectory = path.join(
-    harness.dataDirectory,
-    "artifacts",
-    siteId,
-  );
+  const siteDirectory = path.join(harness.dataDirectory, "artifacts", siteId);
   return await readArtifactFiles(siteDirectory, siteDirectory);
 }
 
@@ -923,7 +958,8 @@ async function readArtifactFiles(
       );
       continue;
     }
-    snapshot[path.relative(rootDirectory, entryPath)] = await readFile(entryPath);
+    snapshot[path.relative(rootDirectory, entryPath)] =
+      await readFile(entryPath);
   }
   return snapshot;
 }
@@ -984,9 +1020,15 @@ class InertSchedulerTimer implements SchedulerTimer {
 }
 
 class SilentRetentionLogger {
-  public warn(_context: Readonly<Record<string, unknown>>, _message: string): void {}
+  public warn(
+    _context: Readonly<Record<string, unknown>>,
+    _message: string,
+  ): void {}
 
-  public error(_context: Readonly<Record<string, unknown>>, _message: string): void {}
+  public error(
+    _context: Readonly<Record<string, unknown>>,
+    _message: string,
+  ): void {}
 }
 
 function createZip(entries: readonly ZipEntry[]): Buffer {

@@ -8,6 +8,7 @@ export const errorCodeSchema = z.enum([
   "SITE_NOT_EXPIRED",
   "SYSTEM_SITE_IMMUTABLE",
   "DEPLOYMENT_NOT_FOUND",
+  "STALE_DEPLOYMENT",
   "LIMIT_EXCEEDED",
   "INVALID_ARTIFACT",
   "INTERNAL_ERROR",
@@ -20,12 +21,16 @@ export const errorDetailsSchema = z.record(
   z.union([z.string(), z.number()]),
 );
 
-export const errorResponseSchema = z.object({
-  error: z.object({
-    code: errorCodeSchema,
-    message: z.string(),
-    details: errorDetailsSchema.optional(),
-  }),
-});
+export const errorResponseSchema = z
+  .object({
+    error: z
+      .object({
+        code: errorCodeSchema,
+        message: z.string(),
+        details: errorDetailsSchema,
+      })
+      .strict(),
+  })
+  .strict();
 
 export type ErrorResponse = z.infer<typeof errorResponseSchema>;

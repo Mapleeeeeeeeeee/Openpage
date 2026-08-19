@@ -28,6 +28,21 @@ describe("OpenAPI document", () => {
     expect(readOperation(document, "/health", "get").operationId).toBe(
       "getHealth",
     );
+    expect(
+      readOperation(document, "/api/sites/by-slug/{slug}", "get").operationId,
+    ).toBe("getSiteBySlug");
+
+    const listErrors = readObject(
+      readObject(readResponses(document, "/api/sites", "get")["500"]).content,
+    );
+    const errorEnvelope = readObject(
+      readObject(listErrors["application/json"]).schema,
+    );
+    const errorObject = readObject(readObject(errorEnvelope.properties).error);
+    expect(errorObject.required).toEqual(
+      expect.arrayContaining(["code", "details", "message"]),
+    );
+    expect(errorObject.required).toHaveLength(3);
   });
 
   it("documents streaming uploads as required binary multipart without changing the handler", async () => {
@@ -40,10 +55,27 @@ describe("OpenAPI document", () => {
     const schema = readObject(multipart.schema);
     const properties = readObject(schema.properties);
 
-    expect(schema.required).toEqual(["name", "slug", "artifact"]);
+    expect(schema.required).toEqual(["artifact"]);
     expect(properties.artifact).toEqual({ format: "binary", type: "string" });
     expect(readObject(properties.name).type).toBe("string");
     expect(readObject(properties.slug).type).toBe("string");
+    expect(readObject(properties.label).type).toBe("string");
+    expect(readObject(properties.retentionDays).type).toBe("string");
+    expect(readObject(properties.forever).enum).toEqual(["true"]);
+
+    const deploymentBody = readObject(
+      readOperation(document, "/api/sites/{siteId}/deployments", "post")
+        .requestBody,
+    );
+    const deploymentContent = readObject(deploymentBody.content);
+    const deploymentMultipart = readObject(
+      deploymentContent["multipart/form-data"],
+    );
+    const deploymentSchema = readObject(deploymentMultipart.schema);
+    expect(deploymentSchema.required).toEqual([
+      "expectedActiveDeploymentId",
+      "artifact",
+    ]);
   });
 
   it("serializes the same discovered routes to byte-identical JSON", async () => {

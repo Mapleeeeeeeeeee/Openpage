@@ -267,6 +267,7 @@ create_status="$(curl -sS -o "$create_body" -w '%{http_code}' \
   "$management_base_url/api/sites")"
 assert_status "$create_status" 201 "create HTML site"
 site_id="$(json_value "$create_body" id)"
+initial_deployment_id="$(json_value "$create_body" activeDeploymentId)"
 version_one_id="$(json_value "$create_body" deployments.0.id)"
 artifact_url="$(json_value "$create_body" artifactUrl)"
 [[ "$artifact_url" == "$artifact_public_base_url/s/acceptance-site/" ]] || fail "create response did not preserve the configured public artifact URL"
@@ -337,6 +338,7 @@ assert_contains "$artifact_body" acceptance-v1 "version 1 artifact"
 
 publish_body="$temporary_directory/publish.json"
 publish_status="$(curl -sS -o "$publish_body" -w '%{http_code}' \
+  -F "expectedActiveDeploymentId=$initial_deployment_id" \
   -F "artifact=@$fixture_directory/version-2.zip;type=application/zip" \
   "$management_base_url/api/sites/$site_id/deployments")"
 assert_status "$publish_status" 201 "publish version 2 ZIP"

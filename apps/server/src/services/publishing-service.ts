@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 
-import type { SiteDetailResponse } from "@static-html-publishing/contracts";
+import {
+  DEFAULT_SITE_RETENTION_DAYS,
+  deploymentLabelSchema,
+  retentionPolicySchema,
+  type RetentionPolicy,
+  type SiteDetailResponse,
+} from "@static-html-publishing/contracts";
 
 import {
   DeploymentNotFoundError,
@@ -9,11 +15,14 @@ import {
   SiteExpiredError,
   SiteNotFoundError,
   SlugConflictDomainError,
+  StaleDeploymentError,
   SystemSiteImmutableError,
 } from "../domain/errors.js";
 import type {
   CreateSiteInput,
+  CreateSystemSiteInput,
   IdGenerator,
+  PublishDeploymentInput,
   ServiceClock,
   ServiceLogger,
 } from "../domain/models.js";
@@ -44,6 +53,7 @@ export type PublishingServiceOptions = {
   idGenerator?: IdGenerator;
   logger?: ServiceLogger;
   mutationCoordinator?: DataMutationCoordinator;
+  defaultSiteRetentionDays?: number;
 };
 
 export class PublishingService {
@@ -54,6 +64,7 @@ export class PublishingService {
   readonly #idGenerator: IdGenerator;
   readonly #logger: ServiceLogger;
   readonly #mutationCoordinator: DataMutationCoordinator;
+  readonly #defaultRetentionPolicy: RetentionPolicy;
 
   public constructor(options: PublishingServiceOptions) {
     this.#repository = options.repository;
@@ -67,6 +78,10 @@ export class PublishingService {
     this.#logger = options.logger ?? console;
     this.#mutationCoordinator =
       options.mutationCoordinator ?? new InProcessDataMutationCoordinator();
+    this.#defaultRetentionPolicy = retentionPolicySchema.parse({
+      mode: "finite",
+      days: options.defaultSiteRetentionDays ?? DEFAULT_SITE_RETENTION_DAYS,
+    });
   }
 
   public async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
@@ -75,30 +90,43 @@ export class PublishingService {
     );
   }
 
-  public async createSystemSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
+  public async createSystemSite(
+    input: CreateSystemSiteInput,
+  ): Promise<SiteDetailResponse> {
     return await this.#mutationCoordinator.runExclusive(
       async () => await this.#createSite(input, true),
     );
   }
 
   async #createSite(
-    input: CreateSiteInput,
+    input: CreateSiteInput | CreateSystemSiteInput,
     isSystem: boolean,
   ): Promise<SiteDetailResponse> {
+    const label = "label" in input ? normalizeLabel(input.label) : null;
+    const retentionPolicy = isSystem
+      ? ({ mode: "forever" } as const)
+      : retentionPolicySchema.parse(
+          "retention" in input && input.retention !== undefined
+            ? input.retention
+            : this.#defaultRetentionPolicy,
+        );
     const prepared = await this.#prepareUpload(input.upload);
     const siteId = this.#idGenerator.generate();
     const deploymentId = this.#idGenerator.generate();
     const timestamp = this.#clock.now().toISOString();
+    const name = input.name ?? siteId;
+    const slug = input.slug ?? siteId;
 
     await this.#promote(prepared, siteId, deploymentId);
     try {
       const site = this.#repository.createWithInitialDeployment({
         siteId,
         deploymentId,
-        label: null,
-        name: input.name,
-        slug: input.slug,
+        label,
+        name,
+        slug,
         isSystem,
+        retentionPolicy,
         sourceKind: prepared.sourceKind,
         sourceFilename: prepared.sourceFilename,
         fileCount: prepared.fileCount,
@@ -110,7 +138,7 @@ export class PublishingService {
     } catch (error: unknown) {
       await this.#compensatePromotedDeployment(siteId, deploymentId);
       if (error instanceof RepositorySlugConflictError) {
-        throw new SlugConflictDomainError(input.slug);
+        throw new SlugConflictDomainError(slug);
       }
       throw error;
     } finally {
@@ -120,53 +148,98 @@ export class PublishingService {
 
   public async publishDeployment(
     siteId: string,
-    upload: UploadStream,
+    input: PublishDeploymentInput,
   ): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(async () => {
+    return await this.#mutationCoordinator.runExclusive(
+      async () => await this.#publishDeployment(siteId, input, false),
+    );
+  }
+
+  public async publishSystemDeployment(
+    siteId: string,
+    input: {
+      upload: UploadStream;
+      expectedActiveDeploymentId: string;
+    },
+  ): Promise<SiteDetailResponse> {
+    return await this.#mutationCoordinator.runExclusive(
+      async () =>
+        await this.#publishDeployment(
+          siteId,
+          {
+            upload: input.upload,
+            expectedActiveDeploymentId: input.expectedActiveDeploymentId,
+            force: true,
+          },
+          true,
+        ),
+    );
+  }
+
+  async #publishDeployment(
+    siteId: string,
+    input: PublishDeploymentInput,
+    isTrustedSystemMutation: boolean,
+  ): Promise<SiteDetailResponse> {
+    if (!this.#repository.exists(siteId)) {
+      throw new SiteNotFoundError(siteId);
+    }
+
+    const label = normalizeLabel(input.label);
+    const prepared = await this.#prepareUpload(input.upload);
+    const deploymentId = this.#idGenerator.generate();
+    const timestamp = this.#clock.now().toISOString();
+
+    await this.#promote(prepared, siteId, deploymentId);
+    try {
+      const result = this.#repository.addAndActivateDeployment({
+        siteId,
+        deploymentId,
+        label,
+        sourceKind: prepared.sourceKind,
+        sourceFilename: prepared.sourceFilename,
+        fileCount: prepared.fileCount,
+        totalBytes: prepared.totalBytes,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        expectedActiveDeploymentId: input.expectedActiveDeploymentId,
+        force: input.force,
+        trustedSystemMutation: isTrustedSystemMutation,
+      });
+      if (result.kind === "missing") {
+        throw new SiteNotFoundError(siteId);
+      }
+      if (result.kind === "expired") {
+        throw new SiteExpiredError(siteId);
+      }
+      if (result.kind === "system") {
+        throw new SystemSiteImmutableError(siteId);
+      }
+      if (result.kind === "conflict") {
+        throw new StaleDeploymentError(
+          siteId,
+          input.expectedActiveDeploymentId,
+          result.actualActiveDeploymentId,
+        );
+      }
+      return this.#queries.mapDetail(result.site);
+    } catch (error: unknown) {
+      await this.#compensatePromotedDeployment(siteId, deploymentId);
+      if (
+        error instanceof SiteNotFoundError ||
+        error instanceof SiteExpiredError ||
+        error instanceof SystemSiteImmutableError ||
+        error instanceof StaleDeploymentError
+      ) {
+        throw error;
+      }
       if (!this.#repository.exists(siteId)) {
         throw new SiteNotFoundError(siteId);
       }
-
-      const prepared = await this.#prepareUpload(upload);
-      const deploymentId = this.#idGenerator.generate();
-      const timestamp = this.#clock.now().toISOString();
-
-      await this.#promote(prepared, siteId, deploymentId);
-      try {
-        const result = this.#repository.addAndActivateDeployment({
-          siteId,
-          deploymentId,
-          label: null,
-          sourceKind: prepared.sourceKind,
-          sourceFilename: prepared.sourceFilename,
-          fileCount: prepared.fileCount,
-          totalBytes: prepared.totalBytes,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        });
-        if (result.kind === "missing") {
-          throw new SiteNotFoundError(siteId);
-        }
-        if (result.kind === "expired") {
-          throw new SiteExpiredError(siteId);
-        }
-        return this.#queries.mapDetail(result.site);
-      } catch (error: unknown) {
-        await this.#compensatePromotedDeployment(siteId, deploymentId);
-        if (
-          error instanceof SiteNotFoundError ||
-          error instanceof SiteExpiredError
-        ) {
-          throw error;
-        }
-        if (!this.#repository.exists(siteId)) {
-          throw new SiteNotFoundError(siteId);
-        }
-        throw error;
-      } finally {
-        await this.#discardAfterPromotion(prepared.operationId);
-      }
-    });
+      throw error;
+    } finally {
+      await this.#discardAfterPromotion(prepared.operationId);
+    }
   }
 
   public async rollback(
@@ -271,4 +344,8 @@ export class PublishingService {
       );
     }
   }
+}
+
+function normalizeLabel(label: string | undefined): string | null {
+  return label === undefined ? null : deploymentLabelSchema.parse(label);
 }

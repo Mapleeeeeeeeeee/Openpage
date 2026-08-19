@@ -39,6 +39,7 @@ export async function buildOpenApiDocument(): Promise<OpenApiDocument> {
       queryService: {
         listSites: unavailableDuringSchemaDiscovery,
         getSite: unavailableDuringSchemaDiscovery,
+        getSiteBySlug: unavailableDuringSchemaDiscovery,
       },
       retentionService: {
         updatePolicy: unavailableDuringSchemaDiscovery,

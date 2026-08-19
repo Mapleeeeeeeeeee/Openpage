@@ -10,6 +10,7 @@ import {
   SiteExpiredError,
   SiteNotFoundError,
   SlugConflictDomainError,
+  StaleDeploymentError,
   SystemSiteImmutableError,
 } from "../domain/errors.js";
 import type { ServiceLogger } from "../domain/models.js";
@@ -85,6 +86,40 @@ describe("PublishingService", () => {
     expect(context.storage.preparedOperations).toEqual(new Set());
   });
 
+  it("uses generated UUID defaults after preparation and preserves custom create fields", async () => {
+    const defaults = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
+
+    const generated = await defaults.service.createSite({
+      upload: htmlUpload(),
+    });
+
+    expect(generated).toMatchObject({
+      id: SITE_ID,
+      name: SITE_ID,
+      slug: SITE_ID,
+      retention: { mode: "finite", days: 14 },
+      deployments: [expect.objectContaining({ label: "Initial deployment" })],
+    });
+
+    const custom = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
+    const configured = await custom.service.createSite({
+      name: "Report",
+      slug: "report",
+      label: "  First release  ",
+      retention: { mode: "finite", days: 30 },
+      upload: htmlUpload(),
+    });
+    expect(configured).toMatchObject({
+      name: "Report",
+      slug: "report",
+      retention: { mode: "finite", days: 30 },
+      lifecycle: {
+        expiresAt: "2026-09-13T04:00:00.000Z",
+      },
+      deployments: [expect.objectContaining({ label: "First release" })],
+    });
+  });
+
   it("marks only sites created through the internal system path", async () => {
     const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
 
@@ -109,6 +144,42 @@ describe("PublishingService", () => {
     expect(context.repository.findDetailById(SITE_ID)?.isSystem).toBe(true);
   });
 
+  it("keeps system deployment updates behind the explicit trusted path", async () => {
+    const trustedDeploymentId = "00000000-0000-4000-8000-000000000005";
+    const context = createContext([
+      SITE_ID,
+      FIRST_DEPLOYMENT_ID,
+      SECOND_DEPLOYMENT_ID,
+      trustedDeploymentId,
+    ]);
+    const created = await context.service.createSystemSite({
+      name: "Publishing capability demo",
+      slug: "demo",
+      upload: htmlUpload(),
+    });
+
+    await expect(
+      context.service.publishDeployment(SITE_ID, publishInput()),
+    ).rejects.toBeInstanceOf(SystemSiteImmutableError);
+    expect(
+      context.repository.findDetailById(SITE_ID)?.deployments,
+    ).toHaveLength(1);
+
+    const updated = await context.service.publishSystemDeployment(SITE_ID, {
+      upload: htmlUpload(),
+      expectedActiveDeploymentId: created.activeDeploymentId,
+    });
+    expect(updated).toMatchObject({
+      activeDeploymentId: trustedDeploymentId,
+      isSystem: true,
+      retention: { mode: "forever" },
+      deployments: [
+        expect.objectContaining({ id: trustedDeploymentId, versionNumber: 2 }),
+        expect.objectContaining({ id: FIRST_DEPLOYMENT_ID, versionNumber: 1 }),
+      ],
+    });
+  });
+
   it("publishes a new active deployment and preserves the previous deployment", async () => {
     const context = createContext([
       SITE_ID,
@@ -118,7 +189,10 @@ describe("PublishingService", () => {
     await createInitialSite(context);
     context.setNow(LATER);
 
-    const result = await context.service.publishDeployment(SITE_ID, htmlUpload());
+    const result = await context.service.publishDeployment(
+      SITE_ID,
+      publishInput(),
+    );
 
     expect(result.activeDeploymentId).toBe(SECOND_DEPLOYMENT_ID);
     expect(result.updatedAt).toBe(LATER.toISOString());
@@ -149,6 +223,55 @@ describe("PublishingService", () => {
     );
   });
 
+  it("compensates a promoted stale deployment and permits an explicit force retry", async () => {
+    const context = createContext([
+      SITE_ID,
+      FIRST_DEPLOYMENT_ID,
+      SECOND_DEPLOYMENT_ID,
+      "00000000-0000-4000-8000-000000000005",
+    ]);
+    await createInitialSite(context);
+    const before = context.repository.findDetailById(SITE_ID)!;
+
+    await expect(
+      context.service.publishDeployment(
+        SITE_ID,
+        publishInput({
+          label: "  Stale candidate  ",
+          expectedActiveDeploymentId: "00000000-0000-4000-8000-000000000099",
+        }),
+      ),
+    ).rejects.toEqual(
+      expect.objectContaining<Partial<StaleDeploymentError>>({
+        code: "STALE_DEPLOYMENT",
+        details: {
+          expectedActiveDeploymentId: "00000000-0000-4000-8000-000000000099",
+          actualActiveDeploymentId: FIRST_DEPLOYMENT_ID,
+        },
+      }),
+    );
+    expect(context.repository.findDetailById(SITE_ID)).toEqual(before);
+    expect(context.storage.activeKeys).toEqual(
+      new Set([`${SITE_ID}/${FIRST_DEPLOYMENT_ID}`]),
+    );
+
+    const forced = await context.service.publishDeployment(
+      SITE_ID,
+      publishInput({
+        label: "  Forced release  ",
+        expectedActiveDeploymentId: "00000000-0000-4000-8000-000000000099",
+        force: true,
+      }),
+    );
+    expect(forced).toMatchObject({
+      activeDeploymentId: "00000000-0000-4000-8000-000000000005",
+      deployments: [
+        expect.objectContaining({ versionNumber: 2, label: "Forced release" }),
+        expect.objectContaining({ versionNumber: 1 }),
+      ],
+    });
+  });
+
   it("rejects publish for an expired site without changing its pointer or files", async () => {
     const context = createContext([
       SITE_ID,
@@ -163,7 +286,7 @@ describe("PublishingService", () => {
     const before = context.repository.findDetailById(SITE_ID)!;
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toBeInstanceOf(SiteExpiredError);
 
     const after = context.repository.findDetailById(SITE_ID)!;
@@ -192,7 +315,10 @@ describe("PublishingService", () => {
       await allowMetadataCommit.promise;
     };
 
-    const publishing = context.service.publishDeployment(SITE_ID, htmlUpload());
+    const publishing = context.service.publishDeployment(
+      SITE_ID,
+      publishInput(),
+    );
     await promoted.promise;
     let reconciliationEntered = false;
     const reconciliation = coordinator.runExclusive(async () => {
@@ -224,13 +350,15 @@ describe("PublishingService", () => {
     );
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toBeInstanceOf(InvalidArtifactError);
 
     expect(context.repository.findDetailById(SITE_ID)?.activeDeploymentId).toBe(
       FIRST_DEPLOYMENT_ID,
     );
-    expect(context.repository.findDetailById(SITE_ID)?.deployments).toHaveLength(1);
+    expect(
+      context.repository.findDetailById(SITE_ID)?.deployments,
+    ).toHaveLength(1);
   });
 
   it("keeps the old deployment active and discards staging when promotion fails", async () => {
@@ -243,7 +371,7 @@ describe("PublishingService", () => {
     context.storage.promoteError = new Error("rename failed");
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toThrow("rename failed");
 
     expect(context.repository.findDetailById(SITE_ID)?.activeDeploymentId).toBe(
@@ -262,7 +390,7 @@ describe("PublishingService", () => {
     context.repository.addError = new Error("database unavailable");
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toThrow("database unavailable");
 
     expect(context.storage.activeKeys).toEqual(
@@ -275,7 +403,9 @@ describe("PublishingService", () => {
 
   it("maps create slug conflicts after compensating the promoted deployment", async () => {
     const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
-    context.repository.createError = new RepositorySlugConflictError("handbook");
+    context.repository.createError = new RepositorySlugConflictError(
+      "handbook",
+    );
 
     await expect(
       context.service.createSite({
@@ -341,7 +471,7 @@ describe("PublishingService", () => {
     const context = createContext([]);
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toBeInstanceOf(SiteNotFoundError);
 
     expect(context.storage.preparedOperations).toEqual(new Set());
@@ -354,15 +484,15 @@ describe("PublishingService", () => {
       SECOND_DEPLOYMENT_ID,
     ]);
     await createInitialSite(context);
-    await context.service.publishDeployment(SITE_ID, htmlUpload());
+    await context.service.publishDeployment(SITE_ID, publishInput());
 
     const result = await context.service.rollback(SITE_ID, FIRST_DEPLOYMENT_ID);
 
     expect(result.activeDeploymentId).toBe(FIRST_DEPLOYMENT_ID);
     expect(result.deployments).toHaveLength(2);
-    expect(result.deployments.filter((deployment) => deployment.isActive)).toEqual([
-      expect.objectContaining({ id: FIRST_DEPLOYMENT_ID }),
-    ]);
+    expect(
+      result.deployments.filter((deployment) => deployment.isActive),
+    ).toEqual([expect.objectContaining({ id: FIRST_DEPLOYMENT_ID })]);
     expect(context.storage.activeKeys).toHaveLength(2);
   });
 
@@ -389,7 +519,7 @@ describe("PublishingService", () => {
       SECOND_DEPLOYMENT_ID,
     ]);
     await createInitialSite(context);
-    await context.service.publishDeployment(SITE_ID, htmlUpload());
+    await context.service.publishDeployment(SITE_ID, publishInput());
     context.repository.expireDueSites(
       "2026-08-28T04:00:00.000Z",
       "2026-08-31T04:00:00.000Z",
@@ -413,7 +543,7 @@ describe("PublishingService", () => {
       coordinator,
     );
     await createInitialSite(context);
-    await context.service.publishDeployment(SITE_ID, htmlUpload());
+    await context.service.publishDeployment(SITE_ID, publishInput());
     const coordinatorEntered = deferred<void>();
     const releaseCoordinator = deferred<void>();
     const heldMutation = coordinator.runExclusive(async () => {
@@ -457,7 +587,7 @@ describe("PublishingService", () => {
     context.repository.addError = new Error("foreign key failed");
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toBeInstanceOf(SiteNotFoundError);
   });
 
@@ -471,7 +601,7 @@ describe("PublishingService", () => {
     context.repository.deleteBeforeAddResult = true;
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toBeInstanceOf(SiteNotFoundError);
 
     expect(context.repository.findDetailById(SITE_ID)).toBeNull();
@@ -551,7 +681,7 @@ describe("PublishingService", () => {
     await createInitialSite(context);
 
     context.repository.resetReadCounts();
-    await context.service.publishDeployment(SITE_ID, htmlUpload());
+    await context.service.publishDeployment(SITE_ID, publishInput());
     expect(context.repository.detailReadCount).toBe(0);
 
     context.repository.resetReadCounts();
@@ -578,7 +708,7 @@ describe("PublishingService", () => {
     context.storage.removeDeploymentError = new Error("filesystem busy");
 
     await expect(
-      context.service.publishDeployment(SITE_ID, htmlUpload()),
+      context.service.publishDeployment(SITE_ID, publishInput()),
     ).rejects.toThrow("database unavailable");
 
     expect(context.warnings).toEqual([
@@ -724,6 +854,22 @@ function htmlUpload(): UploadStream {
   return { filename: "page.html", stream: Readable.from("<h1>Handbook</h1>") };
 }
 
+function publishInput(
+  overrides: Partial<{
+    upload: UploadStream;
+    label: string;
+    expectedActiveDeploymentId: string;
+    force: boolean;
+  }> = {},
+) {
+  return {
+    upload: htmlUpload(),
+    expectedActiveDeploymentId: FIRST_DEPLOYMENT_ID,
+    force: false,
+    ...overrides,
+  };
+}
+
 class InMemoryArtifactStorage implements ArtifactStorage {
   readonly preparedOperations = new Set<string>();
   readonly activeKeys = new Set<string>();
@@ -817,7 +963,9 @@ class InMemorySiteRepository implements SiteRepository {
   deleteDuringActivation = false;
 
   list(): SiteSummary[] {
-    return [...this.#sites.values()].map(({ deployments: _deployments, ...site }) => site);
+    return [...this.#sites.values()].map(
+      ({ deployments: _deployments, ...site }) => site,
+    );
   }
 
   exists(siteId: string): boolean {
@@ -827,6 +975,13 @@ class InMemorySiteRepository implements SiteRepository {
   findDetailById(siteId: string): SiteDetail | null {
     this.detailReadCount += 1;
     const site = this.#sites.get(siteId);
+    return site === undefined ? null : structuredClone(site);
+  }
+
+  findDetailBySlug(slug: string): SiteDetail | null {
+    const site = [...this.#sites.values()].find(
+      (candidate) => candidate.slug.toLowerCase() === slug.toLowerCase(),
+    );
     return site === undefined ? null : structuredClone(site);
   }
 
@@ -852,9 +1007,7 @@ class InMemorySiteRepository implements SiteRepository {
       throw this.createError;
     }
     const deployment = deploymentFromRecord(input, 1, true);
-    const retention: RetentionPolicy = input.isSystem
-      ? { mode: "forever" }
-      : { mode: "finite", days: 14 };
+    const retention = input.retentionPolicy;
     const site: SiteDetail = {
       id: input.siteId,
       name: input.name,
@@ -893,6 +1046,18 @@ class InMemorySiteRepository implements SiteRepository {
     if (site.lifecycle.status === "expired") {
       return { kind: "expired" } as const;
     }
+    if (site.isSystem && !input.trustedSystemMutation) {
+      return { kind: "system" } as const;
+    }
+    if (
+      !input.force &&
+      site.activeDeploymentId !== input.expectedActiveDeploymentId
+    ) {
+      return {
+        kind: "conflict",
+        actualActiveDeploymentId: site.activeDeploymentId,
+      } as const;
+    }
     for (const deployment of site.deployments) {
       deployment.isActive = false;
     }
@@ -904,11 +1069,7 @@ class InMemorySiteRepository implements SiteRepository {
     return { kind: "updated", site: structuredClone(site) } as const;
   }
 
-  activateDeployment(
-    siteId: string,
-    deploymentId: string,
-    updatedAt: string,
-  ) {
+  activateDeployment(siteId: string, deploymentId: string, updatedAt: string) {
     if (this.deleteDuringActivation) {
       this.#sites.delete(siteId);
       return { kind: "missing" } as const;
@@ -920,7 +1081,9 @@ class InMemorySiteRepository implements SiteRepository {
     if (site.lifecycle.status === "expired") {
       return { kind: "expired" } as const;
     }
-    if (!site.deployments.some((deployment) => deployment.id === deploymentId)) {
+    if (
+      !site.deployments.some((deployment) => deployment.id === deploymentId)
+    ) {
       return { kind: "missing" } as const;
     }
     for (const deployment of site.deployments) {
@@ -1083,7 +1246,10 @@ function refreshActivity(
   }
 }
 
-function expiresAt(timestamp: string, retention: RetentionPolicy): string | null {
+function expiresAt(
+  timestamp: string,
+  retention: RetentionPolicy,
+): string | null {
   if (retention.mode === "forever") {
     return null;
   }

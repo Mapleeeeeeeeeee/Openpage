@@ -13,10 +13,7 @@ import {
   SiteExpiredError,
   SiteNotFoundError,
 } from "../../src/domain/errors.js";
-import type {
-  IdGenerator,
-  ServiceClock,
-} from "../../src/domain/models.js";
+import type { IdGenerator, ServiceClock } from "../../src/domain/models.js";
 import { openDatabase } from "../../src/repositories/database.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
 import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
@@ -67,8 +64,7 @@ type Harness = {
 };
 
 type Settled<T> =
-  | { status: "fulfilled"; value: T }
-  | { status: "rejected"; reason: unknown };
+  { status: "fulfilled"; value: T } | { status: "rejected"; reason: unknown };
 
 const harnesses = new Set<Harness>();
 const artifactServers = new Set<ReturnType<typeof buildArtifactServer>>();
@@ -174,10 +170,11 @@ describe("retention concurrency", () => {
       });
       expect(await readerBarrier.resolved).not.toBeNull();
 
-      const published = await harness.publishing.publishDeployment(
-        site.id,
-        htmlUpload("publish-switch-v2"),
-      );
+      const published = await harness.publishing.publishDeployment(site.id, {
+        upload: htmlUpload("publish-switch-v2"),
+        expectedActiveDeploymentId: site.activeDeploymentId,
+        force: false,
+      });
       readerBarrier.release();
       const response = await request;
 
@@ -188,14 +185,13 @@ describe("retention concurrency", () => {
         lastActivityAt: "2026-08-14T03:00:00.000Z",
         expiresAt: "2026-08-15T03:00:00.000Z",
       });
-      expect(harness.repository.findDetailById(site.id)?.activeDeploymentId).toBe(
-        published.activeDeploymentId,
-      );
+      expect(
+        harness.repository.findDetailById(site.id)?.activeDeploymentId,
+      ).toBe(published.activeDeploymentId);
       expect(await deploymentFilesystemSnapshot(harness, site.id)).toEqual(
         expect.objectContaining({
-          [published.activeDeploymentId]: expect.stringContaining(
-            "publish-switch-v2",
-          ),
+          [published.activeDeploymentId]:
+            expect.stringContaining("publish-switch-v2"),
         }),
       );
     });
@@ -226,9 +222,9 @@ describe("retention concurrency", () => {
         expiresAt: "2026-08-19T01:59:59.999Z",
       });
       expect(sweep).toMatchObject({ expiredSites: 0, purgedSites: 0 });
-      expect(harness.repository.findDetailById(site.id)?.activeDeploymentId).toBe(
-        site.activeDeploymentId,
-      );
+      expect(
+        harness.repository.findDetailById(site.id)?.activeDeploymentId,
+      ).toBe(site.activeDeploymentId);
       await expect(siteDirectoryExists(harness, site.id)).resolves.toBe(true);
     });
 
@@ -239,7 +235,10 @@ describe("retention concurrency", () => {
       "returns 404 and removes DB/files when purge enters first and restore timestamp is %s the deadline",
       async (_position, restoredAt) => {
         const harness = await createHarness();
-        const site = await createExpiredSite(harness, `purge-wins-${_position}`);
+        const site = await createExpiredSite(
+          harness,
+          `purge-wins-${_position}`,
+        );
         const storageBarrier = new BarrierSiteRemover(harness.storage);
         const purgeService = retentionServiceAt(
           harness,
@@ -262,9 +261,11 @@ describe("retention concurrency", () => {
           reason: expect.any(SiteNotFoundError),
         });
         expect(harness.repository.findDetailById(site.id)).toBeNull();
-        await expect(siteDirectoryStat(harness, site.id)).rejects.toMatchObject({
-          code: "ENOENT",
-        });
+        await expect(siteDirectoryStat(harness, site.id)).rejects.toMatchObject(
+          {
+            code: "ENOENT",
+          },
+        );
       },
     );
 
@@ -315,6 +316,7 @@ describe("retention concurrency", () => {
           mutationKind,
           site.id,
           originalDeploymentId,
+          site.activeDeploymentId,
         );
         const sweep = harness.retention.sweep();
         heldCoordinator.release();
@@ -336,9 +338,9 @@ describe("retention concurrency", () => {
         expect(updated.deployments).toHaveLength(
           mutationKind === "publish" ? 3 : 2,
         );
-        await expect(deploymentDirectories(harness, site.id)).resolves.toHaveLength(
-          mutationKind === "publish" ? 3 : 2,
-        );
+        await expect(
+          deploymentDirectories(harness, site.id),
+        ).resolves.toHaveLength(mutationKind === "publish" ? 3 : 2);
       });
 
       it("rejects without changing pointer, history, or files when expiry commits first", async () => {
@@ -352,7 +354,10 @@ describe("retention concurrency", () => {
           throw new Error("Expected the original deployment to exist");
         }
         const before = harness.repository.findDetailById(site.id);
-        const filesBefore = await deploymentFilesystemSnapshot(harness, site.id);
+        const filesBefore = await deploymentFilesystemSnapshot(
+          harness,
+          site.id,
+        );
         harness.clock.set(expiryRaceAt);
         const heldCoordinator = await holdCoordinator(harness.coordinator);
 
@@ -363,12 +368,16 @@ describe("retention concurrency", () => {
             mutationKind,
             site.id,
             originalDeploymentId,
+            site.activeDeploymentId,
           ),
         );
         heldCoordinator.release();
         await heldCoordinator.settled;
 
-        const [sweepResult, mutationResult] = await Promise.all([sweep, mutation]);
+        const [sweepResult, mutationResult] = await Promise.all([
+          sweep,
+          mutation,
+        ]);
         const after = harness.repository.findDetailById(site.id);
 
         expect(sweepResult).toMatchObject({ expiredSites: 1, purgedSites: 0 });
@@ -547,7 +556,9 @@ class BarrierSiteRemover implements Pick<ArtifactStorage, "removeSite"> {
 }
 
 async function createHarness(): Promise<Harness> {
-  const directory = await mkdtemp(path.join(tmpdir(), "retention-concurrency-"));
+  const directory = await mkdtemp(
+    path.join(tmpdir(), "retention-concurrency-"),
+  );
   const database = openDatabase({
     databasePath: path.join(directory, "db.sqlite"),
     migrationsDirectory,
@@ -646,10 +657,11 @@ async function createDueSiteWithHistory(
     upload: htmlUpload(`${slug}-v1`),
   });
   harness.clock.set("2026-08-14T01:00:00.000Z");
-  await harness.publishing.publishDeployment(
-    created.id,
-    htmlUpload(`${slug}-v2`),
-  );
+  await harness.publishing.publishDeployment(created.id, {
+    upload: htmlUpload(`${slug}-v2`),
+    expectedActiveDeploymentId: created.activeDeploymentId,
+    force: false,
+  });
   harness.clock.set(retentionAnchor);
   return await harness.retention.updatePolicy(created.id, {
     mode: "finite",
@@ -676,14 +688,16 @@ async function runManagementMutation(
   mutationKind: "publish" | "rollback",
   siteId: string,
   originalDeploymentId: string,
+  expectedActiveDeploymentId: string,
 ): Promise<SiteDetailResponse> {
   if (mutationKind === "rollback") {
     return await harness.publishing.rollback(siteId, originalDeploymentId);
   }
-  return await harness.publishing.publishDeployment(
-    siteId,
-    htmlUpload("concurrent-publish"),
-  );
+  return await harness.publishing.publishDeployment(siteId, {
+    upload: htmlUpload("concurrent-publish"),
+    expectedActiveDeploymentId,
+    force: false,
+  });
 }
 
 async function holdCoordinator(
@@ -736,19 +750,22 @@ async function deploymentFilesystemSnapshot(
 ): Promise<Record<string, string>> {
   const deployments = await deploymentDirectories(harness, siteId);
   const entries = await Promise.all(
-    deployments.map(async (deploymentId) => [
-      deploymentId,
-      await readFile(
-        path.join(
-          harness.directory,
-          "artifacts",
-          siteId,
+    deployments.map(
+      async (deploymentId) =>
+        [
           deploymentId,
-          "index.html",
-        ),
-        "utf8",
-      ),
-    ] as const),
+          await readFile(
+            path.join(
+              harness.directory,
+              "artifacts",
+              siteId,
+              deploymentId,
+              "index.html",
+            ),
+            "utf8",
+          ),
+        ] as const,
+    ),
   );
   return Object.fromEntries(entries);
 }

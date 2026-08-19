@@ -11,6 +11,7 @@ import {
   deleteSiteRoute,
   errorStatusForRoute,
   getHealthRoute,
+  getSiteBySlugRoute,
   getSiteRoute,
   listSitesRoute,
   managementRouteForOperationId,
@@ -50,7 +51,10 @@ export type SiteControllerOptions = {
     PublishingService,
     "createSite" | "publishDeployment" | "rollback" | "deleteSite"
   >;
-  queryService: Pick<SiteQueryService, "listSites" | "getSite">;
+  queryService: Pick<
+    SiteQueryService,
+    "listSites" | "getSite" | "getSiteBySlug"
+  >;
   retentionService: Pick<SiteRetentionService, "updatePolicy" | "restore">;
   healthCheck: () => void | Promise<void>;
   maxUploadBytes: number;
@@ -67,7 +71,7 @@ class RequestInputError extends Error {
   public constructor(
     readonly code: "INVALID_INPUT" | "INVALID_ARTIFACT" | "LIMIT_EXCEEDED",
     message: string,
-    readonly details?: Record<string, string | number>,
+    readonly details: Record<string, string | number> = {},
   ) {
     super(message);
     this.name = "RequestInputError";
@@ -157,7 +161,25 @@ export async function registerSiteController(
           upload,
           async (stream) =>
             await options.publishingService.createSite({
-              ...parsedFields,
+              ...(parsedFields.name === undefined
+                ? {}
+                : { name: parsedFields.name }),
+              ...(parsedFields.slug === undefined
+                ? {}
+                : { slug: parsedFields.slug }),
+              ...(parsedFields.label === undefined
+                ? {}
+                : { label: parsedFields.label }),
+              ...(parsedFields.forever === "true"
+                ? { retention: { mode: "forever" as const } }
+                : parsedFields.retentionDays === undefined
+                  ? {}
+                  : {
+                      retention: {
+                        mode: "finite" as const,
+                        days: Number(parsedFields.retentionDays),
+                      },
+                    }),
               upload: { filename: upload.filename, stream },
             }),
         );
@@ -165,6 +187,24 @@ export async function registerSiteController(
       } finally {
         await removeStagedUpload(upload, request);
       }
+    },
+  });
+
+  fastify.route({
+    method: getSiteBySlugRoute.method,
+    url: getSiteBySlugRoute.url,
+    schema: routeSchema(getSiteBySlugRoute),
+    config: routeConfig(getSiteBySlugRoute),
+    handler: async (request, reply) => {
+      const { slug } = parseRequestInput(
+        getSiteBySlugRoute.params,
+        request.params,
+      );
+      return sendSuccess(
+        reply,
+        getSiteBySlugRoute,
+        options.queryService.getSiteBySlug(slug),
+      );
     },
   });
 
@@ -193,7 +233,7 @@ export async function registerSiteController(
         createDeploymentRoute.params,
         request.params,
       );
-      const { upload } = await stageMultipartUpload(
+      const { fields, upload } = await stageMultipartUpload(
         request,
         multipartFieldNames(createDeploymentRoute),
         createDeploymentRoute.multipart.artifactField,
@@ -201,12 +241,21 @@ export async function registerSiteController(
         options.maxUploadBytes,
       );
       try {
+        const parsedFields = parseRequestInput(
+          createDeploymentRoute.multipart.fields,
+          fields,
+        );
         const response = await withStagedReadStream(
           upload,
           async (stream) =>
             await options.publishingService.publishDeployment(siteId, {
-              filename: upload.filename,
-              stream,
+              upload: { filename: upload.filename, stream },
+              ...(parsedFields.label === undefined
+                ? {}
+                : { label: parsedFields.label }),
+              expectedActiveDeploymentId:
+                parsedFields.expectedActiveDeploymentId,
+              force: parsedFields.force === "true",
             }),
         );
         return sendSuccess(reply, createDeploymentRoute, response);
@@ -380,17 +429,6 @@ async function stageMultipartUpload(
     throw mapMultipartError(error, maxUploadBytes);
   }
 
-  if (validationError === undefined) {
-    for (const fieldName of expectedFields) {
-      if (!seenFields.has(fieldName)) {
-        validationError = new RequestInputError(
-          "INVALID_INPUT",
-          `Missing multipart field '${fieldName}'`,
-        );
-        break;
-      }
-    }
-  }
   if (validationError === undefined && upload === undefined) {
     validationError = new RequestInputError(
       "INVALID_INPUT",
@@ -633,7 +671,7 @@ async function sendError(
   contract: ManagementRouteContract,
   code: ErrorCode,
   message: string,
-  details?: Record<string, string | number>,
+  details: Record<string, string | number> = {},
 ): Promise<void> {
   const status = errorStatusForRoute(contract, code);
   if (status === undefined) {
@@ -645,7 +683,7 @@ async function sendError(
     error: {
       code,
       message,
-      ...(details === undefined ? {} : { details }),
+      details,
     },
   });
   await reply.status(status).send(body);

@@ -5,10 +5,7 @@ import type {
 } from "@static-html-publishing/contracts";
 
 import { siteApi, type SiteApi } from "../api/site-api.js";
-import {
-  toViewModelError,
-  type ViewModelError,
-} from "./view-model-error.js";
+import { toViewModelError, type ViewModelError } from "./view-model-error.js";
 
 export type SiteDetailPendingMutation =
   | { kind: "publish" }
@@ -134,11 +131,15 @@ export function useSiteDetail(
   );
 
   const publish = useCallback(
-    async (artifact: File): Promise<boolean> =>
-      mutate({ kind: "publish" }, () =>
-        api.publishDeployment(siteId, artifact),
-      ),
-    [api, mutate, siteId],
+    async (artifact: File): Promise<boolean> => {
+      if (site === null) {
+        return false;
+      }
+      return await mutate({ kind: "publish" }, () =>
+        api.publishDeployment(siteId, artifact, site.activeDeploymentId),
+      );
+    },
+    [api, mutate, site, siteId],
   );
 
   const rollback = useCallback(
@@ -151,9 +152,7 @@ export function useSiteDetail(
 
   const updateRetention = useCallback(
     async (policy: RetentionPolicy): Promise<boolean> =>
-      mutate({ kind: "retention" }, () =>
-        api.updateRetention(siteId, policy),
-      ),
+      mutate({ kind: "retention" }, () => api.updateRetention(siteId, policy)),
     [api, mutate, siteId],
   );
 

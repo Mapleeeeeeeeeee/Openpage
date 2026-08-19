@@ -219,9 +219,11 @@ status="$(curl -sS -o "$site_one_create" -w '%{http_code}' \
 assert_status "$status" 201 "create restorable site"
 site_one_id="$(json_value "$site_one_create" id)"
 site_one_artifact_url="$(json_value "$site_one_create" artifactUrl)"
+site_one_initial_deployment_id="$(json_value "$site_one_create" activeDeploymentId)"
 
 site_one_publish="$client_directory/site-one-publish.json"
 status="$(curl -sS -o "$site_one_publish" -w '%{http_code}' \
+  -F "expectedActiveDeploymentId=$site_one_initial_deployment_id" \
   -F "artifact=@$fixture_directory/version-2.zip;type=application/zip" \
   "$first_management_origin/api/sites/$site_one_id/deployments")"
 assert_status "$status" 201 "publish restorable site history"

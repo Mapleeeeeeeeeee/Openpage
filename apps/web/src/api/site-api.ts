@@ -18,7 +18,7 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly code: ErrorCode | null,
-    readonly details: ErrorDetails | null,
+    readonly details: ErrorDetails,
     options?: ErrorOptions,
   ) {
     super(message, options);
@@ -36,7 +36,11 @@ export type SiteApi = {
   listSites(): Promise<SiteListResponse>;
   createSite(input: CreateSiteRequest): Promise<SiteDetailResponse>;
   getSite(siteId: string): Promise<SiteDetailResponse>;
-  publishDeployment(siteId: string, artifact: File): Promise<SiteDetailResponse>;
+  publishDeployment(
+    siteId: string,
+    artifact: File,
+    expectedActiveDeploymentId: string,
+  ): Promise<SiteDetailResponse>;
   rollback(siteId: string, deploymentId: string): Promise<SiteDetailResponse>;
   updateRetention(
     siteId: string,
@@ -52,9 +56,9 @@ export type FetchTransport = (
 ) => Promise<Response>;
 
 type ResponseSchema<T> = {
-  safeParse(input: unknown):
-    | { success: true; data: T }
-    | { success: false; error: unknown };
+  safeParse(
+    input: unknown,
+  ): { success: true; data: T } | { success: false; error: unknown };
 };
 
 export class SiteApiClient implements SiteApi {
@@ -70,16 +74,18 @@ export class SiteApiClient implements SiteApi {
   }
 
   public async listSites(): Promise<SiteListResponse> {
-    return this.#request("/api/sites", siteListResponseSchema);
+    return this.#request("/api/sites", 200, siteListResponseSchema);
   }
 
-  public async createSite(input: CreateSiteRequest): Promise<SiteDetailResponse> {
+  public async createSite(
+    input: CreateSiteRequest,
+  ): Promise<SiteDetailResponse> {
     const body = new FormData();
     body.set("name", input.name);
     body.set("slug", input.slug);
     body.set("artifact", input.artifact);
 
-    return this.#request("/api/sites", siteDetailResponseSchema, {
+    return this.#request("/api/sites", 201, siteDetailResponseSchema, {
       method: "POST",
       body,
     });
@@ -88,6 +94,7 @@ export class SiteApiClient implements SiteApi {
   public async getSite(siteId: string): Promise<SiteDetailResponse> {
     return this.#request(
       `/api/sites/${encodeURIComponent(siteId)}`,
+      200,
       siteDetailResponseSchema,
     );
   }
@@ -95,12 +102,15 @@ export class SiteApiClient implements SiteApi {
   public async publishDeployment(
     siteId: string,
     artifact: File,
+    expectedActiveDeploymentId: string,
   ): Promise<SiteDetailResponse> {
     const body = new FormData();
     body.set("artifact", artifact);
+    body.set("expectedActiveDeploymentId", expectedActiveDeploymentId);
 
     return this.#request(
       `/api/sites/${encodeURIComponent(siteId)}/deployments`,
+      201,
       siteDetailResponseSchema,
       { method: "POST", body },
     );
@@ -112,6 +122,7 @@ export class SiteApiClient implements SiteApi {
   ): Promise<SiteDetailResponse> {
     return this.#request(
       `/api/sites/${encodeURIComponent(siteId)}/rollback`,
+      200,
       siteDetailResponseSchema,
       {
         method: "POST",
@@ -127,6 +138,7 @@ export class SiteApiClient implements SiteApi {
   ): Promise<SiteDetailResponse> {
     return this.#request(
       `/api/sites/${encodeURIComponent(siteId)}/retention`,
+      200,
       siteDetailResponseSchema,
       {
         method: "PATCH",
@@ -139,6 +151,7 @@ export class SiteApiClient implements SiteApi {
   public async restore(siteId: string): Promise<SiteDetailResponse> {
     return this.#request(
       `/api/sites/${encodeURIComponent(siteId)}/restore`,
+      200,
       siteDetailResponseSchema,
       { method: "POST" },
     );
@@ -153,18 +166,28 @@ export class SiteApiClient implements SiteApi {
       throw await toApiError(response);
     }
     if (response.status !== 204) {
-      throw malformedResponseError(response.status, new Error("Expected HTTP 204"));
+      throw malformedResponseError(
+        response.status,
+        new Error("Expected HTTP 204"),
+      );
     }
   }
 
   async #request<T>(
     path: string,
+    expectedStatus: number,
     schema: ResponseSchema<T>,
     init?: RequestInit,
   ): Promise<T> {
     const response = await this.#fetch(this.#url(path), init);
     if (!response.ok) {
       throw await toApiError(response);
+    }
+    if (response.status !== expectedStatus) {
+      throw malformedResponseError(
+        response.status,
+        new Error(`Expected HTTP ${expectedStatus}`),
+      );
     }
 
     const body = await parseJson(response);
@@ -202,12 +225,12 @@ function documentedApiError(status: number, response: ErrorResponse): ApiError {
     response.error.message,
     status,
     response.error.code,
-    response.error.details ?? null,
+    response.error.details,
   );
 }
 
 function malformedResponseError(status: number, cause: unknown): ApiError {
-  return new ApiError(MALFORMED_RESPONSE_MESSAGE, status, null, null, { cause });
+  return new ApiError(MALFORMED_RESPONSE_MESSAGE, status, null, {}, { cause });
 }
 
 export const siteApi: SiteApi = new SiteApiClient();

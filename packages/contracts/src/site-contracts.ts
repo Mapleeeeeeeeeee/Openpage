@@ -70,18 +70,63 @@ export type UpdateRetentionRequest = z.infer<
   typeof updateRetentionRequestSchema
 >;
 
-export const createSiteFieldsSchema = z.object({
-  name: siteNameSchema,
-  slug: slugSchema,
-});
+const retentionDaysWireSchema = z
+  .string()
+  .regex(/^\d+$/u)
+  .refine((value) => {
+    const days = Number(value);
+    return days >= MIN_SITE_RETENTION_DAYS && days <= MAX_SITE_RETENTION_DAYS;
+  }, `Must be between ${MIN_SITE_RETENTION_DAYS} and ${MAX_SITE_RETENTION_DAYS}`);
+
+export const createSiteFieldsSchema = z
+  .object({
+    name: siteNameSchema.optional(),
+    slug: slugSchema.optional(),
+    label: deploymentLabelSchema.optional(),
+    retentionDays: retentionDaysWireSchema
+      .optional()
+      .describe("Finite retention in days; mutually exclusive with forever"),
+    forever: z
+      .literal("true")
+      .optional()
+      .describe("Keep the site forever; mutually exclusive with retentionDays"),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.retentionDays !== undefined && value.forever !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "retentionDays and forever are mutually exclusive",
+        path: ["forever"],
+      });
+    }
+  });
 
 export type CreateSiteFields = z.infer<typeof createSiteFieldsSchema>;
 
-export const siteIdParamsSchema = z.object({
-  siteId: siteIdSchema,
-});
+export const createDeploymentFieldsSchema = z
+  .object({
+    label: deploymentLabelSchema.optional(),
+    expectedActiveDeploymentId: deploymentIdSchema,
+    force: z.literal("true").optional(),
+  })
+  .strict();
+
+export type CreateDeploymentFields = z.infer<
+  typeof createDeploymentFieldsSchema
+>;
+
+export const siteIdParamsSchema = z
+  .object({
+    siteId: siteIdSchema,
+  })
+  .strict();
 
 export type SiteIdParams = z.infer<typeof siteIdParamsSchema>;
+
+export const slugParamsSchema = z.object({ slug: slugSchema }).strict();
+
+export type SlugParams = z.infer<typeof slugParamsSchema>;
 
 export const rollbackRequestSchema = z.object({
   deploymentId: deploymentIdSchema,

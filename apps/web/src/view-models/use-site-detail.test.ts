@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { SiteApi } from "../api/site-api.js";
+import { ApiError, type SiteApi } from "../api/site-api.js";
 import {
   FIRST_DEPLOYMENT_ID,
   SECOND_DEPLOYMENT_ID,
@@ -62,6 +62,11 @@ describe("useSiteDetail", () => {
     await act(async () => firstResult);
 
     expect(api.publishDeployment).toHaveBeenCalledTimes(1);
+    expect(api.publishDeployment).toHaveBeenCalledWith(
+      SITE_ID,
+      artifact,
+      FIRST_DEPLOYMENT_ID,
+    );
     expect(result.current.site).toEqual(updated);
     expect(result.current.pendingMutation).toBeNull();
   });
@@ -92,9 +97,9 @@ describe("useSiteDetail", () => {
       kind: "rollback",
       deploymentId: FIRST_DEPLOYMENT_ID,
     });
-    await expect(result.current.publish(new File(["v3"], "v3.html"))).resolves.toBe(
-      false,
-    );
+    await expect(
+      result.current.publish(new File(["v3"], "v3.html")),
+    ).resolves.toBe(false);
     rollback.resolve(rolledBack);
     await act(async () => rollbackResult);
 
@@ -116,6 +121,34 @@ describe("useSiteDetail", () => {
 
     expect(result.current.site).toEqual(siteDetail());
     expect(result.current.error?.message).toBe("發生未預期的錯誤");
+  });
+
+  it("shows the server conflict while preserving the newer current detail", async () => {
+    const api = fakeApi();
+    const current = siteDetail();
+    api.getSite.mockResolvedValue(current);
+    api.publishDeployment.mockRejectedValue(
+      new ApiError(
+        "This site changed before the deployment was applied",
+        409,
+        "STALE_DEPLOYMENT",
+        {
+          expectedActiveDeploymentId: FIRST_DEPLOYMENT_ID,
+          actualActiveDeploymentId: SECOND_DEPLOYMENT_ID,
+        },
+      ),
+    );
+    const { result } = renderHook(() => useSiteDetail(SITE_ID, api));
+    await waitFor(() => expect(result.current.site).toEqual(current));
+
+    await act(async () =>
+      result.current.publish(new File(["stale"], "stale.html")),
+    );
+
+    expect(result.current.site).toEqual(current);
+    expect(result.current.error?.message).toBe(
+      "This site changed before the deployment was applied",
+    );
   });
 
   it("ignores a stale detail response after navigating to another site", async () => {
@@ -279,9 +312,7 @@ describe("useSiteDetail", () => {
     act(() => {
       refreshResult = result.current.refresh();
     });
-    await act(async () =>
-      result.current.publish(new File(["v2"], "v2.html")),
-    );
+    await act(async () => result.current.publish(new File(["v2"], "v2.html")));
     expect(result.current.site).toEqual(published);
 
     olderRefresh.resolve(siteDetail());
@@ -341,7 +372,10 @@ describe("useSiteDetail", () => {
 
     let updateResult!: Promise<boolean>;
     act(() => {
-      updateResult = result.current.updateRetention({ mode: "finite", days: 30 });
+      updateResult = result.current.updateRetention({
+        mode: "finite",
+        days: 30,
+      });
     });
     expect(result.current.pendingMutation).toEqual({ kind: "retention" });
     update.resolve(updated);
@@ -401,10 +435,12 @@ describe("useSiteDetail", () => {
 
     expect(blockedResults).toEqual([false, false, false, false]);
     expect(result.current.pendingMutation).toEqual({ kind: "retention" });
-    update.resolve(siteDetail({
-      retention: { mode: "forever" },
-      lifecycle: activeLifecycle({ expiresAt: null }),
-    }));
+    update.resolve(
+      siteDetail({
+        retention: { mode: "forever" },
+        lifecycle: activeLifecycle({ expiresAt: null }),
+      }),
+    );
     await act(async () => updateResult);
     expect(result.current.pendingMutation).toBeNull();
   });
@@ -435,9 +471,7 @@ describe("useSiteDetail", () => {
     const newSiteId = "49c74efc-85fe-4edf-bba7-f96b13f92eab";
     const newSite = siteDetail({ id: newSiteId, name: "Release Notes" });
     const api = fakeApi();
-    api.getSite
-      .mockResolvedValueOnce(expired)
-      .mockResolvedValueOnce(newSite);
+    api.getSite.mockResolvedValueOnce(expired).mockResolvedValueOnce(newSite);
     api.restore.mockReturnValue(restoration.promise);
     const { result, rerender } = renderHook(
       ({ siteId }) => useSiteDetail(siteId, api),
@@ -468,7 +502,10 @@ describe("useSiteDetail", () => {
 
     let updateResult!: Promise<boolean>;
     act(() => {
-      updateResult = result.current.updateRetention({ mode: "finite", days: 30 });
+      updateResult = result.current.updateRetention({
+        mode: "finite",
+        days: 30,
+      });
     });
     unmount();
     update.resolve(siteDetail({ retention: { mode: "finite", days: 30 } }));

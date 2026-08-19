@@ -6,13 +6,12 @@ import {
 } from "../src/error-contracts.js";
 
 describe("retention error codes", () => {
-  it.each([
-    "SITE_EXPIRED",
-    "SITE_NOT_EXPIRED",
-    "SYSTEM_SITE_IMMUTABLE",
-  ])("accepts %s", (code) => {
-    expect(errorCodeSchema.parse(code)).toBe(code);
-  });
+  it.each(["SITE_EXPIRED", "SITE_NOT_EXPIRED", "SYSTEM_SITE_IMMUTABLE"])(
+    "accepts %s",
+    (code) => {
+      expect(errorCodeSchema.parse(code)).toBe(code);
+    },
+  );
 });
 
 describe("errorResponseSchema", () => {
@@ -37,8 +36,32 @@ describe("errorResponseSchema", () => {
         error: {
           code: "UNKNOWN",
           message: "Unknown error",
+          details: {},
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("requires details even when the documented error has no extra context", () => {
+    expect(
+      errorResponseSchema.safeParse({
+        error: { code: "INTERNAL_ERROR", message: "Internal server error" },
+      }).success,
+    ).toBe(false);
+    expect(
+      errorResponseSchema.parse({
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Internal server error",
+          details: {},
+        },
+      }),
+    ).toEqual({
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Internal server error",
+        details: {},
+      },
+    });
   });
 });

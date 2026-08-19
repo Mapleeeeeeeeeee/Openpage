@@ -6,6 +6,8 @@ import {
   MIN_SITE_RETENTION_DAYS,
   RETENTION_GRACE_DAYS,
   activeLifecycleSchema,
+  createDeploymentFieldsSchema,
+  createSiteFieldsSchema,
   deploymentResponseSchema,
   expiredLifecycleSchema,
   retentionPolicySchema,
@@ -20,14 +22,12 @@ const siteId = "2676c1d6-77b6-4df8-8dd2-11af0a3168ea";
 const deploymentId = "9ce79c34-3dd2-41e2-9dea-5a1742bf3e99";
 
 describe("slugSchema", () => {
-  it.each([
-    "a",
-    "welcome",
-    "team-report-2026",
-    `a${"b".repeat(61)}z`,
-  ])("accepts a valid slug: %s", (slug) => {
-    expect(slugSchema.safeParse(slug).success).toBe(true);
-  });
+  it.each(["a", "welcome", "team-report-2026", `a${"b".repeat(61)}z`])(
+    "accepts a valid slug: %s",
+    (slug) => {
+      expect(slugSchema.safeParse(slug).success).toBe(true);
+    },
+  );
 
   it.each([
     "",
@@ -43,15 +43,15 @@ describe("slugSchema", () => {
 
 describe("UTC date-time contract", () => {
   it("accepts a UTC ISO 8601 value", () => {
-    expect(utcDateTimeSchema.safeParse("2026-08-14T08:30:00.000Z").success).toBe(
-      true,
-    );
+    expect(
+      utcDateTimeSchema.safeParse("2026-08-14T08:30:00.000Z").success,
+    ).toBe(true);
   });
 
   it("rejects an offset date-time", () => {
-    expect(utcDateTimeSchema.safeParse("2026-08-14T16:30:00+08:00").success).toBe(
-      false,
-    );
+    expect(
+      utcDateTimeSchema.safeParse("2026-08-14T16:30:00+08:00").success,
+    ).toBe(false);
   });
 });
 
@@ -81,21 +81,67 @@ describe("retentionPolicySchema", () => {
     });
   });
 
-  it.each([
-    MIN_SITE_RETENTION_DAYS - 1,
-    MAX_SITE_RETENTION_DAYS + 1,
-    1.5,
-  ])("rejects an invalid finite value: %s", (days) => {
-    expect(
-      retentionPolicySchema.safeParse({ mode: "finite", days }).success,
-    ).toBe(false);
-  });
+  it.each([MIN_SITE_RETENTION_DAYS - 1, MAX_SITE_RETENTION_DAYS + 1, 1.5])(
+    "rejects an invalid finite value: %s",
+    (days) => {
+      expect(
+        retentionPolicySchema.safeParse({ mode: "finite", days }).success,
+      ).toBe(false);
+    },
+  );
 
   it.each([
     { mode: "finite", days: 14, unexpected: true },
     { mode: "forever", days: 14 },
   ])("rejects contradictory or extra policy fields: %o", (policy) => {
     expect(retentionPolicySchema.safeParse(policy).success).toBe(false);
+  });
+});
+
+describe("multipart create and deployment fields", () => {
+  it("allows fire-and-forget create while preserving custom metadata", () => {
+    expect(createSiteFieldsSchema.parse({})).toEqual({});
+    expect(
+      createSiteFieldsSchema.parse({
+        name: " Report ",
+        slug: "report",
+        label: " First ",
+        retentionDays: "30",
+      }),
+    ).toEqual({
+      name: "Report",
+      slug: "report",
+      label: "First",
+      retentionDays: "30",
+    });
+  });
+
+  it.each([
+    { retentionDays: "30", forever: "true" },
+    { retentionDays: "0" },
+    { retentionDays: "366" },
+    { retentionDays: "1.5" },
+    { forever: "false" },
+  ])(
+    "rejects contradictory or invalid create retention fields: %o",
+    (fields) => {
+      expect(createSiteFieldsSchema.safeParse(fields).success).toBe(false);
+    },
+  );
+
+  it("requires stale-state context for every deployment update", () => {
+    expect(createDeploymentFieldsSchema.safeParse({}).success).toBe(false);
+    expect(
+      createDeploymentFieldsSchema.parse({
+        label: " Mobile fix ",
+        expectedActiveDeploymentId: deploymentId,
+        force: "true",
+      }),
+    ).toEqual({
+      label: "Mobile fix",
+      expectedActiveDeploymentId: deploymentId,
+      force: "true",
+    });
   });
 });
 

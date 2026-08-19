@@ -58,14 +58,25 @@ describe("database bootstrap", () => {
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all(),
     ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
-    expect(testDatabase.database.pragma("foreign_keys", { simple: true })).toBe(1);
-    expect(testDatabase.database.pragma("journal_mode", { simple: true })).toBe("wal");
-    expect(testDatabase.database.pragma("synchronous", { simple: true })).toBe(2);
-    expect(testDatabase.database.pragma("busy_timeout", { simple: true })).toBe(5000);
+    expect(testDatabase.database.pragma("foreign_keys", { simple: true })).toBe(
+      1,
+    );
+    expect(testDatabase.database.pragma("journal_mode", { simple: true })).toBe(
+      "wal",
+    );
+    expect(testDatabase.database.pragma("synchronous", { simple: true })).toBe(
+      2,
+    );
+    expect(testDatabase.database.pragma("busy_timeout", { simple: true })).toBe(
+      5000,
+    );
 
     const databasePath = testDatabase.database.name;
     testDatabase.database.close();
-    const reopenedDatabase = openDatabase({ databasePath, migrationsDirectory });
+    const reopenedDatabase = openDatabase({
+      databasePath,
+      migrationsDirectory,
+    });
     testDatabase.database = reopenedDatabase;
     testDatabase.repository = new SqliteSiteRepository(reopenedDatabase);
 
@@ -86,7 +97,14 @@ describe("database bootstrap", () => {
             (id, name, slug, active_deployment_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run("site-deferred", "Deferred", "deferred", "deployment-deferred", createdAt, createdAt);
+        .run(
+          "site-deferred",
+          "Deferred",
+          "deferred",
+          "deployment-deferred",
+          createdAt,
+          createdAt,
+        );
       database
         .prepare(
           `INSERT INTO deployments
@@ -138,10 +156,17 @@ describe("database bootstrap", () => {
   });
 
   it.each([
-    ["invalid filename", "migration.sql", "SELECT 1", /Invalid migration filename/],
+    [
+      "invalid filename",
+      "migration.sql",
+      "SELECT 1",
+      /Invalid migration filename/,
+    ],
     ["zero version", "000-invalid.sql", "SELECT 1", /version must be positive/],
   ])("stops startup for an %s", (_caseName, filename, sql, expectedError) => {
-    const directory = mkdtempSync(join(tmpdir(), "static-publisher-migration-"));
+    const directory = mkdtempSync(
+      join(tmpdir(), "static-publisher-migration-"),
+    );
     const customMigrations = join(directory, "migrations");
     mkdirSync(customMigrations);
     writeFileSync(join(customMigrations, filename), sql);
@@ -157,7 +182,9 @@ describe("database bootstrap", () => {
   });
 
   it("stops startup when migration versions are duplicated", () => {
-    const directory = mkdtempSync(join(tmpdir(), "static-publisher-migration-"));
+    const directory = mkdtempSync(
+      join(tmpdir(), "static-publisher-migration-"),
+    );
     const customMigrations = join(directory, "migrations");
     mkdirSync(customMigrations);
     writeFileSync(join(customMigrations, "001-first.sql"), "SELECT 1");
@@ -174,7 +201,9 @@ describe("database bootstrap", () => {
   });
 
   it("stops startup when the migration directory contains no migrations", () => {
-    const directory = mkdtempSync(join(tmpdir(), "static-publisher-migration-"));
+    const directory = mkdtempSync(
+      join(tmpdir(), "static-publisher-migration-"),
+    );
     const customMigrations = join(directory, "migrations");
     mkdirSync(customMigrations);
 
@@ -253,9 +282,7 @@ describe("database bootstrap", () => {
     });
 
     expect(
-      migratedDatabase
-        .prepare("SELECT COUNT(*) AS count FROM sites")
-        .get(),
+      migratedDatabase.prepare("SELECT COUNT(*) AS count FROM sites").get(),
     ).toEqual({ count: 2 });
     expect(
       migratedDatabase
@@ -305,7 +332,9 @@ describe("database bootstrap", () => {
   });
 
   it("migrates 003 deployment rows without rewriting their metadata", () => {
-    const directory = mkdtempSync(join(tmpdir(), "static-publisher-label-legacy-"));
+    const directory = mkdtempSync(
+      join(tmpdir(), "static-publisher-label-legacy-"),
+    );
     const legacyMigrations = join(directory, "migrations");
     mkdirSync(legacyMigrations);
     for (const filename of [
@@ -506,9 +535,7 @@ describe("SqliteSiteRepository", () => {
     ]);
     expect(repository.exists("site-1")).toBe(true);
     expect(repository.exists("missing-site")).toBe(false);
-    expect(
-      repository.findArtifactCandidateBySlug("quarterly-report"),
-    ).toEqual({
+    expect(repository.findArtifactCandidateBySlug("quarterly-report")).toEqual({
       siteId: "site-1",
       activeDeploymentId: "deployment-1",
     });
@@ -553,18 +580,19 @@ describe("SqliteSiteRepository", () => {
           lastActivityAt: createdAt,
           expiresAt: "2026-08-28T03:00:00.000Z",
         },
-        deployments: [
-          expect.objectContaining({ id: contractDeploymentId }),
-        ],
+        deployments: [expect.objectContaining({ id: contractDeploymentId })],
       }),
     );
   });
 
-  it("uses the configured finite default when creating a normal site", () => {
+  it("persists the explicit initial retention policy", () => {
     const testDatabase = createTestDatabase();
-    const repository = new SqliteSiteRepository(testDatabase.database, 30);
+    const repository = new SqliteSiteRepository(testDatabase.database);
 
-    const detail = repository.createWithInitialDeployment(initialSite());
+    const detail = repository.createWithInitialDeployment({
+      ...initialSite(),
+      retentionPolicy: { mode: "finite", days: 30 },
+    });
 
     expect(detail.retention).toEqual({ mode: "finite", days: 30 });
     expect(detail.lifecycle).toEqual({
@@ -579,6 +607,7 @@ describe("SqliteSiteRepository", () => {
     const systemSite = {
       ...initialSite(),
       isSystem: true,
+      retentionPolicy: { mode: "forever" } as const,
       name: "Publishing capability demo",
       slug: "demo",
     };
@@ -602,9 +631,7 @@ describe("SqliteSiteRepository", () => {
     const { repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
 
-    expect(
-      repository.findArtifactCandidateBySlug("QUARTERLY-REPORT"),
-    ).toEqual({
+    expect(repository.findArtifactCandidateBySlug("QUARTERLY-REPORT")).toEqual({
       siteId: "site-1",
       activeDeploymentId: "deployment-1",
     });
@@ -650,17 +677,79 @@ describe("SqliteSiteRepository", () => {
 
     expect(detail.activeDeploymentId).toBe("deployment-2");
     expect(detail.updatedAt).toBe("2026-08-14T04:00:00.000Z");
-    expect(detail.deployments.map((deployment) => deployment.versionNumber)).toEqual([
-      2, 1,
-    ]);
-    expect(detail.deployments.map((deployment) => deployment.isActive)).toEqual([
-      true,
-      false,
-    ]);
+    expect(
+      detail.deployments.map((deployment) => deployment.versionNumber),
+    ).toEqual([2, 1]);
+    expect(detail.deployments.map((deployment) => deployment.isActive)).toEqual(
+      [true, false],
+    );
     expect(detail.deployments.map((deployment) => deployment.label)).toEqual([
       "Deployment 2",
       "Initial deployment",
     ]);
+  });
+
+  it("rejects a stale deployment before allocating a version or touching retention", () => {
+    const { repository } = createTestDatabase();
+    repository.createWithInitialDeployment(initialSite());
+    const before = repository.findDetailById("site-1");
+
+    const stale = repository.addAndActivateDeployment({
+      ...nextDeployment("deployment-stale", "2026-08-14T05:00:00.000Z"),
+      expectedActiveDeploymentId: "deployment-obsolete",
+      force: false,
+    });
+
+    expect(stale).toEqual({
+      kind: "conflict",
+      actualActiveDeploymentId: "deployment-1",
+    });
+    expect(repository.findDetailById("site-1")).toEqual(before);
+
+    const forced = repository.addAndActivateDeployment({
+      ...nextDeployment("deployment-stale", "2026-08-14T05:00:00.000Z"),
+      expectedActiveDeploymentId: "deployment-obsolete",
+      force: true,
+    });
+    expect(forced).toMatchObject({
+      kind: "updated",
+      site: {
+        activeDeploymentId: "deployment-stale",
+        deployments: [
+          { id: "deployment-stale", versionNumber: 2 },
+          { id: "deployment-1", versionNumber: 1 },
+        ],
+      },
+    });
+  });
+
+  it("resolves expired management details by slug after reopening the database", () => {
+    const testDatabase = createTestDatabase();
+    testDatabase.repository.createWithInitialDeployment(initialSite());
+    testDatabase.repository.expireDueSites(
+      "2026-08-28T03:00:00.000Z",
+      "2026-08-31T03:00:00.000Z",
+    );
+    expect(
+      testDatabase.repository.findArtifactCandidateBySlug("quarterly-report"),
+    ).toBeNull();
+
+    const databasePath = testDatabase.database.name;
+    testDatabase.database.close();
+    const reopened = openDatabase({ databasePath, migrationsDirectory });
+    testDatabase.database = reopened;
+    testDatabase.repository = new SqliteSiteRepository(reopened);
+
+    expect(
+      testDatabase.repository.findDetailBySlug("QUARTERLY-REPORT"),
+    ).toMatchObject({
+      id: "site-1",
+      lifecycle: {
+        status: "expired",
+        expiredAt: "2026-08-28T03:00:00.000Z",
+        purgeAfter: "2026-08-31T03:00:00.000Z",
+      },
+    });
   });
 
   it("persists explicit and default labels as immutable deployment metadata", () => {
@@ -698,7 +787,10 @@ describe("SqliteSiteRepository", () => {
 
     const databasePath = testDatabase.database.name;
     testDatabase.database.close();
-    const reopenedDatabase = openDatabase({ databasePath, migrationsDirectory });
+    const reopenedDatabase = openDatabase({
+      databasePath,
+      migrationsDirectory,
+    });
     testDatabase.database = reopenedDatabase;
     testDatabase.repository = new SqliteSiteRepository(reopenedDatabase);
     expect(
@@ -733,7 +825,9 @@ describe("SqliteSiteRepository", () => {
     ];
     const workerExits = workers.map(waitForWorkerExit);
 
-    await Promise.all(workers.map((worker) => waitForWorkerMessage(worker, "ready")));
+    await Promise.all(
+      workers.map((worker) => waitForWorkerMessage(worker, "ready")),
+    );
     first.database.exec("BEGIN IMMEDIATE");
     const contentionResults = workers.map((worker) =>
       waitForWorkerMessage(worker, "contended"),
@@ -756,11 +850,13 @@ describe("SqliteSiteRepository", () => {
     await Promise.all(workerExits);
 
     const detail = first.repository.findDetailById("site-1");
-    expect(detail?.deployments.map((deployment) => deployment.versionNumber)).toEqual([
-      3, 2, 1,
-    ]);
     expect(
-      new Set(detail?.deployments.map((deployment) => deployment.versionNumber)),
+      detail?.deployments.map((deployment) => deployment.versionNumber),
+    ).toEqual([3, 2, 1]);
+    expect(
+      new Set(
+        detail?.deployments.map((deployment) => deployment.versionNumber),
+      ),
     ).toEqual(new Set([1, 2, 3]));
     expect(
       detail?.deployments.find(
@@ -859,7 +955,10 @@ describe("SqliteSiteRepository", () => {
     }
     expect(rolledBack.site.activeDeploymentId).toBe("deployment-1");
     expect(rolledBack.site.deployments).toHaveLength(2);
-    expect(rolledBack.site.deployments.find((item) => item.id === "deployment-1")?.isActive).toBe(true);
+    expect(
+      rolledBack.site.deployments.find((item) => item.id === "deployment-1")
+        ?.isActive,
+    ).toBe(true);
     expect(
       repository.activateDeployment(
         "site-1",
@@ -922,7 +1021,9 @@ describe("SqliteSiteRepository", () => {
   it("fails loudly when a site is missing its required retention aggregate row", () => {
     const { database, repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
-    database.prepare("DELETE FROM site_retention WHERE site_id = ?").run("site-1");
+    database
+      .prepare("DELETE FROM site_retention WHERE site_id = ?")
+      .run("site-1");
 
     expect(() => repository.findDetailById("site-1")).toThrow(
       /invalid or missing retention row/,
@@ -983,6 +1084,7 @@ describe("SqliteSiteRepository", () => {
     repository.createWithInitialDeployment({
       ...initialSite(),
       isSystem: true,
+      retentionPolicy: { mode: "forever" },
       slug: "demo",
     });
 
@@ -1115,6 +1217,7 @@ describe("SqliteSiteRepository", () => {
       deploymentId: "deployment-system",
       slug: "demo",
       isSystem: true,
+      retentionPolicy: { mode: "forever" },
     });
     database.exec(`
       UPDATE site_retention
@@ -1128,7 +1231,9 @@ describe("SqliteSiteRepository", () => {
         "2026-08-18T04:00:00.000Z",
       ),
     ).toBe(1);
-    expect(repository.findArtifactCandidateBySlug("quarterly-report")).toBeNull();
+    expect(
+      repository.findArtifactCandidateBySlug("quarterly-report"),
+    ).toBeNull();
     expect(repository.findDetailById("site-1")?.lifecycle).toEqual({
       status: "expired",
       lastActivityAt: "2026-08-14T04:00:00.000Z",
@@ -1198,19 +1303,15 @@ describe("SqliteSiteRepository", () => {
       "2026-08-18T04:00:00.000Z",
     );
 
-    const restored = repository.restore(
-      "site-1",
-      "2026-08-18T03:59:59.999Z",
-    );
+    const restored = repository.restore("site-1", "2026-08-18T03:59:59.999Z");
     expect(restored.kind).toBe("restored");
     if (restored.kind !== "restored") {
       throw new Error("Expected restore before the deadline to succeed");
     }
     expect(restored.site.activeDeploymentId).toBe("deployment-2");
-    expect(restored.site.deployments.map((deployment) => deployment.id)).toEqual([
-      "deployment-2",
-      "deployment-1",
-    ]);
+    expect(
+      restored.site.deployments.map((deployment) => deployment.id),
+    ).toEqual(["deployment-2", "deployment-1"]);
     expect(restored.site.lifecycle).toEqual({
       status: "active",
       lastActivityAt: "2026-08-18T03:59:59.999Z",
@@ -1224,26 +1325,29 @@ describe("SqliteSiteRepository", () => {
   it.each([
     ["at", "2026-08-18T04:00:00.000Z"],
     ["after", "2026-08-18T04:00:00.001Z"],
-  ])("keeps an expired site unchanged when restore is %s the purge deadline", (_case, restoredAt) => {
-    const { repository } = createTestDatabase();
-    repository.createWithInitialDeployment(initialSite());
-    repository.updateRetention({
-      siteId: "site-1",
-      policy: { mode: "finite", days: 1 },
-      activityAt: "2026-08-14T04:00:00.000Z",
-    });
-    repository.expireDueSites(
-      "2026-08-15T04:00:00.000Z",
-      "2026-08-18T04:00:00.000Z",
-    );
-    const before = repository.findDetailById("site-1");
+  ])(
+    "keeps an expired site unchanged when restore is %s the purge deadline",
+    (_case, restoredAt) => {
+      const { repository } = createTestDatabase();
+      repository.createWithInitialDeployment(initialSite());
+      repository.updateRetention({
+        siteId: "site-1",
+        policy: { mode: "finite", days: 1 },
+        activityAt: "2026-08-14T04:00:00.000Z",
+      });
+      repository.expireDueSites(
+        "2026-08-15T04:00:00.000Z",
+        "2026-08-18T04:00:00.000Z",
+      );
+      const before = repository.findDetailById("site-1");
 
-    expect(repository.restore("site-1", restoredAt)).toEqual({
-      kind: "graceElapsed",
-    });
-    expect(repository.findDetailById("site-1")).toEqual(before);
-    expect(repository.delete("site-1")).toEqual({ kind: "deleted" });
-  });
+      expect(repository.restore("site-1", restoredAt)).toEqual({
+        kind: "graceElapsed",
+      });
+      expect(repository.findDetailById("site-1")).toEqual(before);
+      expect(repository.delete("site-1")).toEqual({ kind: "deleted" });
+    },
+  );
 
   it("purges with deadline CAS, cascades metadata, and releases the slug", () => {
     const { database, repository } = createTestDatabase();
@@ -1418,14 +1522,17 @@ function createVersionAllocationWorker(
   deploymentId: string,
   timestamp: string,
 ): Worker {
-  return new Worker(new URL("./version-allocation.worker.mjs", import.meta.url), {
-    workerData: {
-      databasePath,
-      migrationsDirectory,
-      control,
-      deployment: nextDeployment(deploymentId, timestamp),
+  return new Worker(
+    new URL("./version-allocation.worker.mjs", import.meta.url),
+    {
+      workerData: {
+        databasePath,
+        migrationsDirectory,
+        control,
+        deployment: nextDeployment(deploymentId, timestamp),
+      },
     },
-  });
+  );
 }
 
 function waitForWorkerMessage(
@@ -1478,7 +1585,9 @@ function waitForWorkerExit(worker: Worker): Promise<void> {
         resolve();
         return;
       }
-      reject(new Error(`Version allocation worker exited with code ${exitCode}`));
+      reject(
+        new Error(`Version allocation worker exited with code ${exitCode}`),
+      );
     });
     worker.once("error", reject);
   });
@@ -1498,6 +1607,7 @@ function initialSite(): CreateSiteRecord {
     totalBytes: 42,
     createdAt,
     updatedAt: createdAt,
+    retentionPolicy: { mode: "finite", days: 14 },
   };
 }
 
@@ -1515,5 +1625,8 @@ function nextDeployment(
     totalBytes: 84,
     createdAt: timestamp,
     updatedAt: timestamp,
+    expectedActiveDeploymentId: "deployment-1",
+    force: true,
+    trustedSystemMutation: false,
   };
 }

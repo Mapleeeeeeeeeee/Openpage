@@ -21,6 +21,7 @@ import {
   SiteNotExpiredError,
   SiteNotFoundError,
   SlugConflictDomainError,
+  StaleDeploymentError,
   SystemSiteImmutableError,
 } from "../domain/errors.js";
 import { DEFAULT_UPLOAD_POLICY } from "../storage/upload-policy.js";
@@ -70,8 +71,8 @@ function createServices(overrides: Partial<SiteControllerOptions> = {}) {
       await consume(input.upload.stream);
       return siteDetail;
     }),
-    publishDeployment: vi.fn(async (_siteId, upload) => {
-      await consume(upload.stream);
+    publishDeployment: vi.fn(async (_siteId, input) => {
+      await consume(input.upload.stream);
       return siteDetail;
     }),
     rollback: vi.fn(async () => siteDetail),
@@ -80,6 +81,7 @@ function createServices(overrides: Partial<SiteControllerOptions> = {}) {
   const queryService = {
     listSites: vi.fn((): SiteListResponse => ({ sites: [siteDetail] })),
     getSite: vi.fn(() => siteDetail),
+    getSiteBySlug: vi.fn(() => siteDetail),
   } satisfies SiteControllerOptions["queryService"];
   const retentionService = {
     updatePolicy: vi.fn(async () => siteDetail),
@@ -194,7 +196,11 @@ describe("management API", () => {
 
     expect(response.statusCode).toBe(503);
     expect(response.json()).toEqual({
-      error: { code: "INTERNAL_ERROR", message: "Service unavailable" },
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Service unavailable",
+        details: {},
+      },
     });
     expect(response.body).not.toContain("database path is secret");
     await app.close();
@@ -281,7 +287,11 @@ describe("management API", () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
-      error: { code: "INVALID_INPUT", message: "Request input is invalid" },
+      error: {
+        code: "INVALID_INPUT",
+        message: "Request input is invalid",
+        details: {},
+      },
     });
     expect(services.retentionService.updatePolicy).not.toHaveBeenCalled();
     await app.close();
@@ -311,7 +321,11 @@ describe("management API", () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
-      error: { code: "INVALID_INPUT", message: "Request input is invalid" },
+      error: {
+        code: "INVALID_INPUT",
+        message: "Request input is invalid",
+        details: {},
+      },
     });
     expect(services.retentionService.updatePolicy).not.toHaveBeenCalled();
     await app.close();
@@ -341,6 +355,7 @@ describe("management API", () => {
       error: {
         code: "INVALID_INPUT",
         message: "Restore request must not include a body",
+        details: {},
       },
     });
     expect(services.retentionService.restore).toHaveBeenCalledTimes(1);
@@ -440,6 +455,8 @@ describe("management API", () => {
     const multipart = multipartPayload([
       { type: "field", name: "name", value: " Design review " },
       { type: "field", name: "slug", value: "design-review" },
+      { type: "field", name: "label", value: " First release " },
+      { type: "field", name: "retentionDays", value: "30" },
       {
         type: "file",
         name: "artifact",
@@ -457,16 +474,46 @@ describe("management API", () => {
     expect(response.statusCode).toBe(201);
     expect(response.json()).toEqual(siteDetail);
     expect(services.publishingService.createSite).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "Design review", slug: "design-review" }),
+      expect.objectContaining({
+        name: "Design review",
+        slug: "design-review",
+        label: "First release",
+        retention: { mode: "finite", days: 30 },
+      }),
     );
+    await app.close();
+  });
+
+  it("creates a fire-and-forget site when artifact is the only multipart part", async () => {
+    const services = createServices();
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/sites",
+      ...multipartPayload([
+        {
+          type: "file",
+          name: "artifact",
+          filename: "index.html",
+          value: "<h1>Generated</h1>",
+        },
+      ]),
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(services.publishingService.createSite).toHaveBeenCalledWith({
+      upload: expect.objectContaining({ filename: "index.html" }),
+    });
     await app.close();
   });
 
   it.each([
     {
-      name: "missing field",
+      name: "contradictory retention fields",
       parts: [
-        { type: "field", name: "name", value: "Review" },
+        { type: "field", name: "retentionDays", value: "30" },
+        { type: "field", name: "forever", value: "true" },
         { type: "file", name: "artifact", filename: "index.html", value: "ok" },
       ] satisfies MultipartPart[],
     },
@@ -649,6 +696,7 @@ describe("management API", () => {
       error: {
         code: "INVALID_ARTIFACT",
         message: "Upload stream was truncated",
+        details: {},
       },
     });
     expect(services.publishingService.createSite).not.toHaveBeenCalled();
@@ -663,6 +711,12 @@ describe("management API", () => {
       method: "POST",
       url: `/api/sites/${SITE_ID}/deployments`,
       ...multipartPayload([
+        {
+          type: "field",
+          name: "expectedActiveDeploymentId",
+          value: DEPLOYMENT_ID,
+        },
+        { type: "field", name: "label", value: " Mobile fix " },
         {
           type: "file",
           name: "artifact",
@@ -688,7 +742,12 @@ describe("management API", () => {
     expect(deleteResponse.body).toBe("");
     expect(services.publishingService.publishDeployment).toHaveBeenCalledWith(
       SITE_ID,
-      expect.objectContaining({ filename: "site.zip" }),
+      {
+        upload: expect.objectContaining({ filename: "site.zip" }),
+        label: "Mobile fix",
+        expectedActiveDeploymentId: DEPLOYMENT_ID,
+        force: false,
+      },
     );
     expect(services.publishingService.rollback).toHaveBeenCalledWith(
       SITE_ID,
@@ -715,6 +774,11 @@ describe("management API", () => {
       method: "POST",
       url: `/api/sites/${SITE_ID}/deployments`,
       ...multipartPayload([
+        {
+          type: "field",
+          name: "expectedActiveDeploymentId",
+          value: DEPLOYMENT_ID,
+        },
         {
           type: "file",
           name: "artifact",
@@ -752,6 +816,63 @@ describe("management API", () => {
         details: { siteId: SITE_ID },
       },
     });
+    await app.close();
+  });
+
+  it("returns stable stale-deployment details from the update route", async () => {
+    const services = createServices();
+    const actualDeploymentId = "33333333-3333-4333-8333-333333333333";
+    services.publishingService.publishDeployment.mockRejectedValueOnce(
+      new StaleDeploymentError(SITE_ID, DEPLOYMENT_ID, actualDeploymentId),
+    );
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/deployments`,
+      ...multipartPayload([
+        {
+          type: "field",
+          name: "expectedActiveDeploymentId",
+          value: DEPLOYMENT_ID,
+        },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "site.zip",
+          value: "zip bytes",
+        },
+      ]),
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({
+      error: {
+        code: "STALE_DEPLOYMENT",
+        message: `Site '${SITE_ID}' has changed since the deployment started`,
+        details: {
+          expectedActiveDeploymentId: DEPLOYMENT_ID,
+          actualActiveDeploymentId: actualDeploymentId,
+        },
+      },
+    });
+    await app.close();
+  });
+
+  it("resolves an expired-capable management detail by slug", async () => {
+    const services = createServices();
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/sites/by-slug/design-review",
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual(siteDetail);
+    expect(services.queryService.getSiteBySlug).toHaveBeenCalledWith(
+      "design-review",
+    );
     await app.close();
   });
 
@@ -849,7 +970,11 @@ describe("management API", () => {
     });
 
     const expectedInvalidInput = {
-      error: { code: "INVALID_INPUT", message: "Request input is invalid" },
+      error: {
+        code: "INVALID_INPUT",
+        message: "Request input is invalid",
+        details: {},
+      },
     };
     for (const response of [
       invalidPath,
@@ -877,7 +1002,11 @@ describe("management API", () => {
 
     expect(response.statusCode).toBe(500);
     expect(response.json()).toEqual({
-      error: { code: "INTERNAL_ERROR", message: "Internal server error" },
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Internal server error",
+        details: {},
+      },
     });
     expect(response.body).not.toContain("/secret/database.sqlite");
     expect(response.body).not.toContain("stack");

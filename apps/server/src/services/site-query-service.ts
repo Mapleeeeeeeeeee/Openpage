@@ -17,19 +17,32 @@ export class SiteQueryService {
   readonly #repository: SiteRepository;
   readonly #artifactPublicBaseUrl: string;
 
-  public constructor(repository: SiteRepository, artifactPublicBaseUrl: string) {
+  public constructor(
+    repository: SiteRepository,
+    artifactPublicBaseUrl: string,
+  ) {
     this.#repository = repository;
     this.#artifactPublicBaseUrl = artifactPublicBaseUrl.replace(/\/$/u, "");
   }
 
   public listSites(): SiteListResponse {
-    return { sites: this.#repository.list().map((site) => this.mapSummary(site)) };
+    return {
+      sites: this.#repository.list().map((site) => this.mapSummary(site)),
+    };
   }
 
   public getSite(siteId: string): SiteDetailResponse {
     const site = this.#repository.findDetailById(siteId);
     if (site === null) {
       throw new SiteNotFoundError(siteId);
+    }
+    return this.mapDetail(site);
+  }
+
+  public getSiteBySlug(slug: string): SiteDetailResponse {
+    const site = this.#repository.findDetailBySlug(slug);
+    if (site === null) {
+      throw new SiteNotFoundError(slug);
     }
     return this.mapDetail(site);
   }

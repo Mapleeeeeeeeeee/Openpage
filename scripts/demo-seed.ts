@@ -21,6 +21,7 @@ type SiteSummary = {
 
 type SiteDetail = {
   deployments: Array<{
+    id: string;
     isActive: boolean;
     sourceFilename: string;
   }>;
@@ -41,7 +42,10 @@ export type DemoSeedDependencies = {
       slug: string;
       upload: Upload;
     }): Promise<PublishedSite>;
-    publishDeployment(siteId: string, upload: Upload): Promise<PublishedSite>;
+    publishSystemDeployment(
+      siteId: string,
+      input: { upload: Upload; expectedActiveDeploymentId: string },
+    ): Promise<PublishedSite>;
   };
 };
 
@@ -87,9 +91,12 @@ export async function ensureDemoSite(
     return { action: "unchanged", artifactUrl: existing.artifactUrl };
   }
 
-  const updated = await dependencies.publishingService.publishDeployment(
+  const updated = await dependencies.publishingService.publishSystemDeployment(
     existing.id,
-    uploadFor(artifactPath, sourceFilename),
+    {
+      upload: uploadFor(artifactPath, sourceFilename),
+      expectedActiveDeploymentId: activeDeployment.id,
+    },
   );
   return { action: "updated", artifactUrl: updated.artifactUrl };
 }

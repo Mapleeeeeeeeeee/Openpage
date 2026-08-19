@@ -6,7 +6,7 @@ export class DomainError extends Error {
   public constructor(
     readonly code: ErrorCode,
     message: string,
-    readonly details?: DomainErrorDetails,
+    readonly details: DomainErrorDetails = {},
   ) {
     super(message);
     this.name = "DomainError";
@@ -15,7 +15,9 @@ export class DomainError extends Error {
 
 export class SlugConflictDomainError extends DomainError {
   public constructor(slug: string) {
-    super("SLUG_CONFLICT", `A site with slug '${slug}' already exists`, { slug });
+    super("SLUG_CONFLICT", `A site with slug '${slug}' already exists`, {
+      slug,
+    });
     this.name = "SlugConflictDomainError";
   }
 }
@@ -43,9 +45,13 @@ export class SiteNotExpiredError extends DomainError {
 
 export class SystemSiteImmutableError extends DomainError {
   public constructor(siteId: string) {
-    super("SYSTEM_SITE_IMMUTABLE", `System site '${siteId}' cannot be changed`, {
-      siteId,
-    });
+    super(
+      "SYSTEM_SITE_IMMUTABLE",
+      `System site '${siteId}' cannot be changed`,
+      {
+        siteId,
+      },
+    );
     this.name = "SystemSiteImmutableError";
   }
 }
@@ -72,5 +78,20 @@ export class LimitExceededError extends DomainError {
   public constructor(message: string, details?: DomainErrorDetails) {
     super("LIMIT_EXCEEDED", message, details);
     this.name = "LimitExceededError";
+  }
+}
+
+export class StaleDeploymentError extends DomainError {
+  public constructor(
+    siteId: string,
+    expectedActiveDeploymentId: string,
+    actualActiveDeploymentId: string,
+  ) {
+    super(
+      "STALE_DEPLOYMENT",
+      `Site '${siteId}' has changed since the deployment started`,
+      { expectedActiveDeploymentId, actualActiveDeploymentId },
+    );
+    this.name = "StaleDeploymentError";
   }
 }

@@ -18,7 +18,8 @@ export function VersionList({
   rollingBackDeploymentId,
   onRollback,
 }: VersionListProps): React.JSX.Element {
-  const [selectedDeployment, setSelectedDeployment] = useState<DeploymentResponse | null>(null);
+  const [selectedDeployment, setSelectedDeployment] =
+    useState<DeploymentResponse | null>(null);
 
   const confirmRollback = async (): Promise<void> => {
     if (
@@ -43,13 +44,21 @@ export function VersionList({
           <li className="version-row" key={deployment.id}>
             <div className="version-number">
               <span>v{deployment.versionNumber}</span>
-              {deployment.isActive ? <strong className="status-badge">目前版本</strong> : null}
+              {deployment.isActive ? (
+                <strong className="status-badge">目前版本</strong>
+              ) : null}
             </div>
             <div className="version-meta">
-              <strong>{deployment.sourceFilename}</strong>
-              <span>{deployment.sourceKind.toUpperCase()} · {deployment.fileCount} 個檔案 · {formatBytes(deployment.totalBytes)}</span>
+              <strong>{deployment.label}</strong>
+              <span>
+                {deployment.sourceFilename} ·{" "}
+                {deployment.sourceKind.toUpperCase()} · {deployment.fileCount}{" "}
+                個檔案 · {formatBytes(deployment.totalBytes)}
+              </span>
             </div>
-            <time dateTime={deployment.createdAt}>{formatDateTime(deployment.createdAt)}</time>
+            <time dateTime={deployment.createdAt}>
+              {formatDateTime(deployment.createdAt)}
+            </time>
             <button
               className="button button--quiet"
               disabled={

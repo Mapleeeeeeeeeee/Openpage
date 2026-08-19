@@ -14,9 +14,9 @@ const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    temporaryDirectories.splice(0).map((directory) =>
-      rm(directory, { force: true, recursive: true }),
-    ),
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { force: true, recursive: true })),
   );
 });
 
@@ -31,8 +31,12 @@ describe("ensureDemoSite", () => {
       action: "created",
       artifactUrl: "http://artifact.test/s/demo/",
     });
-    expect(dependencies.publishingService.createSystemSite).toHaveBeenCalledOnce();
-    expect(dependencies.publishingService.createSystemSite).toHaveBeenCalledWith({
+    expect(
+      dependencies.publishingService.createSystemSite,
+    ).toHaveBeenCalledOnce();
+    expect(
+      dependencies.publishingService.createSystemSite,
+    ).toHaveBeenCalledWith({
       name: "Publishing capability demo",
       slug: "demo",
       upload: expect.objectContaining({
@@ -40,10 +44,12 @@ describe("ensureDemoSite", () => {
           "demo-site.d1c24bdcdf9427fa685404fc161aea3a0f59b2df5787bd4411398464f7e63116.zip",
       }),
     });
-    const input = vi.mocked(dependencies.publishingService.createSystemSite).mock
-      .calls[0]?.[0];
+    const input = vi.mocked(dependencies.publishingService.createSystemSite)
+      .mock.calls[0]?.[0];
     await expect(readStream(input?.upload.stream)).resolves.toEqual("demo-v1");
-    expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
+    expect(
+      dependencies.publishingService.publishSystemDeployment,
+    ).not.toHaveBeenCalled();
   });
 
   it("does not publish when the active deployment fingerprint is unchanged", async () => {
@@ -60,8 +66,12 @@ describe("ensureDemoSite", () => {
       artifactUrl: "http://artifact.test/s/demo/",
     });
     expect(dependencies.queryService.getSite).toHaveBeenCalledWith("demo-id");
-    expect(dependencies.publishingService.createSystemSite).not.toHaveBeenCalled();
-    expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
+    expect(
+      dependencies.publishingService.createSystemSite,
+    ).not.toHaveBeenCalled();
+    expect(
+      dependencies.publishingService.publishSystemDeployment,
+    ).not.toHaveBeenCalled();
   });
 
   it("publishes a new deployment at the same URL when content changes", async () => {
@@ -77,19 +87,24 @@ describe("ensureDemoSite", () => {
       artifactUrl: "http://artifact.test/s/demo/",
     });
     expect(
-      dependencies.publishingService.publishDeployment,
+      dependencies.publishingService.publishSystemDeployment,
     ).toHaveBeenCalledWith(
       "demo-id",
       expect.objectContaining({
-        filename:
-          "demo-site.79f9cb12c157c3fa3295f4efb7e1f05ddd74e94d3fd3992f3341efee558fa035.zip",
+        expectedActiveDeploymentId: "demo-deployment-id",
+        upload: expect.objectContaining({
+          filename:
+            "demo-site.79f9cb12c157c3fa3295f4efb7e1f05ddd74e94d3fd3992f3341efee558fa035.zip",
+        }),
       }),
     );
-    const upload = vi.mocked(
-      dependencies.publishingService.publishDeployment,
+    const input = vi.mocked(
+      dependencies.publishingService.publishSystemDeployment,
     ).mock.calls[0]?.[1];
-    await expect(readStream(upload?.stream)).resolves.toEqual("demo-v2");
-    expect(dependencies.publishingService.createSystemSite).not.toHaveBeenCalled();
+    await expect(readStream(input?.upload.stream)).resolves.toEqual("demo-v2");
+    expect(
+      dependencies.publishingService.createSystemSite,
+    ).not.toHaveBeenCalled();
   });
 
   it("refuses a system record that does not match the Demo identity", async () => {
@@ -103,7 +118,9 @@ describe("ensureDemoSite", () => {
       "Refusing to modify existing site with slug 'demo' because it is not the system Demo",
     );
     expect(dependencies.queryService.getSite).not.toHaveBeenCalled();
-    expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
+    expect(
+      dependencies.publishingService.publishSystemDeployment,
+    ).not.toHaveBeenCalled();
   });
 
   it("refuses a canonical-looking user site even with fingerprint-shaped upload metadata", async () => {
@@ -118,7 +135,9 @@ describe("ensureDemoSite", () => {
       "Refusing to modify existing site with slug 'demo' because it is not the system Demo",
     );
     expect(dependencies.queryService.getSite).not.toHaveBeenCalled();
-    expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
+    expect(
+      dependencies.publishingService.publishSystemDeployment,
+    ).not.toHaveBeenCalled();
   });
 
   it("fails explicitly when an existing demo site has no active deployment", async () => {
@@ -128,7 +147,9 @@ describe("ensureDemoSite", () => {
     await expect(ensureDemoSite(dependencies, artifact.path)).rejects.toThrow(
       "Demo site 'demo-id' has no active deployment",
     );
-    expect(dependencies.publishingService.publishDeployment).not.toHaveBeenCalled();
+    expect(
+      dependencies.publishingService.publishSystemDeployment,
+    ).not.toHaveBeenCalled();
   });
 });
 
@@ -167,8 +188,10 @@ function mockDependencies(options?: {
             ? []
             : [
                 {
+                  id: "demo-deployment-id",
                   isActive: true,
-                  sourceFilename: options?.existingSourceFilename ?? "unused.zip",
+                  sourceFilename:
+                    options?.existingSourceFilename ?? "unused.zip",
                 },
               ],
       })),
@@ -177,14 +200,16 @@ function mockDependencies(options?: {
       createSystemSite: vi.fn(async () => ({
         artifactUrl: "http://artifact.test/s/demo/",
       })),
-      publishDeployment: vi.fn(async () => ({
+      publishSystemDeployment: vi.fn(async () => ({
         artifactUrl: "http://artifact.test/s/demo/",
       })),
     },
   };
 }
 
-async function readStream(stream: NodeJS.ReadableStream | undefined): Promise<string> {
+async function readStream(
+  stream: NodeJS.ReadableStream | undefined,
+): Promise<string> {
   if (stream === undefined) {
     throw new Error("Expected upload stream");
   }

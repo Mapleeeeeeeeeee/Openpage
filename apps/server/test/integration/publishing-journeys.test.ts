@@ -52,10 +52,83 @@ afterEach(async () => {
 });
 
 describe("publishing journeys", () => {
+  it("creates UUID defaults and applies optional label and initial retention", async () => {
+    const harness = await startHarness();
+    const defaultsForm = new FormData();
+    defaultsForm.append(
+      "artifact",
+      new Blob(["<!doctype html><p>generated</p>"], { type: "text/html" }),
+      "index.html",
+    );
+
+    const defaultsResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites`,
+      { method: "POST", body: defaultsForm },
+    );
+    expect(defaultsResponse.status).toBe(201);
+    const defaults = siteDetailResponseSchema.parse(
+      await defaultsResponse.json(),
+    );
+    expect(defaults).toMatchObject({
+      name: defaults.id,
+      slug: defaults.id,
+      retention: { mode: "finite", days: 14 },
+      deployments: [expect.objectContaining({ label: "Initial deployment" })],
+    });
+
+    const customForm = new FormData();
+    customForm.append("name", "Custom report");
+    customForm.append("label", "  First release  ");
+    customForm.append("retentionDays", "30");
+    customForm.append(
+      "artifact",
+      new Blob(["<!doctype html><p>custom</p>"], { type: "text/html" }),
+      "index.html",
+    );
+    const customResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites`,
+      {
+        method: "POST",
+        body: customForm,
+      },
+    );
+    expect(customResponse.status).toBe(201);
+    const custom = siteDetailResponseSchema.parse(await customResponse.json());
+    expect(custom).toMatchObject({
+      name: "Custom report",
+      slug: custom.id,
+      retention: { mode: "finite", days: 30 },
+      deployments: [expect.objectContaining({ label: "First release" })],
+    });
+
+    const foreverForm = new FormData();
+    foreverForm.append("forever", "true");
+    foreverForm.append(
+      "artifact",
+      new Blob(["<!doctype html><p>forever</p>"], { type: "text/html" }),
+      "index.html",
+    );
+    const foreverResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites`,
+      { method: "POST", body: foreverForm },
+    );
+    expect(foreverResponse.status).toBe(201);
+    expect(
+      siteDetailResponseSchema.parse(await foreverResponse.json()),
+    ).toMatchObject({
+      retention: { mode: "forever" },
+      lifecycle: { status: "active", expiresAt: null },
+    });
+  });
+
   it("creates an HTML site and serves its fixed artifact URL", async () => {
     const harness = await startHarness();
 
-    const created = await createHtmlSite(harness, "journey-create", "journey-v1");
+    const created = await createHtmlSite(
+      harness,
+      "journey-create",
+      "journey-v1",
+    );
     const artifact = await fetch(created.artifactUrl);
 
     expect(artifact.status).toBe(200);
@@ -70,7 +143,11 @@ describe("publishing journeys", () => {
 
   it("publishes a ZIP with a nested asset while preserving the fixed URL", async () => {
     const harness = await startHarness();
-    const created = await createHtmlSite(harness, "journey-update", "journey-v1");
+    const created = await createHtmlSite(
+      harness,
+      "journey-update",
+      "journey-v1",
+    );
     const archive = createZip([
       {
         name: "index.html",
@@ -78,13 +155,15 @@ describe("publishing journeys", () => {
       },
       {
         name: "assets/logo.svg",
-        content: '<svg xmlns="http://www.w3.org/2000/svg"><text>nested-logo</text></svg>',
+        content:
+          '<svg xmlns="http://www.w3.org/2000/svg"><text>nested-logo</text></svg>',
       },
     ]);
 
     const response = await publishArtifact(
       harness.managementBaseUrl,
       created.id,
+      created.activeDeploymentId,
       "site-v2.zip",
       archive,
     );
@@ -103,25 +182,124 @@ describe("publishing journeys", () => {
       label: "Initial deployment",
       isActive: false,
     });
-    expect(await (await fetch(updated.artifactUrl)).text()).toContain("journey-v2");
-    const nestedAsset = await fetch(new URL("assets/logo.svg", updated.artifactUrl));
+    expect(await (await fetch(updated.artifactUrl)).text()).toContain(
+      "journey-v2",
+    );
+    const nestedAsset = await fetch(
+      new URL("assets/logo.svg", updated.artifactUrl),
+    );
     expect(nestedAsset.status).toBe(200);
     expect(await nestedAsset.text()).toContain("nested-logo");
   });
 
+  it("rejects stale HTTP updates without residue and lets force bypass only CAS", async () => {
+    const harness = await startHarness();
+    const created = await createHtmlSite(harness, "journey-cas", "v1");
+    const staleExpected = created.activeDeploymentId;
+
+    const firstResponse = await publishArtifact(
+      harness.managementBaseUrl,
+      created.id,
+      staleExpected,
+      "v2.html",
+      Buffer.from("<!doctype html><p>v2</p>"),
+      { label: "Client A" },
+    );
+    expect(firstResponse.status).toBe(201);
+    const first = siteDetailResponseSchema.parse(await firstResponse.json());
+    const beforeStale = harness.application.repository.findDetailById(
+      created.id,
+    );
+
+    const staleResponse = await publishArtifact(
+      harness.managementBaseUrl,
+      created.id,
+      staleExpected,
+      "stale.html",
+      Buffer.from("<!doctype html><p>stale</p>"),
+      { label: "Client B" },
+    );
+    expect(staleResponse.status).toBe(409);
+    expect(errorResponseSchema.parse(await staleResponse.json())).toEqual({
+      error: {
+        code: "STALE_DEPLOYMENT",
+        message: `Site '${created.id}' has changed since the deployment started`,
+        details: {
+          expectedActiveDeploymentId: staleExpected,
+          actualActiveDeploymentId: first.activeDeploymentId,
+        },
+      },
+    });
+    expect(harness.application.repository.findDetailById(created.id)).toEqual(
+      beforeStale,
+    );
+    expect(
+      await readdir(path.join(harness.dataDirectory, "artifacts", created.id)),
+    ).toHaveLength(2);
+
+    const forceResponse = await publishArtifact(
+      harness.managementBaseUrl,
+      created.id,
+      staleExpected,
+      "forced.html",
+      Buffer.from("<!doctype html><p>forced</p>"),
+      { force: true, label: "Forced" },
+    );
+    expect(forceResponse.status).toBe(201);
+    const forced = siteDetailResponseSchema.parse(await forceResponse.json());
+    expect(forced).toMatchObject({
+      deployments: [
+        expect.objectContaining({ versionNumber: 3, label: "Forced" }),
+        expect.objectContaining({ versionNumber: 2, label: "Client A" }),
+        expect.objectContaining({ versionNumber: 1 }),
+      ],
+    });
+
+    harness.application.repository.expireDueSites(
+      "2027-01-01T00:00:00.000Z",
+      "2027-01-04T00:00:00.000Z",
+    );
+    const beforeExpiredForce = harness.application.repository.findDetailById(
+      created.id,
+    );
+    const expiredForce = await publishArtifact(
+      harness.managementBaseUrl,
+      created.id,
+      forced.activeDeploymentId,
+      "expired-force.html",
+      Buffer.from("<!doctype html><p>must not publish</p>"),
+      { force: true },
+    );
+    expect(expiredForce.status).toBe(409);
+    expect((await expiredForce.json()).error.code).toBe("SITE_EXPIRED");
+    expect(harness.application.repository.findDetailById(created.id)).toEqual(
+      beforeExpiredForce,
+    );
+    expect(
+      await readdir(path.join(harness.dataDirectory, "artifacts", created.id)),
+    ).toHaveLength(3);
+  });
+
   it("rolls back to version 1 at the same URL and keeps both versions in history", async () => {
     const harness = await startHarness();
-    const created = await createHtmlSite(harness, "journey-rollback", "journey-v1");
+    const created = await createHtmlSite(
+      harness,
+      "journey-rollback",
+      "journey-v1",
+    );
     const versionOneId = created.deployments[0]?.id;
     expect(versionOneId).toBeDefined();
     const publishResponse = await publishArtifact(
       harness.managementBaseUrl,
       created.id,
+      created.activeDeploymentId,
       "version-2.html",
       Buffer.from("<!doctype html><p>journey-v2</p>"),
     );
     expect(publishResponse.status).toBe(201);
-    const updated = siteDetailResponseSchema.parse(await publishResponse.json());
+    const updated = siteDetailResponseSchema.parse(
+      await publishResponse.json(),
+    );
 
     const rollbackResponse = await fetch(
       `${harness.managementBaseUrl}/api/sites/${created.id}/rollback`,
@@ -132,22 +310,32 @@ describe("publishing journeys", () => {
       },
     );
     expect(rollbackResponse.status).toBe(200);
-    const rolledBack = siteDetailResponseSchema.parse(await rollbackResponse.json());
+    const rolledBack = siteDetailResponseSchema.parse(
+      await rollbackResponse.json(),
+    );
 
     expect(rolledBack.artifactUrl).toBe(created.artifactUrl);
     expect(rolledBack.deployments).toHaveLength(2);
-    expect(rolledBack.deployments.filter((deployment) => deployment.isActive)).toEqual([
+    expect(
+      rolledBack.deployments.filter((deployment) => deployment.isActive),
+    ).toEqual([
       expect.objectContaining({ id: versionOneId, versionNumber: 1 }),
     ]);
     expect(rolledBack.deployments.map((deployment) => deployment.id)).toEqual(
       updated.deployments.map((deployment) => deployment.id),
     );
-    expect(await (await fetch(rolledBack.artifactUrl)).text()).toContain("journey-v1");
+    expect(await (await fetch(rolledBack.artifactUrl)).text()).toContain(
+      "journey-v1",
+    );
   });
 
   it("deletes a site from the list and makes its fixed URL return 404", async () => {
     const harness = await startHarness();
-    const created = await createHtmlSite(harness, "journey-delete", "journey-v1");
+    const created = await createHtmlSite(
+      harness,
+      "journey-delete",
+      "journey-v1",
+    );
 
     const deleteResponse = await fetch(
       `${harness.managementBaseUrl}/api/sites/${created.id}`,
@@ -167,15 +355,22 @@ describe("publishing journeys", () => {
 
   it("keeps the current version, history, and artifact URL after restart", async () => {
     const harness = await startHarness();
-    const created = await createHtmlSite(harness, "journey-restart", "journey-v1");
+    const created = await createHtmlSite(
+      harness,
+      "journey-restart",
+      "journey-v1",
+    );
     const publishResponse = await publishArtifact(
       harness.managementBaseUrl,
       created.id,
+      created.activeDeploymentId,
       "version-2.html",
       Buffer.from("<!doctype html><p>journey-v2</p>"),
     );
     expect(publishResponse.status).toBe(201);
-    const beforeRestart = siteDetailResponseSchema.parse(await publishResponse.json());
+    const beforeRestart = siteDetailResponseSchema.parse(
+      await publishResponse.json(),
+    );
 
     await closeHarness(harness.application);
     const restarted = await startHarness(harness.rootDirectory, {
@@ -186,7 +381,9 @@ describe("publishing journeys", () => {
       `${restarted.managementBaseUrl}/api/sites/${created.id}`,
     );
     expect(detailResponse.status).toBe(200);
-    const afterRestart = siteDetailResponseSchema.parse(await detailResponse.json());
+    const afterRestart = siteDetailResponseSchema.parse(
+      await detailResponse.json(),
+    );
 
     expect(afterRestart).toEqual(beforeRestart);
     const artifactResponse = await fetch(afterRestart.artifactUrl);
@@ -215,8 +412,12 @@ describe("publishing journeys", () => {
     });
 
     const listResponse = await fetch(`${harness.managementBaseUrl}/api/sites`);
-    expect(siteListResponseSchema.parse(await listResponse.json()).sites).toEqual([]);
-    expect(await findNamedFile(harness.rootDirectory, "escape.html")).toEqual([]);
+    expect(
+      siteListResponseSchema.parse(await listResponse.json()).sites,
+    ).toEqual([]);
+    expect(await findNamedFile(harness.rootDirectory, "escape.html")).toEqual(
+      [],
+    );
     expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
   });
 
@@ -246,72 +447,66 @@ describe("publishing journeys", () => {
     expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
   });
 
-  it(
-    "identifies an archive-entry limit over the public API without leaving a site",
-    async () => {
-      const harness = await startHarness();
-      const archive = padZipToSize(
-        createZip([
-          { name: "index.html", content: "ok" },
-          ...Array.from({ length: 1_000 }, (_, index) => ({
-            name: `file-${index}.txt`,
-            content: "",
-          })),
-        ]),
-        152_001,
-      );
+  it("identifies an archive-entry limit over the public API without leaving a site", async () => {
+    const harness = await startHarness();
+    const archive = padZipToSize(
+      createZip([
+        { name: "index.html", content: "ok" },
+        ...Array.from({ length: 1_000 }, (_, index) => ({
+          name: `file-${index}.txt`,
+          content: "",
+        })),
+      ]),
+      152_001,
+    );
 
-      const response = await postCurlShapedMultipart(
-        harness.managementBaseUrl,
-        "Too many entries",
-        "too-many-entries",
-        archive,
-      );
+    const response = await postCurlShapedMultipart(
+      harness.managementBaseUrl,
+      "Too many entries",
+      "too-many-entries",
+      archive,
+    );
 
-      expect(response.statusCode).toBe(413);
-      expect(errorResponseSchema.parse(JSON.parse(response.body))).toEqual({
-        error: {
-          code: "LIMIT_EXCEEDED",
-          message: "Archive exceeds the entry count limit of 1000",
-          details: { limit: "archiveEntries", maximum: 1_000 },
-        },
-      });
-      expect(await listSites(harness.managementBaseUrl)).toEqual([]);
-      expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
-    },
-    15_000,
-  );
+    expect(response.statusCode).toBe(413);
+    expect(errorResponseSchema.parse(JSON.parse(response.body))).toEqual({
+      error: {
+        code: "LIMIT_EXCEEDED",
+        message: "Archive exceeds the entry count limit of 1000",
+        details: { limit: "archiveEntries", maximum: 1_000 },
+      },
+    });
+    expect(await listSites(harness.managementBaseUrl)).toEqual([]);
+    expect(await readdir(path.join(harness.dataDirectory, "tmp"))).toEqual([]);
+  }, 15_000);
 
-  it(
-    "accepts exactly 1000 archive entries from a curl-shaped multipart request",
-    async () => {
-      const harness = await startHarness();
-      const archive = padZipToSize(
-        createZip([
-          { name: "index.html", content: "ok" },
-          ...Array.from({ length: 999 }, (_, index) => ({
-            name: `file-${index}.txt`,
-            content: "",
-          })),
-        ]),
-        152_001,
-      );
+  it("accepts exactly 1000 archive entries from a curl-shaped multipart request", async () => {
+    const harness = await startHarness();
+    const archive = padZipToSize(
+      createZip([
+        { name: "index.html", content: "ok" },
+        ...Array.from({ length: 999 }, (_, index) => ({
+          name: `file-${index}.txt`,
+          content: "",
+        })),
+      ]),
+      152_001,
+    );
 
-      const response = await postCurlShapedMultipart(
-        harness.managementBaseUrl,
-        "Exact entry boundary",
-        "exact-entry-boundary",
-        archive,
-      );
+    const response = await postCurlShapedMultipart(
+      harness.managementBaseUrl,
+      "Exact entry boundary",
+      "exact-entry-boundary",
+      archive,
+    );
 
-      expect(response.statusCode).toBe(201);
-      expect(siteDetailResponseSchema.parse(JSON.parse(response.body))).toMatchObject({
-        slug: "exact-entry-boundary",
-        deployments: [{ fileCount: 1_000, isActive: true }],
-      });
-    },
-    15_000,
-  );
+    expect(response.statusCode).toBe(201);
+    expect(
+      siteDetailResponseSchema.parse(JSON.parse(response.body)),
+    ).toMatchObject({
+      slug: "exact-entry-boundary",
+      deployments: [{ fileCount: 1_000, isActive: true }],
+    });
+  }, 15_000);
 });
 
 async function startHarness(
@@ -348,7 +543,10 @@ async function startHarness(
     },
     rootDirectory,
   );
-  const paths: ApplicationPaths = { migrationsDirectory, webDistributionDirectory };
+  const paths: ApplicationPaths = {
+    migrationsDirectory,
+    webDistributionDirectory,
+  };
   const application = await createApplication(config, paths);
   openHarnesses.add(application);
   await application.start();
@@ -444,10 +642,19 @@ async function createHtmlSite(
 async function publishArtifact(
   managementBaseUrl: string,
   siteId: string,
+  expectedActiveDeploymentId: string,
   filename: string,
   content: Buffer,
+  options: { force?: boolean; label?: string } = {},
 ): Promise<Response> {
   const form = new FormData();
+  form.append("expectedActiveDeploymentId", expectedActiveDeploymentId);
+  if (options.label !== undefined) {
+    form.append("label", options.label);
+  }
+  if (options.force === true) {
+    form.append("force", "true");
+  }
   form.append("artifact", new Blob([Uint8Array.from(content)]), filename);
   return await fetch(`${managementBaseUrl}/api/sites/${siteId}/deployments`, {
     method: "POST",
@@ -477,7 +684,10 @@ async function findAvailablePort(): Promise<number> {
   });
 }
 
-async function findNamedFile(directory: string, filename: string): Promise<string[]> {
+async function findNamedFile(
+  directory: string,
+  filename: string,
+): Promise<string[]> {
   const matches: string[] = [];
   const entries = await readdir(directory, { withFileTypes: true });
   for (const entry of entries) {

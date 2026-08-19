@@ -27,6 +27,11 @@ describe("management route contracts", () => {
       { method: "GET", url: "/health", operationId: "getHealth" },
       { method: "GET", url: "/api/sites", operationId: "listSites" },
       { method: "POST", url: "/api/sites", operationId: "createSite" },
+      {
+        method: "GET",
+        url: "/api/sites/by-slug/:slug",
+        operationId: "getSiteBySlug",
+      },
       { method: "GET", url: "/api/sites/:siteId", operationId: "getSite" },
       {
         method: "POST",
@@ -69,8 +74,18 @@ describe("management route contracts", () => {
   });
 
   it("derives multipart field names and the binary artifact from one contract", () => {
-    expect(multipartFieldNames(createSiteRoute)).toEqual(["name", "slug"]);
-    expect(multipartFieldNames(createDeploymentRoute)).toEqual([]);
+    expect(multipartFieldNames(createSiteRoute)).toEqual([
+      "name",
+      "slug",
+      "label",
+      "retentionDays",
+      "forever",
+    ]);
+    expect(multipartFieldNames(createDeploymentRoute)).toEqual([
+      "label",
+      "expectedActiveDeploymentId",
+      "force",
+    ]);
 
     expect(
       multipartBodySchema(createSiteRoute).safeParse({
@@ -95,6 +110,7 @@ describe("management route contracts", () => {
     expect(schema.response).toBe(createDeploymentRoute.responses);
     expect(
       schema.body?.safeParse({
+        expectedActiveDeploymentId: "9ce79c34-3dd2-41e2-9dea-5a1742bf3e99",
         artifact: new File(["PK"], "site.zip"),
       }).success,
     ).toBe(true);

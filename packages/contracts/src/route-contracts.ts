@@ -3,11 +3,13 @@ import { z } from "zod";
 import { errorResponseSchema, type ErrorCode } from "./error-contracts.js";
 import {
   createSiteFieldsSchema,
+  createDeploymentFieldsSchema,
   healthResponseSchema,
   rollbackRequestSchema,
   siteDetailResponseSchema,
   siteIdParamsSchema,
   siteListResponseSchema,
+  slugParamsSchema,
   updateRetentionRequestSchema,
 } from "./site-contracts.js";
 
@@ -195,6 +197,19 @@ export const getSiteRoute = defineJsonRoute({
   },
 });
 
+export const getSiteBySlugRoute = defineJsonRoute({
+  method: "GET",
+  url: "/api/sites/by-slug/:slug",
+  operationId: "getSiteBySlug",
+  params: slugParamsSchema,
+  success: { status: 200, schema: siteDetailResponseSchema },
+  errorStatuses: {
+    INVALID_INPUT: 400,
+    SITE_NOT_FOUND: 404,
+    INTERNAL_ERROR: 500,
+  },
+});
+
 export const createDeploymentRoute = defineStreamingMultipartRoute({
   method: "POST",
   url: "/api/sites/:siteId/deployments",
@@ -202,13 +217,14 @@ export const createDeploymentRoute = defineStreamingMultipartRoute({
   params: siteIdParamsSchema,
   multipart: {
     artifactField: "artifact",
-    fields: z.object({}).strict(),
+    fields: createDeploymentFieldsSchema,
   },
   success: { status: 201, schema: siteDetailResponseSchema },
   errorStatuses: {
     INVALID_INPUT: 400,
     SITE_NOT_FOUND: 404,
     SITE_EXPIRED: 409,
+    STALE_DEPLOYMENT: 409,
     SYSTEM_SITE_IMMUTABLE: 409,
     LIMIT_EXCEEDED: 413,
     INVALID_ARTIFACT: 422,
@@ -285,6 +301,7 @@ export const managementRouteContracts = Object.freeze([
   getHealthRoute,
   listSitesRoute,
   createSiteRoute,
+  getSiteBySlugRoute,
   getSiteRoute,
   createDeploymentRoute,
   rollbackSiteRoute,

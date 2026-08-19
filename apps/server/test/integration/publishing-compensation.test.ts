@@ -79,10 +79,11 @@ describe("publishing compensation", () => {
       `);
 
       await expect(
-        service.publishDeployment(
-          siteId,
-          htmlUpload("version-two.html", "v2 must be compensated"),
-        ),
+        service.publishDeployment(siteId, {
+          upload: htmlUpload("version-two.html", "v2 must be compensated"),
+          expectedActiveDeploymentId: versionOne.activeDeploymentId,
+          force: false,
+        }),
       ).rejects.toThrow("forced v2 metadata failure");
 
       const persisted = repository.findDetailById(siteId);
@@ -114,7 +115,9 @@ describe("publishing compensation", () => {
         "",
       );
       expect(artifact).not.toBeNull();
-      expect(await readText(artifact!.openStream())).toContain("v1 remains current");
+      expect(await readText(artifact!.openStream())).toContain(
+        "v1 remains current",
+      );
     } finally {
       database.close();
       await rm(rootDirectory, { recursive: true, force: true });
@@ -172,15 +175,21 @@ describe("publishing compensation", () => {
         migrationsDirectory,
       });
 
-      expect(restartedResources.repository.findDetailById(created.id)).toBeNull();
+      expect(
+        restartedResources.repository.findDetailById(created.id),
+      ).toBeNull();
       expect(
         restartedResources.repository.findArtifactCandidateBySlug(
           "delete-reconciliation-integration",
         ),
       ).toBeNull();
-      await expect(stat(artifactDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(stat(artifactDirectory)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       const reader = new FilesystemArtifactReader(dataDirectory);
-      await expect(reader.read(created.id, deploymentId, "")).resolves.toBeNull();
+      await expect(
+        reader.read(created.id, deploymentId, ""),
+      ).resolves.toBeNull();
     } finally {
       if (restartedResources !== null) {
         restartedResources.database.close();
@@ -284,7 +293,9 @@ describe("publishing compensation", () => {
         { clock },
       );
 
-      expect(restartedResources.repository.findDetailById(created.id)).toBeNull();
+      expect(
+        restartedResources.repository.findDetailById(created.id),
+      ).toBeNull();
       expect(
         restartedResources.repository.findArtifactCandidateBySlug(
           "retention-purge-reconciliation",

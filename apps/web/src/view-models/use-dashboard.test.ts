@@ -109,11 +109,13 @@ describe("useDashboard", () => {
       deletionResult = result.current.deleteSite(SITE_ID);
     });
 
-    await expect(result.current.createSite({
-      name: "Handbook",
-      slug: "handbook",
-      artifact: new File(["page"], "index.html"),
-    })).resolves.toBeNull();
+    await expect(
+      result.current.createSite({
+        name: "Handbook",
+        slug: "handbook",
+        artifact: new File(["page"], "index.html"),
+      }),
+    ).resolves.toBeNull();
     await expect(result.current.restore(SITE_ID)).resolves.toBe(false);
     expect(result.current.pendingMutation).toEqual({
       kind: "delete",
@@ -140,11 +142,13 @@ describe("useDashboard", () => {
       restorationResult = result.current.restore(SITE_ID);
     });
 
-    await expect(result.current.createSite({
-      name: "Handbook",
-      slug: "handbook",
-      artifact: new File(["page"], "index.html"),
-    })).resolves.toBeNull();
+    await expect(
+      result.current.createSite({
+        name: "Handbook",
+        slug: "handbook",
+        artifact: new File(["page"], "index.html"),
+      }),
+    ).resolves.toBeNull();
     await expect(result.current.deleteSite(SITE_ID)).resolves.toBe(false);
     expect(result.current.pendingMutation).toEqual({
       kind: "restore",
@@ -164,7 +168,7 @@ describe("useDashboard", () => {
       "伺服器回應格式不正確",
       200,
       null,
-      null,
+      {},
       { cause: parseCause },
     );
     api.listSites.mockRejectedValue(apiError);
@@ -222,7 +226,9 @@ describe("useDashboard", () => {
 
   it("keeps the newest site list when an older refresh finishes last", async () => {
     const api = fakeApi();
-    const initialRequest = deferred<{ sites: ReturnType<typeof siteSummary>[] }>();
+    const initialRequest = deferred<{
+      sites: ReturnType<typeof siteSummary>[];
+    }>();
     api.listSites
       .mockReturnValueOnce(initialRequest.promise)
       .mockResolvedValueOnce({ sites: [siteSummary()] });
@@ -239,7 +245,9 @@ describe("useDashboard", () => {
 
   it("does not surface an obsolete refresh failure after a newer refresh succeeds", async () => {
     const api = fakeApi();
-    const initialRequest = deferred<{ sites: ReturnType<typeof siteSummary>[] }>();
+    const initialRequest = deferred<{
+      sites: ReturnType<typeof siteSummary>[];
+    }>();
     api.listSites
       .mockReturnValueOnce(initialRequest.promise)
       .mockResolvedValueOnce({ sites: [siteSummary()] });
@@ -298,12 +306,9 @@ describe("useDashboard", () => {
 
   it("keeps the dashboard list unchanged when site creation fails", async () => {
     const api = fakeApi();
-    const conflict = new ApiError(
-      "網址識別字已被使用",
-      409,
-      "SLUG_CONFLICT",
-      { slug: "handbook" },
-    );
+    const conflict = new ApiError("網址識別字已被使用", 409, "SLUG_CONFLICT", {
+      slug: "handbook",
+    });
     api.listSites.mockResolvedValue({ sites: [siteSummary()] });
     api.createSite.mockRejectedValue(conflict);
     const { result } = renderHook(() => useDashboard(api));
@@ -329,7 +334,9 @@ describe("useDashboard", () => {
 
   it("does not restore a deleted site from an older in-flight list response", async () => {
     const api = fakeApi();
-    const olderRefresh = deferred<{ sites: ReturnType<typeof siteSummary>[] }>();
+    const olderRefresh = deferred<{
+      sites: ReturnType<typeof siteSummary>[];
+    }>();
     api.listSites
       .mockResolvedValueOnce({ sites: [siteSummary()] })
       .mockReturnValueOnce(olderRefresh.promise)
@@ -389,12 +396,7 @@ describe("useDashboard", () => {
 
   it("keeps the expired list entry when restore fails", async () => {
     const expiredSite = siteSummary({ lifecycle: expiredLifecycle() });
-    const conflict = new ApiError(
-      "Site 尚未過期",
-      409,
-      "SITE_NOT_EXPIRED",
-      null,
-    );
+    const conflict = new ApiError("Site 尚未過期", 409, "SITE_NOT_EXPIRED", {});
     const api = fakeApi();
     api.listSites.mockResolvedValue({ sites: [expiredSite] });
     api.restore.mockRejectedValue(conflict);
@@ -419,7 +421,9 @@ describe("useDashboard", () => {
         expiresAt: "2026-08-30T09:00:00.000Z",
       }),
     });
-    const olderRefresh = deferred<{ sites: ReturnType<typeof siteSummary>[] }>();
+    const olderRefresh = deferred<{
+      sites: ReturnType<typeof siteSummary>[];
+    }>();
     const api = fakeApi();
     api.listSites
       .mockResolvedValueOnce({ sites: [expiredSite] })

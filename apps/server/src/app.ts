@@ -66,10 +66,7 @@ const systemRetentionLogger: RetentionLogger = console;
 export async function createApplicationResources(
   config: AppConfig,
   paths: Pick<ApplicationPaths, "migrationsDirectory">,
-  adapters: Pick<
-    ApplicationRuntimeAdapters,
-    "clock" | "retentionLogger"
-  > = {},
+  adapters: Pick<ApplicationRuntimeAdapters, "clock" | "retentionLogger"> = {},
 ): Promise<ApplicationResources> {
   const clock = adapters.clock ?? systemClock;
   const retentionLogger = adapters.retentionLogger ?? systemRetentionLogger;
@@ -81,10 +78,7 @@ export async function createApplicationResources(
   });
 
   try {
-    const repository = new SqliteSiteRepository(
-      database,
-      config.defaultSiteRetentionDays,
-    );
+    const repository = new SqliteSiteRepository(database);
     const storage = new FilesystemArtifactStorage({
       dataDirectory: config.dataDirectory,
       uploadPolicy: uploadPolicyFromConfig(config),
@@ -96,13 +90,17 @@ export async function createApplicationResources(
       const referencedDeployments = repository.listReferencedDeploymentKeys();
       await storage.reconcile(referencedDeployments);
     });
-    const queryService = new SiteQueryService(repository, config.artifactPublicBaseUrl);
+    const queryService = new SiteQueryService(
+      repository,
+      config.artifactPublicBaseUrl,
+    );
     const publishingService = new PublishingService({
       repository,
       storage,
       artifactPublicBaseUrl: config.artifactPublicBaseUrl,
       mutationCoordinator,
       clock,
+      defaultSiteRetentionDays: config.defaultSiteRetentionDays,
     });
     const retentionService = new SiteRetentionService({
       repository,
@@ -171,7 +169,10 @@ export async function createApplication(
     await registerManagementFrontend(managementServer, config, paths);
   } catch (error: unknown) {
     await retentionScheduler.stop();
-    await Promise.allSettled([managementServer.close(), artifactServer.close()]);
+    await Promise.allSettled([
+      managementServer.close(),
+      artifactServer.close(),
+    ]);
     resources.database.close();
     throw error;
   }
@@ -295,7 +296,9 @@ async function registerManagementFrontend(
     root: paths.webDistributionDirectory,
     wildcard: false,
   });
-  managementServer.get("/sites/*", async (_request, reply) => reply.sendFile("index.html"));
+  managementServer.get("/sites/*", async (_request, reply) =>
+    reply.sendFile("index.html"),
+  );
 }
 
 function uploadPolicyFromConfig(config: AppConfig): UploadPolicy {
@@ -309,7 +312,9 @@ function uploadPolicyFromConfig(config: AppConfig): UploadPolicy {
   };
 }
 
-async function assertAtomicStorageDirectories(dataDirectory: string): Promise<void> {
+async function assertAtomicStorageDirectories(
+  dataDirectory: string,
+): Promise<void> {
   const temporaryDirectory = path.join(dataDirectory, "tmp");
   const artifactsDirectory = path.join(dataDirectory, "artifacts");
   await Promise.all([
@@ -321,6 +326,8 @@ async function assertAtomicStorageDirectories(dataDirectory: string): Promise<vo
     stat(artifactsDirectory),
   ]);
   if (temporaryStats.dev !== artifactStats.dev) {
-    throw new Error("Temporary and artifact directories must use the same filesystem");
+    throw new Error(
+      "Temporary and artifact directories must use the same filesystem",
+    );
   }
 }

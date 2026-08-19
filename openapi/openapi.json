@@ -214,6 +214,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -242,7 +243,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -264,14 +266,32 @@
           "content": {
             "multipart/form-data": {
               "schema": {
+                "additionalProperties": false,
                 "properties": {
                   "artifact": {
                     "format": "binary",
                     "type": "string"
                   },
+                  "forever": {
+                    "description": "Keep the site forever; mutually exclusive with retentionDays",
+                    "enum": [
+                      "true"
+                    ],
+                    "type": "string"
+                  },
+                  "label": {
+                    "maxLength": 120,
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "name": {
                     "maxLength": 120,
                     "minLength": 1,
+                    "type": "string"
+                  },
+                  "retentionDays": {
+                    "description": "Finite retention in days; mutually exclusive with forever",
+                    "pattern": "^\\d+$",
                     "type": "string"
                   },
                   "slug": {
@@ -280,8 +300,6 @@
                   }
                 },
                 "required": [
-                  "name",
-                  "slug",
                   "artifact"
                 ],
                 "type": "object"
@@ -547,6 +565,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -575,7 +594,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -607,6 +627,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -635,7 +656,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -667,6 +689,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -695,7 +718,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -727,6 +751,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -755,7 +780,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -787,6 +813,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -815,7 +842,450 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/sites/by-slug/{slug}": {
+      "get": {
+        "operationId": "getSiteBySlug",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "activeDeploymentId": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "artifactUrl": {
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "createdAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                      "type": "string"
+                    },
+                    "deployments": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "createdAt": {
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                            "type": "string"
+                          },
+                          "fileCount": {
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "isActive": {
+                            "type": "boolean"
+                          },
+                          "label": {
+                            "maxLength": 120,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "sourceFilename": {
+                            "maxLength": 255,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "sourceKind": {
+                            "enum": [
+                              "html",
+                              "zip"
+                            ],
+                            "type": "string"
+                          },
+                          "totalBytes": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "versionNumber": {
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "versionNumber",
+                          "label",
+                          "sourceKind",
+                          "sourceFilename",
+                          "fileCount",
+                          "totalBytes",
+                          "createdAt",
+                          "isActive"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "isSystem": {
+                      "type": "boolean"
+                    },
+                    "lifecycle": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "expiresAt": {
+                              "anyOf": [
+                                {
+                                  "format": "date-time",
+                                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "lastActivityAt": {
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                "active"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "lastActivityAt",
+                            "expiresAt"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "expiredAt": {
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                              "type": "string"
+                            },
+                            "lastActivityAt": {
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                              "type": "string"
+                            },
+                            "purgeAfter": {
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                "expired"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "lastActivityAt",
+                            "expiredAt",
+                            "purgeAfter"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "name": {
+                      "maxLength": 120,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "retention": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "days": {
+                              "maximum": 365,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "mode": {
+                              "enum": [
+                                "finite"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "days"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "mode": {
+                              "enum": [
+                                "forever"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "slug": {
+                      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "slug",
+                    "isSystem",
+                    "artifactUrl",
+                    "activeDeploymentId",
+                    "createdAt",
+                    "updatedAt",
+                    "retention",
+                    "lifecycle",
+                    "deployments"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "INVALID_INPUT",
+                            "SLUG_CONFLICT",
+                            "SITE_NOT_FOUND",
+                            "SITE_EXPIRED",
+                            "SITE_NOT_EXPIRED",
+                            "SYSTEM_SITE_IMMUTABLE",
+                            "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
+                            "LIMIT_EXCEEDED",
+                            "INVALID_ARTIFACT",
+                            "INTERNAL_ERROR"
+                          ],
+                          "type": "string"
+                        },
+                        "details": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "details"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "INVALID_INPUT",
+                            "SLUG_CONFLICT",
+                            "SITE_NOT_FOUND",
+                            "SITE_EXPIRED",
+                            "SITE_NOT_EXPIRED",
+                            "SYSTEM_SITE_IMMUTABLE",
+                            "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
+                            "LIMIT_EXCEEDED",
+                            "INVALID_ARTIFACT",
+                            "INTERNAL_ERROR"
+                          ],
+                          "type": "string"
+                        },
+                        "details": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "details"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "INVALID_INPUT",
+                            "SLUG_CONFLICT",
+                            "SITE_NOT_FOUND",
+                            "SITE_EXPIRED",
+                            "SITE_NOT_EXPIRED",
+                            "SYSTEM_SITE_IMMUTABLE",
+                            "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
+                            "LIMIT_EXCEEDED",
+                            "INVALID_ARTIFACT",
+                            "INTERNAL_ERROR"
+                          ],
+                          "type": "string"
+                        },
+                        "details": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -869,6 +1339,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -897,7 +1368,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -929,6 +1401,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -957,7 +1430,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -989,6 +1463,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1017,7 +1492,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -1049,6 +1525,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1077,7 +1554,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -1364,6 +1842,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1392,7 +1871,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -1424,6 +1904,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1452,7 +1933,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -1484,6 +1966,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1512,7 +1995,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -1553,9 +2037,26 @@
                   "artifact": {
                     "format": "binary",
                     "type": "string"
+                  },
+                  "expectedActiveDeploymentId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "force": {
+                    "enum": [
+                      "true"
+                    ],
+                    "type": "string"
+                  },
+                  "label": {
+                    "maxLength": 120,
+                    "minLength": 1,
+                    "type": "string"
                   }
                 },
                 "required": [
+                  "expectedActiveDeploymentId",
                   "artifact"
                 ],
                 "type": "object"
@@ -1821,6 +2322,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1849,7 +2351,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -1881,6 +2384,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1909,7 +2413,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -1941,6 +2446,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -1969,7 +2475,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2001,6 +2508,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -2029,7 +2537,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2061,6 +2570,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -2089,7 +2599,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2121,6 +2632,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -2149,7 +2661,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2438,6 +2951,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -2466,7 +2980,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2498,6 +3013,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -2526,7 +3042,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2558,6 +3075,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -2586,7 +3104,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2618,6 +3137,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -2646,7 +3166,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -2982,6 +3503,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3010,7 +3532,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3042,6 +3565,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3070,7 +3594,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3102,6 +3627,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3130,7 +3656,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3162,6 +3689,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3190,7 +3718,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3499,6 +4028,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3527,7 +4057,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3559,6 +4090,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3587,7 +4119,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3619,6 +4152,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3647,7 +4181,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3679,6 +4214,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3707,7 +4243,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3739,6 +4276,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3767,7 +4305,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3799,6 +4338,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3827,7 +4367,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
@@ -3888,6 +4429,7 @@
                             "SITE_NOT_EXPIRED",
                             "SYSTEM_SITE_IMMUTABLE",
                             "DEPLOYMENT_NOT_FOUND",
+                            "STALE_DEPLOYMENT",
                             "LIMIT_EXCEEDED",
                             "INVALID_ARTIFACT",
                             "INTERNAL_ERROR"
@@ -3916,7 +4458,8 @@
                       },
                       "required": [
                         "code",
-                        "message"
+                        "message",
+                        "details"
                       ],
                       "type": "object"
                     }
