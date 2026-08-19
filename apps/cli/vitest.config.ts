@@ -23,6 +23,13 @@ export default defineConfig({
       thresholds: {
         ...globalCoverageThreshold,
         "src/api/**/*.ts": foundationCoverageThreshold,
+        "src/artifacts/artifact-errors.ts": foundationCoverageThreshold,
+        "src/artifacts/artifact-file.ts": foundationCoverageThreshold,
+        "src/artifacts/artifact-preparer.ts": foundationCoverageThreshold,
+        "src/artifacts/directory-zip.ts": foundationCoverageThreshold,
+        "src/artifacts/index.ts": foundationCoverageThreshold,
+        "src/artifacts/verified-file-handle.ts": foundationCoverageThreshold,
+        "src/artifacts/zip-preflight.ts": foundationCoverageThreshold,
         "src/commands/**/*.ts": foundationCoverageThreshold,
         "src/config/**/*.ts": foundationCoverageThreshold,
         "src/output/**/*.ts": foundationCoverageThreshold,

@@ -38,7 +38,20 @@ export type ValidatedArtifactPath = {
 };
 
 export type ArtifactEntryKind = "directory" | "file";
+export type ArtifactZipEntryMetadata = {
+  fileName: string;
+  externalFileAttributes: number;
+  generalPurposeBitFlag: number;
+  compressionMethod: number;
+};
 export type ArtifactPolicyFailure = "invalid" | "limit";
+
+const ENCRYPTED_FLAG = 0x1;
+const UNIX_FILE_TYPE_MASK = 0o170000;
+const UNIX_DIRECTORY_TYPE = 0o040000;
+const UNIX_REGULAR_FILE_TYPE = 0o100000;
+const STORED_COMPRESSION = 0;
+const DEFLATE_COMPRESSION = 8;
 
 export class ArtifactPolicyError extends Error {
   constructor(
@@ -54,7 +67,7 @@ export class ArtifactPolicyError extends Error {
 export function validateArtifactEntryPath(
   rawPath: string,
   kind: ArtifactEntryKind,
-  limits: ArtifactPathLimits,
+  limits?: ArtifactPathLimits,
 ): ValidatedArtifactPath {
   const isDirectory = kind === "directory";
   if (
@@ -103,7 +116,7 @@ export function validateArtifactEntryPath(
     );
   }
 
-  if (rawSegments.length > limits.maxPathDepth) {
+  if (limits !== undefined && rawSegments.length > limits.maxPathDepth) {
     throw new ArtifactPolicyError(
       "limit",
       `Archive entry exceeds the maximum path depth of ${limits.maxPathDepth}`,
@@ -113,7 +126,10 @@ export function validateArtifactEntryPath(
 
   const segments = rawSegments.map((segment) => segment.normalize("NFC"));
   const relativePath = segments.join("/");
-  if (Buffer.byteLength(relativePath, "utf8") > limits.maxPathBytes) {
+  if (
+    limits !== undefined &&
+    Buffer.byteLength(relativePath, "utf8") > limits.maxPathBytes
+  ) {
     throw new ArtifactPolicyError(
       "limit",
       `Archive entry path exceeds the maximum of ${limits.maxPathBytes} bytes`,
@@ -134,6 +150,43 @@ export function validateArtifactEntryPath(
   return { relativePath, segments };
 }
 
+export function validateZipEntryMetadata(
+  entry: ArtifactZipEntryMetadata,
+): ArtifactEntryKind {
+  if ((entry.generalPurposeBitFlag & ENCRYPTED_FLAG) !== 0) {
+    throw new ArtifactPolicyError(
+      "invalid",
+      "Encrypted archive entries are not supported",
+    );
+  }
+  if (
+    entry.compressionMethod !== STORED_COMPRESSION &&
+    entry.compressionMethod !== DEFLATE_COMPRESSION
+  ) {
+    throw new ArtifactPolicyError(
+      "invalid",
+      "Archive entry uses an unsupported compression method",
+    );
+  }
+
+  const hasDirectoryMarker = entry.fileName.endsWith("/");
+  const unixMode = entry.externalFileAttributes >>> 16;
+  const unixFileType = unixMode & UNIX_FILE_TYPE_MASK;
+  if (unixFileType === 0) {
+    return hasDirectoryMarker ? "directory" : "file";
+  }
+  if (unixFileType === UNIX_DIRECTORY_TYPE && hasDirectoryMarker) {
+    return "directory";
+  }
+  if (unixFileType === UNIX_REGULAR_FILE_TYPE && !hasDirectoryMarker) {
+    return "file";
+  }
+  throw new ArtifactPolicyError(
+    "invalid",
+    "Archive contains a symlink or non-regular entry",
+  );
+}
+
 export function isAllowedFilePath(relativePath: string): boolean {
   const filename = path.posix.basename(relativePath);
   return !filename.startsWith(".") && contentTypeForPath(filename) !== null;
@@ -150,7 +203,7 @@ export function contentTypeForPath(relativePath: string): string | null {
 }
 
 export class ArtifactEntryManifest {
-  readonly #limits: ArtifactPathLimits;
+  readonly #limits: ArtifactPathLimits | undefined;
   readonly #entriesByKey = new Map<
     string,
     { kind: ArtifactEntryKind; relativePath: string }
@@ -158,7 +211,7 @@ export class ArtifactEntryManifest {
   readonly #canonicalPaths = new Map<string, string>();
   #hasRootIndex = false;
 
-  constructor(limits: ArtifactPathLimits) {
+  constructor(limits?: ArtifactPathLimits) {
     this.#limits = limits;
   }
 
@@ -227,12 +280,16 @@ export class ArtifactEntryManifest {
   }
 
   assertHasRootIndex(): void {
-    if (!this.#hasRootIndex) {
+    if (!this.hasRootIndex()) {
       throw new ArtifactPolicyError(
         "invalid",
         "ZIP archive must contain index.html at its root",
       );
     }
+  }
+
+  hasRootIndex(): boolean {
+    return this.#hasRootIndex;
   }
 }
 

@@ -7,6 +7,7 @@ import {
   contentTypeForPath,
   isAllowedFilePath,
   validateArtifactEntryPath,
+  validateZipEntryMetadata,
 } from "./artifact-entry-policy.js";
 
 const limits = { maxPathBytes: 240, maxPathDepth: 20 };
@@ -97,6 +98,7 @@ describe("artifact manifest", () => {
     manifest.register("index.html", "file");
     manifest.register("assets/", "directory");
     manifest.register("assets/app.js", "file");
+    expect(manifest.hasRootIndex()).toBe(true);
     expect(() => manifest.assertHasRootIndex()).not.toThrow();
   });
 
@@ -164,8 +166,64 @@ describe("artifact manifest", () => {
     for (const [entryPath, kind] of entries) {
       manifest.register(entryPath, kind);
     }
+    expect(manifest.hasRootIndex()).toBe(false);
     expect(() => manifest.assertHasRootIndex()).toThrowError(
       "ZIP archive must contain index.html at its root",
     );
+  });
+});
+
+describe("ZIP entry metadata", () => {
+  const regularFile = {
+    fileName: "index.html",
+    externalFileAttributes: 0o100644 << 16,
+    generalPurposeBitFlag: 0,
+    compressionMethod: 8,
+  };
+
+  it.each([
+    ["regular file", regularFile, "file"],
+    [
+      "directory",
+      {
+        ...regularFile,
+        fileName: "assets/",
+        externalFileAttributes: 0o040755 << 16,
+      },
+      "directory",
+    ],
+    [
+      "DOS file without a Unix mode",
+      { ...regularFile, externalFileAttributes: 0, compressionMethod: 0 },
+      "file",
+    ],
+  ] as const)("classifies %s", (_name, entry, expectedKind) => {
+    expect(validateZipEntryMetadata(entry)).toBe(expectedKind);
+  });
+
+  it.each([
+    ["traditional encryption", { generalPurposeBitFlag: 1 }],
+    ["unsupported compression", { compressionMethod: 99 }],
+    ["symlink", { externalFileAttributes: 0o120777 << 16 }],
+    ["FIFO", { externalFileAttributes: 0o010644 << 16 }],
+    [
+      "directory mode without marker",
+      { externalFileAttributes: 0o040755 << 16 },
+    ],
+    [
+      "file mode with directory marker",
+      { fileName: "index.html/", externalFileAttributes: 0o100644 << 16 },
+    ],
+  ] as const)("rejects %s", (_name, changes) => {
+    expect(() =>
+      validateZipEntryMetadata({ ...regularFile, ...changes }),
+    ).toThrow(ArtifactPolicyError);
+  });
+
+  it("supports structural validation without copying server path limits", () => {
+    const manifest = new ArtifactEntryManifest();
+    manifest.register(`${"nested/".repeat(25)}asset.js`, "file");
+    manifest.register("index.html", "file");
+    expect(() => manifest.assertHasRootIndex()).not.toThrow();
   });
 });

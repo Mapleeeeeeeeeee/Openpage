@@ -3,19 +3,15 @@ import { mkdir, open, rm } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { type Entry, openPromise } from "yauzl";
+import { openPromise } from "yauzl";
 
 import {
   ArtifactEntryManifest,
   ArtifactPolicyError,
+  validateZipEntryMetadata,
 } from "@static-html-publishing/artifact-policy";
 
 import { type UploadPolicy } from "./upload-policy.js";
-
-const ENCRYPTED_FLAG = 0x1;
-const UNIX_FILE_TYPE_MASK = 0o170000;
-const UNIX_DIRECTORY_TYPE = 0o040000;
-const UNIX_REGULAR_FILE_TYPE = 0o100000;
 
 export type ExtractedArtifact = {
   fileCount: number;
@@ -32,45 +28,6 @@ export class ZipValidationError extends Error {
   ) {
     super(message);
     this.name = "ZipValidationError";
-  }
-}
-
-function classifyEntry(entry: Entry): "directory" | "file" {
-  const hasDirectoryMarker = entry.fileName.endsWith("/");
-  const unixMode = entry.externalFileAttributes >>> 16;
-  const unixFileType = unixMode & UNIX_FILE_TYPE_MASK;
-
-  if (unixFileType !== 0) {
-    if (unixFileType === UNIX_DIRECTORY_TYPE && hasDirectoryMarker) {
-      return "directory";
-    }
-    if (unixFileType === UNIX_REGULAR_FILE_TYPE && !hasDirectoryMarker) {
-      return "file";
-    }
-    throw new ZipValidationError(
-      "invalid",
-      "Archive contains a symlink or non-regular entry",
-    );
-  }
-
-  return hasDirectoryMarker ? "directory" : "file";
-}
-
-function validateEntryData(entry: Entry): void {
-  if (
-    (entry.generalPurposeBitFlag & ENCRYPTED_FLAG) !== 0 ||
-    entry.isEncrypted()
-  ) {
-    throw new ZipValidationError(
-      "invalid",
-      "Encrypted archive entries are not supported",
-    );
-  }
-  if (!entry.canDecodeFileData()) {
-    throw new ZipValidationError(
-      "invalid",
-      "Archive entry uses an unsupported compression method",
-    );
   }
 }
 
@@ -157,21 +114,8 @@ export async function extractZip(
         );
       }
 
-      validateEntryData(entry);
-      const entryKind = classifyEntry(entry);
-      let validatedPath;
-      try {
-        validatedPath = manifest.register(entry.fileName, entryKind);
-      } catch (error: unknown) {
-        if (error instanceof ArtifactPolicyError) {
-          throw new ZipValidationError(
-            error.failure,
-            error.message,
-            error.details,
-          );
-        }
-        throw error;
-      }
+      const entryKind = validateZipEntryMetadata(entry);
+      const validatedPath = manifest.register(entry.fileName, entryKind);
 
       const destination = path.join(
         contentDirectory,
@@ -210,20 +154,12 @@ export async function extractZip(
       fileCount += 1;
     }
 
-    try {
-      manifest.assertHasRootIndex();
-    } catch (error: unknown) {
-      if (error instanceof ArtifactPolicyError) {
-        throw new ZipValidationError(
-          error.failure,
-          error.message,
-          error.details,
-        );
-      }
-      throw error;
-    }
+    manifest.assertHasRootIndex();
   } catch (error: unknown) {
     await rm(contentDirectory, { recursive: true, force: true });
+    if (error instanceof ArtifactPolicyError) {
+      throw new ZipValidationError(error.failure, error.message, error.details);
+    }
     if (error instanceof ZipValidationError) {
       throw error;
     }

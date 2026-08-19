@@ -12,19 +12,24 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
-    "coverage": "vitest run --coverage",
+    "test": "pnpm build && vitest run",
+    "coverage": "pnpm build && vitest run --coverage",
     "pack:check": "pnpm pack --dry-run"
   },
   "dependencies": {
+    "@static-html-publishing/artifact-policy": "workspace:*",
     "@static-html-publishing/contracts": "workspace:*",
     "commander": "15.0.0",
     "env-paths": "4.0.0",
     "open": "11.0.1",
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1",
     "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
+    "@types/yauzl": "3.4.0",
+    "@types/yazl": "3.3.1",
     "@vitest/coverage-v8": "4.1.10",
     "typescript": "7.0.2",
     "vitest": "4.1.10"
