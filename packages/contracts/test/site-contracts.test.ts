@@ -174,6 +174,7 @@ describe("site response contracts", () => {
   const deployment = {
     id: deploymentId,
     versionNumber: 1,
+    label: "Initial deployment",
     sourceKind: "html",
     sourceFilename: "index.html",
     fileCount: 1,
@@ -233,6 +234,23 @@ describe("site response contracts", () => {
         ...deployment,
         versionNumber: 0,
         totalBytes: -1,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires a non-empty deployment label within the display limit", () => {
+    const { label: _label, ...deploymentWithoutLabel } = deployment;
+
+    expect(
+      deploymentResponseSchema.safeParse(deploymentWithoutLabel).success,
+    ).toBe(false);
+    expect(
+      deploymentResponseSchema.safeParse({ ...deployment, label: "" }).success,
+    ).toBe(false);
+    expect(
+      deploymentResponseSchema.safeParse({
+        ...deployment,
+        label: "x".repeat(121),
       }).success,
     ).toBe(false);
   });

@@ -72,6 +72,7 @@ describe("PublishingService", () => {
         {
           id: FIRST_DEPLOYMENT_ID,
           versionNumber: 1,
+          label: "Initial deployment",
           sourceKind: "html",
           sourceFilename: "page.html",
           isActive: true,
@@ -130,11 +131,13 @@ describe("PublishingService", () => {
       expect.objectContaining({
         id: SECOND_DEPLOYMENT_ID,
         versionNumber: 2,
+        label: "Deployment 2",
         isActive: true,
       }),
       expect.objectContaining({
         id: FIRST_DEPLOYMENT_ID,
         versionNumber: 1,
+        label: "Initial deployment",
         isActive: false,
       }),
     ]);
@@ -1098,6 +1101,11 @@ function deploymentFromRecord(
     id: input.deploymentId,
     siteId: input.siteId,
     versionNumber,
+    label:
+      input.label ??
+      (versionNumber === 1
+        ? "Initial deployment"
+        : `Deployment ${versionNumber}`),
     sourceKind: input.sourceKind,
     sourceFilename: input.sourceFilename,
     fileCount: input.fileCount,

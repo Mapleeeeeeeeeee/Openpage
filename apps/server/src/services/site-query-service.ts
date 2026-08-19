@@ -53,6 +53,7 @@ function mapDeployment(deployment: Deployment): DeploymentResponse {
   return {
     id: deployment.id,
     versionNumber: deployment.versionNumber,
+    label: deployment.label,
     sourceKind: deployment.sourceKind,
     sourceFilename: deployment.sourceFilename,
     fileCount: deployment.fileCount,

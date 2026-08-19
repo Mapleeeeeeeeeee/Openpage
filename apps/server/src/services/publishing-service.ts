@@ -95,6 +95,7 @@ export class PublishingService {
       const site = this.#repository.createWithInitialDeployment({
         siteId,
         deploymentId,
+        label: null,
         name: input.name,
         slug: input.slug,
         isSystem,
@@ -135,6 +136,7 @@ export class PublishingService {
         const result = this.#repository.addAndActivateDeployment({
           siteId,
           deploymentId,
+          label: null,
           sourceKind: prepared.sourceKind,
           sourceFilename: prepared.sourceFilename,
           fileCount: prepared.fileCount,

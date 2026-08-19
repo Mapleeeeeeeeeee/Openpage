@@ -417,6 +417,7 @@ function detail(policy: RetentionPolicy): SiteDetail {
         id: DEPLOYMENT_ID,
         siteId: SITE_ID,
         versionNumber: 1,
+        label: "Initial deployment",
         sourceKind: "html",
         sourceFilename: "index.html",
         fileCount: 1,

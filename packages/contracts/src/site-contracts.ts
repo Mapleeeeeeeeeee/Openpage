@@ -18,6 +18,7 @@ export const slugSchema = z
 export const siteIdSchema = z.uuid();
 export const deploymentIdSchema = z.uuid();
 export const utcDateTimeSchema = z.iso.datetime();
+export const deploymentLabelSchema = z.string().trim().min(1).max(120);
 
 export const retentionPolicySchema = z.discriminatedUnion("mode", [
   z
@@ -91,6 +92,7 @@ export type RollbackRequest = z.infer<typeof rollbackRequestSchema>;
 export const deploymentResponseSchema = z.object({
   id: deploymentIdSchema,
   versionNumber: z.int().positive(),
+  label: deploymentLabelSchema,
   sourceKind: sourceKindSchema,
   sourceFilename: z.string().min(1).max(255),
   fileCount: z.int().positive(),

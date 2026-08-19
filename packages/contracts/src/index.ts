@@ -34,6 +34,7 @@ export {
   createSiteFieldsSchema,
   DEFAULT_SITE_RETENTION_DAYS,
   deploymentIdSchema,
+  deploymentLabelSchema,
   deploymentResponseSchema,
   expiredLifecycleSchema,
   healthResponseSchema,

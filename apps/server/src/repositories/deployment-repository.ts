@@ -7,6 +7,7 @@ export type Deployment = {
   id: string;
   siteId: string;
   versionNumber: number;
+  label: string;
   sourceKind: SourceKind;
   sourceFilename: string;
   fileCount: number;
@@ -19,6 +20,7 @@ type DeploymentRow = {
   id: string;
   site_id: string;
   version_number: number;
+  label: string | null;
   source_kind: SourceKind;
   source_filename: string;
   file_count: number;
@@ -36,6 +38,7 @@ export class SqliteDeploymentRepository {
         deployments.id,
         deployments.site_id,
         deployments.version_number,
+        deployments.label,
         deployments.source_kind,
         deployments.source_filename,
         deployments.file_count,
@@ -59,6 +62,7 @@ export function mapDeploymentRow(row: DeploymentRow): Deployment {
     id: row.id,
     siteId: row.site_id,
     versionNumber: row.version_number,
+    label: deploymentLabel(row.label, row.version_number),
     sourceKind: row.source_kind,
     sourceFilename: row.source_filename,
     fileCount: row.file_count,
@@ -66,4 +70,13 @@ export function mapDeploymentRow(row: DeploymentRow): Deployment {
     createdAt: row.created_at,
     isActive: row.is_active === 1,
   };
+}
+
+function deploymentLabel(label: string | null, versionNumber: number): string {
+  if (label !== null) {
+    return label;
+  }
+  return versionNumber === 1
+    ? "Initial deployment"
+    : `Deployment ${versionNumber}`;
 }

@@ -56,6 +56,7 @@ export type DeleteSiteResult =
 
 export type DeploymentRecord = {
   deploymentId: string;
+  label: string | null;
   sourceKind: SourceKind;
   sourceFilename: string;
   fileCount: number;
@@ -241,7 +242,7 @@ export class SqliteSiteRepository implements SiteRepository {
     [string, number | null, string, string | null]
   >;
   readonly #insertDeploymentStatement: Database.Statement<
-    [string, string, number, SourceKind, string, number, number, string]
+    [string, string, number, string | null, SourceKind, string, number, number, string]
   >;
   readonly #nextVersionStatement: Database.Statement<[string], { next_version: number }>;
   readonly #activateDeploymentStatement: Database.Statement<[string, string, string]>;
@@ -335,9 +336,9 @@ export class SqliteSiteRepository implements SiteRepository {
     `);
     this.#insertDeploymentStatement = database.prepare(`
       INSERT INTO deployments (
-        id, site_id, version_number, source_kind, source_filename,
+        id, site_id, version_number, label, source_kind, source_filename,
         file_count, total_bytes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.#nextVersionStatement = database.prepare<[string], { next_version: number }>(`
       SELECT COALESCE(MAX(version_number), 0) + 1 AS next_version
@@ -742,6 +743,7 @@ export class SqliteSiteRepository implements SiteRepository {
       input.deploymentId,
       input.siteId,
       version,
+      input.label,
       input.sourceKind,
       input.sourceFilename,
       input.fileCount,

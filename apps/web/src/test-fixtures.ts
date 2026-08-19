@@ -39,6 +39,7 @@ export function deployment(
   return {
     id: FIRST_DEPLOYMENT_ID,
     versionNumber: 1,
+    label: "Initial deployment",
     sourceKind: "html",
     sourceFilename: "index.html",
     fileCount: 1,

@@ -63,7 +63,9 @@ describe("Demo seed lifecycle", () => {
       });
       expect(
         resources.queryService.getSite(createdDemo.id).deployments,
-      ).toHaveLength(1);
+      ).toEqual([
+        expect.objectContaining({ label: "Initial deployment" }),
+      ]);
 
       await expect(
         ensureDemoSite(resources, repeatedVersionOnePath),
@@ -85,6 +87,10 @@ describe("Demo seed lifecycle", () => {
         isSystem: true,
       });
       expect(updatedDemo.deployments).toHaveLength(2);
+      expect(updatedDemo.deployments.map(({ label }) => label)).toEqual([
+        "Deployment 2",
+        "Initial deployment",
+      ]);
       expect(updatedDemo.deployments.map(({ isActive }) => isActive)).toEqual([
         true,
         false,

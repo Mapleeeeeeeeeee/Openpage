@@ -57,7 +57,7 @@ describe("database bootstrap", () => {
       testDatabase.database
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all(),
-    ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
+    ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
     expect(testDatabase.database.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(testDatabase.database.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(testDatabase.database.pragma("synchronous", { simple: true })).toBe(2);
@@ -73,7 +73,7 @@ describe("database bootstrap", () => {
       reopenedDatabase
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all(),
-    ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
+    ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
   });
 
   it("defers the initial active-deployment foreign key until transaction commit", () => {
@@ -304,6 +304,71 @@ describe("database bootstrap", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
+  it("migrates 003 deployment rows without rewriting their metadata", () => {
+    const directory = mkdtempSync(join(tmpdir(), "static-publisher-label-legacy-"));
+    const legacyMigrations = join(directory, "migrations");
+    mkdirSync(legacyMigrations);
+    for (const filename of [
+      "001-initial.sql",
+      "002-system-sites.sql",
+      "003-site-retention.sql",
+    ]) {
+      copyFileSync(
+        join(migrationsDirectory, filename),
+        join(legacyMigrations, filename),
+      );
+    }
+    const databasePath = join(directory, "app.sqlite");
+    const legacyDatabase = openDatabase({
+      databasePath,
+      migrationsDirectory: legacyMigrations,
+      migrationClock: () => new Date(createdAt),
+    });
+    insertLegacySiteWithRetention(legacyDatabase, {
+      siteId: "legacy-label-site",
+      deploymentId: "legacy-label-deployment",
+      slug: "legacy-label",
+      timestamp: createdAt,
+    });
+    legacyDatabase.close();
+
+    copyFileSync(
+      join(migrationsDirectory, "004-deployment-label.sql"),
+      join(legacyMigrations, "004-deployment-label.sql"),
+    );
+    const migratedDatabase = openDatabase({
+      databasePath,
+      migrationsDirectory: legacyMigrations,
+    });
+    const migratedRepository = new SqliteSiteRepository(migratedDatabase);
+
+    expect(
+      migratedDatabase
+        .prepare(
+          `SELECT id, site_id, version_number, source_filename, label
+           FROM deployments WHERE id = ?`,
+        )
+        .get("legacy-label-deployment"),
+    ).toEqual({
+      id: "legacy-label-deployment",
+      site_id: "legacy-label-site",
+      version_number: 1,
+      source_filename: "index.html",
+      label: null,
+    });
+    expect(
+      migratedRepository.findDetailById("legacy-label-site")?.deployments,
+    ).toEqual([
+      expect.objectContaining({
+        id: "legacy-label-deployment",
+        label: "Initial deployment",
+      }),
+    ]);
+
+    migratedDatabase.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
   it("enforces retention cross-field checks and exposes both due-query indexes", () => {
     const { database, repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
@@ -362,6 +427,29 @@ describe("database bootstrap", () => {
     expect(expiryPlan).toContain("site_retention_due_expiry");
     expect(purgePlan).toContain("site_retention_due_purge");
   });
+
+  it("allows null deployment labels and rejects labels outside the persistence boundary", () => {
+    const { database, repository } = createTestDatabase();
+    repository.createWithInitialDeployment(initialSite());
+
+    expect(
+      database
+        .prepare("SELECT label FROM deployments WHERE id = ?")
+        .get("deployment-1"),
+    ).toEqual({ label: null });
+    for (const invalidLabel of ["", "   ", "x".repeat(121)]) {
+      expect(() =>
+        repository.addAndActivateDeployment({
+          ...nextDeployment(
+            `deployment-invalid-label-${invalidLabel.length}`,
+            "2026-08-14T04:00:00.000Z",
+          ),
+          label: invalidLabel,
+        }),
+      ).toThrow(/CHECK constraint failed/);
+    }
+    expect(repository.findDetailById("site-1")?.deployments).toHaveLength(1);
+  });
 });
 
 describe("SqliteSiteRepository", () => {
@@ -389,6 +477,7 @@ describe("SqliteSiteRepository", () => {
           id: "deployment-1",
           siteId: "site-1",
           versionNumber: 1,
+          label: "Initial deployment",
           sourceKind: "html",
           sourceFilename: "report.html",
           fileCount: 1,
@@ -567,6 +656,59 @@ describe("SqliteSiteRepository", () => {
     expect(detail.deployments.map((deployment) => deployment.isActive)).toEqual([
       true,
       false,
+    ]);
+    expect(detail.deployments.map((deployment) => deployment.label)).toEqual([
+      "Deployment 2",
+      "Initial deployment",
+    ]);
+  });
+
+  it("persists explicit and default labels as immutable deployment metadata", () => {
+    const testDatabase = createTestDatabase();
+    testDatabase.repository.createWithInitialDeployment({
+      ...initialSite(),
+      label: "First release",
+    });
+    testDatabase.repository.addAndActivateDeployment({
+      ...nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      label: "Mobile fixes",
+    });
+    testDatabase.repository.addAndActivateDeployment(
+      nextDeployment("deployment-3", "2026-08-14T05:00:00.000Z"),
+    );
+
+    expect(
+      testDatabase.repository
+        .findDetailById("site-1")
+        ?.deployments.map(({ id, label }) => ({ id, label })),
+    ).toEqual([
+      { id: "deployment-3", label: "Deployment 3" },
+      { id: "deployment-2", label: "Mobile fixes" },
+      { id: "deployment-1", label: "First release" },
+    ]);
+    expect(
+      testDatabase.database
+        .prepare("SELECT id, label FROM deployments ORDER BY version_number")
+        .all(),
+    ).toEqual([
+      { id: "deployment-1", label: "First release" },
+      { id: "deployment-2", label: "Mobile fixes" },
+      { id: "deployment-3", label: null },
+    ]);
+
+    const databasePath = testDatabase.database.name;
+    testDatabase.database.close();
+    const reopenedDatabase = openDatabase({ databasePath, migrationsDirectory });
+    testDatabase.database = reopenedDatabase;
+    testDatabase.repository = new SqliteSiteRepository(reopenedDatabase);
+    expect(
+      testDatabase.repository
+        .findDetailById("site-1")
+        ?.deployments.map(({ id, label }) => ({ id, label })),
+    ).toEqual([
+      { id: "deployment-3", label: "Deployment 3" },
+      { id: "deployment-2", label: "Mobile fixes" },
+      { id: "deployment-1", label: "First release" },
     ]);
   });
 
@@ -1222,6 +1364,49 @@ function insertLegacySite(
   })();
 }
 
+function insertLegacySiteWithRetention(
+  database: Database.Database,
+  input: {
+    siteId: string;
+    deploymentId: string;
+    slug: string;
+    timestamp: string;
+  },
+): void {
+  database.transaction(() => {
+    database
+      .prepare(
+        `INSERT INTO sites (
+           id, name, slug, active_deployment_id, created_at, updated_at, is_system
+         ) VALUES (?, ?, ?, ?, ?, ?, 0)`,
+      )
+      .run(
+        input.siteId,
+        input.slug,
+        input.slug,
+        input.deploymentId,
+        input.timestamp,
+        input.timestamp,
+      );
+    database
+      .prepare(
+        `INSERT INTO deployments (
+           id, site_id, version_number, source_kind, source_filename,
+           file_count, total_bytes, created_at
+         ) VALUES (?, ?, 1, 'html', 'index.html', 1, 42, ?)`,
+      )
+      .run(input.deploymentId, input.siteId, input.timestamp);
+    database
+      .prepare(
+        `INSERT INTO site_retention (
+           site_id, retention_days, lifecycle_status, last_activity_at,
+           expires_at, expired_at, purge_after
+         ) VALUES (?, 14, 'active', ?, ?, NULL, NULL)`,
+      )
+      .run(input.siteId, input.timestamp, "2026-08-28T03:00:00.000Z");
+  })();
+}
+
 type WorkerMessage =
   | { type: "ready" }
   | { type: "contended"; errorCode: string }
@@ -1306,6 +1491,7 @@ function initialSite(): CreateSiteRecord {
     slug: "quarterly-report",
     isSystem: false,
     deploymentId: "deployment-1",
+    label: null,
     sourceKind: "html",
     sourceFilename: "report.html",
     fileCount: 1,
@@ -1322,6 +1508,7 @@ function nextDeployment(
   return {
     siteId: "site-1",
     deploymentId,
+    label: null,
     sourceKind: "zip",
     sourceFilename: `${deploymentId}.zip`,
     fileCount: 3,

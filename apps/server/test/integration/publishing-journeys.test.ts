@@ -61,7 +61,11 @@ describe("publishing journeys", () => {
     expect(artifact.status).toBe(200);
     expect(await artifact.text()).toContain("journey-v1");
     expect(created.deployments).toHaveLength(1);
-    expect(created.deployments[0]).toMatchObject({ versionNumber: 1, isActive: true });
+    expect(created.deployments[0]).toMatchObject({
+      versionNumber: 1,
+      label: "Initial deployment",
+      isActive: true,
+    });
   });
 
   it("publishes a ZIP with a nested asset while preserving the fixed URL", async () => {
@@ -89,8 +93,16 @@ describe("publishing journeys", () => {
 
     expect(updated.artifactUrl).toBe(created.artifactUrl);
     expect(updated.deployments).toHaveLength(2);
-    expect(updated.deployments[0]).toMatchObject({ versionNumber: 2, isActive: true });
-    expect(updated.deployments[1]).toMatchObject({ versionNumber: 1, isActive: false });
+    expect(updated.deployments[0]).toMatchObject({
+      versionNumber: 2,
+      label: "Deployment 2",
+      isActive: true,
+    });
+    expect(updated.deployments[1]).toMatchObject({
+      versionNumber: 1,
+      label: "Initial deployment",
+      isActive: false,
+    });
     expect(await (await fetch(updated.artifactUrl)).text()).toContain("journey-v2");
     const nestedAsset = await fetch(new URL("assets/logo.svg", updated.artifactUrl));
     expect(nestedAsset.status).toBe(200);
