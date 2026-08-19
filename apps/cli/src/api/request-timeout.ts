@@ -8,12 +8,17 @@ export async function runWithTimeout<T>(
   parentSignal: AbortSignal,
   timeoutMs: number,
   operation: (signal: AbortSignal) => Promise<T>,
+  options: { waitForOperationAfterAbort?: boolean } = {},
 ): Promise<T> {
+  if (parentSignal.aborted) {
+    throw parentSignal.reason;
+  }
   const timeoutController = new AbortController();
   const timeout = setTimeout(() => timeoutController.abort(), timeoutMs);
   const signal = AbortSignal.any([parentSignal, timeoutController.signal]);
   let removeAbortListener = (): void => undefined;
 
+  let operationPromise: Promise<T> | null = null;
   try {
     const aborted = new Promise<never>((_resolve, reject) => {
       const rejectWithAbortReason = (): void => {
@@ -27,8 +32,16 @@ export async function runWithTimeout<T>(
       removeAbortListener = () =>
         signal.removeEventListener("abort", rejectWithAbortReason);
     });
-    return await Promise.race([operation(signal), aborted]);
+    operationPromise = operation(signal);
+    return await Promise.race([operationPromise, aborted]);
   } catch (error) {
+    if (
+      signal.aborted &&
+      options.waitForOperationAfterAbort === true &&
+      operationPromise !== null
+    ) {
+      await operationPromise.catch(() => undefined);
+    }
     if (timeoutController.signal.aborted && !parentSignal.aborted) {
       throw new CliError(
         6,

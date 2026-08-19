@@ -7,9 +7,11 @@ import {
 import { CliError, unexpectedCliError } from "./cli-error.js";
 import {
   type CommandHandlers,
-  createUnwiredCommandHandlers,
+  createCommandHandlers,
   type RemoteCommandContext,
 } from "./commands/command-handlers.js";
+import type { FetchTransport } from "./api/page-api.js";
+import type { ArtifactPreparer } from "./artifacts/index.js";
 import { resolveApiUrl } from "./config/api-url.js";
 import { ConfigStore } from "./config/config-store.js";
 import {
@@ -61,6 +63,8 @@ export interface RunCliDependencies {
   cwd?: string;
   environment?: NodeJS.ProcessEnv;
   signalContext?: CliSignalContext;
+  artifactPreparer?: ArtifactPreparer;
+  fetchTransport?: FetchTransport;
 }
 
 export async function runCli(
@@ -77,7 +81,16 @@ export async function runCli(
     return preparse.error.exitCode;
   }
 
-  const handlers = dependencies.handlers ?? createUnwiredCommandHandlers();
+  const handlers =
+    dependencies.handlers ??
+    createCommandHandlers({
+      ...(dependencies.artifactPreparer === undefined
+        ? {}
+        : { artifactPreparer: dependencies.artifactPreparer }),
+      ...(dependencies.fetchTransport === undefined
+        ? {}
+        : { fetchTransport: dependencies.fetchTransport }),
+    });
   const configStore = dependencies.configStore ?? new ConfigStore();
   const browserLauncher =
     dependencies.browserLauncher ?? new DefaultBrowserLauncher();
@@ -115,9 +128,7 @@ export async function runCli(
       ? null
       : await configStore.read();
     const resolved = resolveApiUrl({
-      ...(options.apiUrl === undefined
-        ? {}
-        : { commandValue: options.apiUrl }),
+      ...(options.apiUrl === undefined ? {} : { commandValue: options.apiUrl }),
       environment,
       userValue: storedConfig?.apiUrl ?? null,
     });
@@ -198,17 +209,15 @@ export async function runCli(
     .description("activate an existing deployment version")
     .argument("<url-or-uuid>")
     .argument("<version>")
-    .action(
-      async (target: string, version: string, _options, command) => {
-        const globalOptions = command.optsWithGlobals() as GlobalOptions;
-        validateOutputMode(globalOptions, false);
-        commandResult = await handlers.rollback({
-          ...(await commonContext(globalOptions)),
-          target: parseSiteTarget(target),
-          version: parsePositiveInteger(version, "version"),
-        });
-      },
-    );
+    .action(async (target: string, version: string, _options, command) => {
+      const globalOptions = command.optsWithGlobals() as GlobalOptions;
+      validateOutputMode(globalOptions, false);
+      commandResult = await handlers.rollback({
+        ...(await commonContext(globalOptions)),
+        target: parseSiteTarget(target),
+        version: parsePositiveInteger(version, "version"),
+      });
+    });
 
   program
     .command("retention")
@@ -245,19 +254,17 @@ export async function runCli(
     .description("permanently delete a Site")
     .argument("<url-or-uuid>")
     .option("--yes")
-    .action(
-      async (target: string, options: { yes?: boolean }, command) => {
-        const globalOptions = command.optsWithGlobals() as GlobalOptions;
-        validateOutputMode(globalOptions, false);
-        if (options.yes !== true) {
-          throw usageError("Delete requires --yes.");
-        }
-        commandResult = await handlers.delete({
-          ...(await commonContext(globalOptions)),
-          target: parseSiteTarget(target),
-        });
-      },
-    );
+    .action(async (target: string, options: { yes?: boolean }, command) => {
+      const globalOptions = command.optsWithGlobals() as GlobalOptions;
+      validateOutputMode(globalOptions, false);
+      if (options.yes !== true) {
+        throw usageError("Delete requires --yes.");
+      }
+      commandResult = await handlers.delete({
+        ...(await commonContext(globalOptions)),
+        target: parseSiteTarget(target),
+      });
+    });
 
   program
     .command("open")
@@ -392,9 +399,7 @@ function addConfigCommands(
           value: effective.value,
           source: effective.source,
         },
-        humanLines: [
-          `api-url = ${effective.value} (${effective.source})`,
-        ],
+        humanLines: [`api-url = ${effective.value} (${effective.source})`],
       });
     });
 
@@ -429,9 +434,7 @@ function addConfigCommands(
           },
         },
       },
-      humanLines: [
-        `api-url = ${effective.value} (${effective.source})`,
-      ],
+      humanLines: [`api-url = ${effective.value} (${effective.source})`],
     });
   });
 }
@@ -614,10 +617,7 @@ function preparseGlobalOptions(rawArgv: readonly string[]): PreparseResult {
     };
   }
 
-  if (
-    (counts.get("--json") ?? 0) > 0 &&
-    (counts.get("--quiet") ?? 0) > 0
-  ) {
+  if ((counts.get("--json") ?? 0) > 0 && (counts.get("--quiet") ?? 0) > 0) {
     return {
       argv: [],
       outputMode,

@@ -3,8 +3,7 @@ import { siteIdSchema, slugSchema } from "@static-html-publishing/contracts";
 import { CliError } from "../cli-error.js";
 
 export type SiteTarget =
-  | { kind: "site-id"; siteId: string }
-  | { kind: "slug"; slug: string };
+  { kind: "site-id"; siteId: string } | { kind: "slug"; slug: string };
 
 const ARTIFACT_PATH_PATTERN = /^\/s\/([^/]+)\/$/u;
 const ENCODED_PATH_SEPARATOR_PATTERN = /%(?:2f|5c)/iu;

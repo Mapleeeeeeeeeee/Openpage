@@ -45,6 +45,36 @@ describe("request timeouts", () => {
     await assertion;
   });
 
+  it("can wait for an aborted upload to release its body before returning", async () => {
+    vi.useFakeTimers();
+    let uploadSettled = false;
+    const result = runWithTimeout(
+      new AbortController().signal,
+      10,
+      async (signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              queueMicrotask(() => {
+                uploadSettled = true;
+                reject(signal.reason);
+              });
+            },
+            { once: true },
+          );
+        }),
+      { waitForOperationAfterAbort: true },
+    );
+
+    const assertion = expect(result).rejects.toMatchObject({
+      code: "REQUEST_TIMEOUT",
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    await assertion;
+    expect(uploadSettled).toBe(true);
+  });
+
   it("preserves a parent cancellation", async () => {
     const parent = new AbortController();
     const reason = new DOMException("Interrupted", "AbortError");

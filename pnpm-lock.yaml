@@ -29,6 +29,9 @@ importers:
 
   apps/cli:
     dependencies:
+      '@static-html-publishing/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
       '@static-html-publishing/artifact-policy':
         specifier: workspace:*
         version: link:../../packages/artifact-policy

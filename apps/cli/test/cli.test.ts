@@ -87,15 +87,18 @@ describe("page command grammar", () => {
   it.each([
     ["before", ["--json", "list"]],
     ["after", ["list", "--json"]],
-  ] as const)("accepts global output options %s the command", async (_name, argv) => {
-    const result = await run(argv);
-    expect(result.exitCode).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({
-      ok: true,
-      data: { label: "Listed" },
-    });
-    expect(result.stderr).toBe("");
-  });
+  ] as const)(
+    "accepts global output options %s the command",
+    async (_name, argv) => {
+      const result = await run(argv);
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        ok: true,
+        data: { label: "Listed" },
+      });
+      expect(result.stderr).toBe("");
+    },
+  );
 
   it("does not interpret values after -- as global options", async () => {
     const commandHandlers = handlers();
@@ -113,16 +116,23 @@ describe("page command grammar", () => {
     ["duplicate JSON", ["list", "--json", "--json"]],
     [
       "duplicate API URL",
-      ["list", "--api-url", "https://one.example", "--api-url=https://two.example"],
+      [
+        "list",
+        "--api-url",
+        "https://one.example",
+        "--api-url=https://two.example",
+      ],
     ],
     ["mixed output", ["open", SITE_ID, "--json", "--quiet"]],
   ])("rejects %s before a handler runs", async (_name, argv) => {
     const commandHandlers = handlers();
     const result = await run(argv, { handlers: commandHandlers });
     expect(result.exitCode).toBe(2);
-    expect(Object.values(commandHandlers).every((handler) => handler.mock.calls.length === 0)).toBe(
-      true,
-    );
+    expect(
+      Object.values(commandHandlers).every(
+        (handler) => handler.mock.calls.length === 0,
+      ),
+    ).toBe(true);
   });
 
   it.each([
@@ -140,36 +150,45 @@ describe("page command grammar", () => {
         "--json",
       ],
     ],
-  ])("reports duplicate API URL for %s without remote work", async (_name, argv) => {
-    const commandHandlers = handlers();
-    const result = await run(argv, { handlers: commandHandlers });
-    expect(result.exitCode).toBe(2);
-    expect(result.stderr).toBe("");
-    expect(JSON.parse(result.stdout)).toEqual({
-      ok: false,
-      error: {
-        code: "USAGE_ERROR",
-        message: "--api-url may only be provided once.",
-        details: {},
-      },
-    });
-    expect(
-      Object.values(commandHandlers).every(
-        (handler) => handler.mock.calls.length === 0,
-      ),
-    ).toBe(true);
-  });
+  ])(
+    "reports duplicate API URL for %s without remote work",
+    async (_name, argv) => {
+      const commandHandlers = handlers();
+      const result = await run(argv, { handlers: commandHandlers });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toEqual({
+        ok: false,
+        error: {
+          code: "USAGE_ERROR",
+          message: "--api-url may only be provided once.",
+          details: {},
+        },
+      });
+      expect(
+        Object.values(commandHandlers).every(
+          (handler) => handler.mock.calls.length === 0,
+        ),
+      ).toBe(true);
+    },
+  );
 
   it.each([
     ["update name", ["deploy", "site.zip", "--to", SITE_ID, "--name", "x"]],
     ["update days", ["deploy", "site.zip", "--to", SITE_ID, "--days", "30"]],
     ["update forever", ["deploy", "site.zip", "--to", SITE_ID, "--forever"]],
     ["force without target", ["deploy", "site.zip", "--force"]],
-    ["retention ambiguity", ["retention", SITE_ID, "--days", "30", "--forever"]],
+    [
+      "retention ambiguity",
+      ["retention", SITE_ID, "--days", "30", "--forever"],
+    ],
     ["retention missing policy", ["retention", SITE_ID]],
     ["delete without yes", ["delete", SITE_ID]],
     ["quiet list", ["list", "--quiet"]],
-    ["config API override", ["config", "get", "api-url", "--api-url", "https://x.example"]],
+    [
+      "config API override",
+      ["config", "get", "api-url", "--api-url", "https://x.example"],
+    ],
   ])("returns usage error without remote work for %s", async (_name, argv) => {
     const commandHandlers = handlers();
     const result = await run([...argv, "--json"], {
@@ -181,9 +200,11 @@ describe("page command grammar", () => {
       error: { code: "USAGE_ERROR", details: {} },
     });
     expect(result.stderr).toBe("");
-    expect(Object.values(commandHandlers).every((handler) => handler.mock.calls.length === 0)).toBe(
-      true,
-    );
+    expect(
+      Object.values(commandHandlers).every(
+        (handler) => handler.mock.calls.length === 0,
+      ),
+    ).toBe(true);
   });
 
   it("passes normalized create options to the deploy boundary", async () => {
@@ -482,7 +503,9 @@ describe("page config", () => {
   it("supports set, get, list, unset, and missing unset", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "page-config-journey-"));
     temporaryDirectories.push(root);
-    const configStore = new ConfigStore({ configDirectory: path.join(root, "config") });
+    const configStore = new ConfigStore({
+      configDirectory: path.join(root, "config"),
+    });
 
     const set = await run(
       ["config", "set", "api-url", "https://pages.example/", "--json"],
@@ -534,7 +557,9 @@ describe("page config", () => {
   it("shows the effective environment URL while preserving stored user value", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "page-config-precedence-"));
     temporaryDirectories.push(root);
-    const configStore = new ConfigStore({ configDirectory: path.join(root, "config") });
+    const configStore = new ConfigStore({
+      configDirectory: path.join(root, "config"),
+    });
     await configStore.setApiUrl("https://user.example");
     const result = await run(["config", "list", "--json"], {
       configStore,
@@ -565,16 +590,19 @@ describe("page config", () => {
 });
 
 describe("page bootstrap", () => {
-  it("keeps remote commands disconnected until the API phase wires them", async () => {
+  it("connects remote commands and classifies an unreachable API as transport failure", async () => {
     const result = await runCli(["list", "--json"], {
       stdout: buffer().output,
       stderr: buffer().output,
       environment: {},
       configStore: new ConfigStore({
-        configDirectory: path.join(tmpdir(), `page-unwired-${crypto.randomUUID()}`),
+        configDirectory: path.join(
+          tmpdir(),
+          `page-unwired-${crypto.randomUUID()}`,
+        ),
       }),
     });
-    expect(result).toBe(7);
+    expect(result).toBe(6);
   });
 
   it("shows help without invoking handlers or config", async () => {
@@ -582,9 +610,11 @@ describe("page bootstrap", () => {
     const result = await run(["--help"], { handlers: commandHandlers });
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("Deploy and manage static HTML Pages");
-    expect(Object.values(commandHandlers).every((handler) => handler.mock.calls.length === 0)).toBe(
-      true,
-    );
+    expect(
+      Object.values(commandHandlers).every(
+        (handler) => handler.mock.calls.length === 0,
+      ),
+    ).toBe(true);
   });
 
   it.each([
@@ -596,7 +626,9 @@ describe("page bootstrap", () => {
     "%s exits successfully without config, API, or browser work",
     async (_name, argv, expectedUsage) => {
       const commandHandlers = handlers();
-      const configRoot = await mkdtemp(path.join(tmpdir(), "page-help-config-"));
+      const configRoot = await mkdtemp(
+        path.join(tmpdir(), "page-help-config-"),
+      );
       temporaryDirectories.push(configRoot);
       const configStore = new ConfigStore({
         configDirectory: path.join(configRoot, "config"),

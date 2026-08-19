@@ -17,6 +17,7 @@
     "pack:check": "pnpm pack --dry-run"
   },
   "dependencies": {
+    "@static-html-publishing/api-client": "workspace:*",
     "@static-html-publishing/artifact-policy": "workspace:*",
     "@static-html-publishing/contracts": "workspace:*",
     "commander": "15.0.0",
