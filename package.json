@@ -13,7 +13,7 @@
     "api:generate": "pnpm --filter @static-html-publishing/artifact-policy build && pnpm --filter @static-html-publishing/contracts build && pnpm --filter @static-html-publishing/server build && node scripts/api-generation.mjs --write",
     "build": "pnpm -r --if-present build",
     "clean:data": "pnpm build && node --experimental-strip-types scripts/clean-data.ts",
-    "coverage": "pnpm --filter @static-html-publishing/api-client build && pnpm --filter @static-html-publishing/artifact-policy coverage && pnpm --filter @static-html-publishing/server coverage && pnpm --filter @static-html-publishing/web test:coverage",
+    "coverage": "pnpm --filter @static-html-publishing/api-client build && pnpm --filter @static-html-publishing/artifact-policy coverage && pnpm --filter @static-html-publishing/server coverage && pnpm --filter @static-html-publishing/web test:coverage && pnpm --filter @static-html-publishing/cli coverage",
     "demo:build": "node --experimental-strip-types scripts/build-demo-zip.ts",
     "demo:check": "node --experimental-strip-types scripts/build-demo-zip.ts --check",
     "demo:seed": "pnpm build && node --experimental-strip-types scripts/seed-demo.ts",
