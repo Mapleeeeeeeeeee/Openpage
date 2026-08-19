@@ -60,6 +60,54 @@ describe("remote command handlers", () => {
     expect(prepared.dispose).toHaveBeenCalledOnce();
   });
 
+  it("streams a prepared File through the command handler and generated multipart client", async () => {
+    const artifact = new StreamingOnlyFile(
+      ["<!doctype html><h1>Streaming report</h1>"],
+      "streaming.html",
+      { type: "text/html; charset=utf-8" },
+    );
+    const prepared: PreparedArtifact = {
+      file: artifact,
+      dispose: vi.fn().mockResolvedValue(undefined),
+    };
+    let recordedMultipart = "";
+    const fetchTransport = vi.fn<FetchTransport>(async (input, init) => {
+      expect(input).toBe("https://api.example/api/sites");
+      expect(init?.method).toBe("POST");
+      const formData = init?.body as FormData;
+      expect(formData.get("artifact")).toBe(artifact);
+      recordedMultipart = await consumeRequestBody(
+        new Request("https://api.example/api/sites", init),
+      );
+      return jsonResponse(detail(), 201);
+    });
+    const handlers = createCommandHandlers({
+      artifactPreparer: preparer(prepared),
+      fetchTransport,
+    });
+
+    await expect(fullBodyBufferMutation(artifact)).rejects.toThrow(
+      "arrayBuffer must not be called",
+    );
+    await expect(artifact.bytes()).rejects.toThrow("bytes must not be called");
+    await expect(artifact.text()).rejects.toThrow("text must not be called");
+    await expect(
+      handlers.deploy({
+        ...context(),
+        cwd: "/workspace",
+        path: "streaming.html",
+        force: false,
+      }),
+    ).resolves.toMatchObject({ data: { site: { id: SITE_ID } } });
+
+    expect(recordedMultipart).toContain(
+      'filename="streaming.html"\r\nContent-Type: text/html; charset=utf-8',
+    );
+    expect(recordedMultipart).toContain("<h1>Streaming report</h1>");
+    expect(fetchTransport).toHaveBeenCalledOnce();
+    expect(prepared.dispose).toHaveBeenCalledOnce();
+  });
+
   it("resolves an update before sending the observed active deployment and force", async () => {
     const prepared = preparedArtifact();
     const pageApi = fakePageApi();
@@ -245,9 +293,7 @@ describe("remote command handlers", () => {
     const unsafeDetail = detail({
       name: "Report\u001b]8;;https://evil.test\u0007link",
       deployments: detail().deployments.map((deployment, index) =>
-        index === 0
-          ? { ...deployment, label: "release\u009b31m" }
-          : deployment,
+        index === 0 ? { ...deployment, label: "release\u009b31m" } : deployment,
       ),
     });
     vi.mocked(pageApi.listSites).mockResolvedValue({
@@ -409,6 +455,36 @@ function preparedArtifact(): PreparedArtifact {
     file: new File(["<h1>Report</h1>"], "report.html"),
     dispose: vi.fn().mockResolvedValue(undefined),
   };
+}
+
+class StreamingOnlyFile extends File {
+  override arrayBuffer(): Promise<ArrayBuffer> {
+    return Promise.reject(new Error("arrayBuffer must not be called"));
+  }
+
+  override bytes(): Promise<Uint8Array<ArrayBuffer>> {
+    return Promise.reject(new Error("bytes must not be called"));
+  }
+
+  override text(): Promise<string> {
+    return Promise.reject(new Error("text must not be called"));
+  }
+}
+
+async function fullBodyBufferMutation(file: File): Promise<number> {
+  return (await file.arrayBuffer()).byteLength;
+}
+
+async function consumeRequestBody(request: Request): Promise<string> {
+  if (request.body === null) {
+    throw new Error("Expected a multipart request body");
+  }
+  const decoder = new TextDecoder();
+  let body = "";
+  for await (const chunk of request.body) {
+    body += decoder.decode(chunk, { stream: true });
+  }
+  return body + decoder.decode();
 }
 
 function fakePageApi(): PageApi {

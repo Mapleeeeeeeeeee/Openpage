@@ -6,6 +6,7 @@ import { crc32 } from "node:zlib";
 import { runCli } from "../../dist/cli.js";
 
 const PAYLOAD_BYTES = 128 * 1_024 * 1_024;
+const KIBIBYTE_BYTES = 1_024;
 const kind = process.argv[2];
 const apiUrl = process.argv[3];
 
@@ -33,7 +34,7 @@ try {
     await createSparseStoredZip(sourcePath);
   }
   global.gc?.();
-  const baselineRss = process.memoryUsage.rss();
+  const baselinePeakRssBytes = peakResidentSetBytes();
 
   process.on("message", (message) => {
     if (
@@ -43,12 +44,15 @@ try {
     ) {
       return;
     }
-    global.gc?.();
+    const peakRssBytes = peakResidentSetBytes();
     process.send?.({
       type: "measurement",
       completed,
       payloadBytes: PAYLOAD_BYTES,
-      rssDelta: process.memoryUsage.rss() - baselineRss,
+      platform: process.platform,
+      baselinePeakRssBytes,
+      peakRssBytes,
+      peakRssDeltaBytes: peakRssBytes - baselinePeakRssBytes,
     });
   });
 
@@ -91,6 +95,16 @@ try {
   if (!rootRemoved) {
     await rm(root, { force: true, recursive: true });
   }
+}
+
+function peakResidentSetBytes() {
+  const maxRssKibibytes = process.resourceUsage().maxRSS;
+  if (!Number.isSafeInteger(maxRssKibibytes) || maxRssKibibytes <= 0) {
+    throw new Error(
+      `Peak resident set size is unavailable on ${process.platform}`,
+    );
+  }
+  return maxRssKibibytes * KIBIBYTE_BYTES;
 }
 
 async function createSparseHtml(destination) {

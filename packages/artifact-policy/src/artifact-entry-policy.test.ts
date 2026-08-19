@@ -172,39 +172,88 @@ describe("artifact manifest", () => {
     );
   });
 
-  it("validates a large flat manifest without scanning prior entries for descendants", () => {
-    const originalKeys = Map.prototype.keys;
-    let iteratorSteps = 0;
-    Map.prototype.keys = function trackedKeys<TKey, TValue>(
-      this: Map<TKey, TValue>,
-    ): MapIterator<TKey> {
-      const iterator = originalKeys.call(this) as MapIterator<TKey>;
-      return {
-        next(): IteratorResult<TKey> {
-          iteratorSteps += 1;
-          return iterator.next();
-        },
-        [Symbol.iterator]() {
-          return this;
-        },
-        [Symbol.dispose]() {
-          iterator[Symbol.dispose]();
-        },
-      } as MapIterator<TKey>;
-    };
+  it("keeps single-manifest registration in the same linear range as batched registration", () => {
+    const totalEntries = 8_000;
+    const batchEntries = 100;
+    const rounds = 5;
 
-    try {
-      const manifest = new ArtifactEntryManifest();
-      manifest.register("index.html", "file");
-      for (let index = 0; index < 10_000; index += 1) {
-        manifest.register(`asset-${index}.js`, "file");
-      }
-      expect(iteratorSteps).toBeLessThan(20_000);
-    } finally {
-      Map.prototype.keys = originalKeys;
+    for (let warmup = 0; warmup < 1; warmup += 1) {
+      registerBatchedManifests(totalEntries, batchEntries);
+      registerSingleManifest(totalEntries);
     }
-  });
+
+    const batchedDurations: number[] = [];
+    const singleDurations: number[] = [];
+    for (let round = 0; round < rounds; round += 1) {
+      if (round % 2 === 0) {
+        batchedDurations.push(
+          measureMilliseconds(() =>
+            registerBatchedManifests(totalEntries, batchEntries),
+          ),
+        );
+        singleDurations.push(
+          measureMilliseconds(() => registerSingleManifest(totalEntries)),
+        );
+      } else {
+        singleDurations.push(
+          measureMilliseconds(() => registerSingleManifest(totalEntries)),
+        );
+        batchedDurations.push(
+          measureMilliseconds(() =>
+            registerBatchedManifests(totalEntries, batchEntries),
+          ),
+        );
+      }
+    }
+
+    const batchedMedian = median(batchedDurations);
+    const singleMedian = median(singleDurations);
+    const scalingRatio = singleMedian / Math.max(batchedMedian, 0.001);
+    const maximumLinearRatio = 8;
+    if (scalingRatio > maximumLinearRatio) {
+      throw new Error(
+        [
+          `Manifest registration exceeded the linear scaling ratio of ${maximumLinearRatio}.`,
+          `single median: ${singleMedian.toFixed(3)} ms`,
+          `batched median: ${batchedMedian.toFixed(3)} ms`,
+          `ratio: ${scalingRatio.toFixed(3)}`,
+        ].join(" "),
+      );
+    }
+  }, 10_000);
 });
+
+function registerSingleManifest(entryCount: number): void {
+  const manifest = new ArtifactEntryManifest();
+  for (let index = 0; index < entryCount; index += 1) {
+    manifest.register(`asset-${index}.js`, "file");
+  }
+}
+
+function registerBatchedManifests(
+  totalEntries: number,
+  batchEntries: number,
+): void {
+  for (let offset = 0; offset < totalEntries; offset += batchEntries) {
+    registerSingleManifest(Math.min(batchEntries, totalEntries - offset));
+  }
+}
+
+function measureMilliseconds(operation: () => void): number {
+  const startedAt = performance.now();
+  operation();
+  return performance.now() - startedAt;
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  const value = sorted[middle];
+  if (value === undefined) {
+    throw new Error("Median requires at least one measurement");
+  }
+  return value;
+}
 
 describe("ZIP entry metadata", () => {
   const regularFile = {

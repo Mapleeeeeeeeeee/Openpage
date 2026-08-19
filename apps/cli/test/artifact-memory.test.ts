@@ -129,13 +129,20 @@ describe("large artifact streaming", () => {
           type: "measurement";
           completed: boolean;
           payloadBytes: number;
-          rssDelta: number;
+          platform: NodeJS.Platform;
+          baselinePeakRssBytes: number;
+          peakRssBytes: number;
+          peakRssDeltaBytes: number;
         }>(child, "measurement");
         expect(measurement).toMatchObject({
           completed: false,
           payloadBytes: PAYLOAD_BYTES,
+          platform: process.platform,
         });
-        expect(measurement.rssDelta).toBeLessThan(MAX_RSS_DELTA_BYTES);
+        expect(measurement.peakRssBytes).toBeGreaterThanOrEqual(
+          measurement.baselinePeakRssBytes,
+        );
+        expect(measurement.peakRssDeltaBytes).toBeLessThan(MAX_RSS_DELTA_BYTES);
         expect(realServer.application.repository.list()).toEqual([]);
 
         realServer.resumeUpload();
