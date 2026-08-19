@@ -62,7 +62,7 @@ Active Site 正常提供 current deployment。每次有效活動都以活動發�
 - 對 Active artifact 的有效路徑發出 GET 或 HEAD，且請求通過適用的授權並成功取得內容或 redirect。
 - 載入入口 HTML 所引用的 CSS、JavaScript、圖片或其他有效 artifact files。
 
-Internal 或 Unlisted Site 的匿名成功存取算活動。Private Site 只有通過 AuthZ 的 owner 或獲授權使用者成功存取才算活動。
+Visibility 的最終命名由 `openapi-agent-cli` 設計更新為 private／shared，取代本文件早期暫用的 Internal／Unlisted／Private 三分法。Shared Site 的匿名成功存取算活動；Private Site只有通過AuthZ的owner成功存取才算活動。
 
 以下請求不算活動：
 
@@ -151,7 +151,7 @@ Expired Site 超過 3 天仍未恢復後，System 永久刪除：
 - 永不過期：Site 保持 Active，不因時間進入 Expired；Owner 主動刪除時仍依一般刪除流程處理。
 - 自訂期限：Owner 可依內容用途選擇 1 至 365 天；修改後從當下重新計算。
 - Private access：只有通過 AuthZ 的成功 GET 或 HEAD 延後到期，未授權請求維持 404 且不算活動。
-- Internal 或 Unlisted access：匿名成功 GET 或 HEAD 延後到期。
+- Shared access：匿名成功 GET 或 HEAD 延後到期。
 - System Demo：不顯示 retention 設定，也不進入 Expired 或 Permanently Deleted。
 
 ## 錯誤情境
@@ -185,7 +185,7 @@ Expired Site 超過 3 天仍未恢復後，System 永久刪除：
 - 保存已刪除 artifact 的備份。
 - 依瀏覽次數、流量或儲存容量決定是否過期。
 - Retention 以外的版本數量上限或只刪除舊 deployment。
-- CLI 的完整 command grammar、Microsoft Entra ID 登入與 Private/Internal 權限模型；這些由各自的設計文件定義。
+- CLI 的完整 command grammar、Microsoft Entra ID登入與private/shared權限模型；這些由各自的設計文件定義。
 
 ## 整合點
 
@@ -219,7 +219,7 @@ Expired Site 超過 3 天仍未恢復後，System 永久刪除：
   When viewer 成功 GET 或 HEAD 有效 artifact path
   Then 系統以這次成功存取更新 Site activity 並重新計算完整保留期限
 
-- Given Active Internal 或 Unlisted Site
+- Given Active Shared Site
   When 匿名 viewer 成功存取有效 artifact
   Then 系統接受匿名存取並以該次存取延後到期時間
 
