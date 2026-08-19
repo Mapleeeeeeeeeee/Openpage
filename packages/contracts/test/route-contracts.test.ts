@@ -10,6 +10,7 @@ import {
   multipartBodySchema,
   multipartFieldNames,
   responseSchemaForStatus,
+  rollbackSiteRoute,
   routeSchema,
 } from "../src/route-contracts.js";
 
@@ -71,6 +72,21 @@ describe("management route contracts", () => {
     expect(
       Object.keys(createDeploymentRoute.responses).map(Number).sort(),
     ).toEqual([201, 400, 404, 409, 413, 422, 500]);
+  });
+
+  it("documents only rollback responses that can occur without an upload", () => {
+    expect(Object.keys(rollbackSiteRoute.responses).map(Number).sort()).toEqual(
+      [200, 400, 404, 409, 500],
+    );
+    expect(errorStatusForRoute(rollbackSiteRoute, "LIMIT_EXCEEDED")).toBe(
+      undefined,
+    );
+    expect(errorStatusForRoute(rollbackSiteRoute, "INVALID_ARTIFACT")).toBe(
+      undefined,
+    );
+    expect(errorStatusForRoute(rollbackSiteRoute, "SLUG_CONFLICT")).toBe(
+      undefined,
+    );
   });
 
   it("derives multipart field names and the binary artifact from one contract", () => {

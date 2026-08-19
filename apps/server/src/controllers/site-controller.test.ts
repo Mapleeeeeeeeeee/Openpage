@@ -877,15 +877,12 @@ describe("management API", () => {
   });
 
   it.each([
-    [new SlugConflictDomainError("review"), 409, "SLUG_CONFLICT"],
     [new SiteNotFoundError(SITE_ID), 404, "SITE_NOT_FOUND"],
     [
       new DeploymentNotFoundError(SITE_ID, DEPLOYMENT_ID),
       404,
       "DEPLOYMENT_NOT_FOUND",
     ],
-    [new LimitExceededError("too large"), 413, "LIMIT_EXCEEDED"],
-    [new InvalidArtifactError("bad archive"), 422, "INVALID_ARTIFACT"],
   ] as const)(
     "maps %s to its HTTP contract",
     async (domainError, status, code) => {
@@ -905,9 +902,38 @@ describe("management API", () => {
     },
   );
 
-  it("preserves limit details in the HTTP response", async () => {
+  it.each([
+    new SlugConflictDomainError("review"),
+    new LimitExceededError("too large"),
+    new InvalidArtifactError("bad archive"),
+  ])(
+    "does not expose undocumented %s from the rollback contract",
+    async (domainError) => {
+      const services = createServices();
+      services.publishingService.rollback.mockRejectedValueOnce(domainError);
+      const app = await createApp(services);
+
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/sites/${SITE_ID}/rollback`,
+        payload: { deploymentId: DEPLOYMENT_ID },
+      });
+
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toEqual({
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Internal server error",
+          details: {},
+        },
+      });
+      await app.close();
+    },
+  );
+
+  it("preserves limit details in an upload route response", async () => {
     const services = createServices();
-    services.publishingService.rollback.mockRejectedValueOnce(
+    services.publishingService.publishDeployment.mockRejectedValueOnce(
       new LimitExceededError("Archive exceeds the entry count limit of 1", {
         limit: "archiveEntries",
         maximum: 1,
@@ -917,8 +943,20 @@ describe("management API", () => {
 
     const response = await app.inject({
       method: "POST",
-      url: `/api/sites/${SITE_ID}/rollback`,
-      payload: { deploymentId: DEPLOYMENT_ID },
+      url: `/api/sites/${SITE_ID}/deployments`,
+      ...multipartPayload([
+        {
+          type: "field",
+          name: "expectedActiveDeploymentId",
+          value: DEPLOYMENT_ID,
+        },
+        {
+          type: "file",
+          name: "artifact",
+          filename: "site.zip",
+          value: "zip bytes",
+        },
+      ]),
     });
 
     expect(response.statusCode).toBe(413);

@@ -241,13 +241,10 @@ export const rollbackSiteRoute = defineJsonRoute({
   success: { status: 200, schema: siteDetailResponseSchema },
   errorStatuses: {
     INVALID_INPUT: 400,
-    SLUG_CONFLICT: 409,
     SITE_NOT_FOUND: 404,
     DEPLOYMENT_NOT_FOUND: 404,
     SITE_EXPIRED: 409,
     SYSTEM_SITE_IMMUTABLE: 409,
-    LIMIT_EXCEEDED: 413,
-    INVALID_ARTIFACT: 422,
     INTERNAL_ERROR: 500,
   },
 });

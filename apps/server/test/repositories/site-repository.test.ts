@@ -971,6 +971,37 @@ describe("SqliteSiteRepository", () => {
     );
   });
 
+  it("rejects rollback of a system site before changing its active deployment or retention", () => {
+    const { database, repository } = createTestDatabase();
+    repository.createWithInitialDeployment({
+      ...initialSite(),
+      isSystem: true,
+      retentionPolicy: { mode: "forever" },
+    });
+    repository.addAndActivateDeployment({
+      ...nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      trustedSystemMutation: true,
+    });
+    const detailBefore = repository.findDetailById("site-1");
+    const retentionBefore = database
+      .prepare("SELECT * FROM site_retention WHERE site_id = ?")
+      .get("site-1");
+
+    const result = repository.activateDeployment(
+      "site-1",
+      "deployment-1",
+      "2026-08-14T06:00:00.000Z",
+    );
+
+    expect(result).toEqual({ kind: "system" });
+    expect(repository.findDetailById("site-1")).toEqual(detailBefore);
+    expect(
+      database
+        .prepare("SELECT * FROM site_retention WHERE site_id = ?")
+        .get("site-1"),
+    ).toEqual(retentionBefore);
+  });
+
   it("records activity when rollback targets the already active version", () => {
     const { repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());

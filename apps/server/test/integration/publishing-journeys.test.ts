@@ -1,9 +1,18 @@
 import { deflateRawSync } from "node:zlib";
-import { mkdtemp, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { request as createHttpRequest } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -327,6 +336,66 @@ describe("publishing journeys", () => {
     expect(await (await fetch(rolledBack.artifactUrl)).text()).toContain(
       "journey-v1",
     );
+  });
+
+  it("rejects system rollback without changing current content, history, retention, or files", async () => {
+    const harness = await startHarness();
+    const created =
+      await harness.application.publishingService.createSystemSite({
+        name: "System rollback fixture",
+        slug: "system-rollback-fixture",
+        upload: {
+          filename: "v1.html",
+          stream: Readable.from("<!doctype html><p>system-v1</p>"),
+        },
+      });
+    const updated =
+      await harness.application.publishingService.publishSystemDeployment(
+        created.id,
+        {
+          expectedActiveDeploymentId: created.activeDeploymentId,
+          upload: {
+            filename: "v2.html",
+            stream: Readable.from("<!doctype html><p>system-v2</p>"),
+          },
+        },
+      );
+    const versionOneId = created.deployments[0]?.id;
+    expect(versionOneId).toBeDefined();
+    const siteDirectory = path.join(
+      harness.dataDirectory,
+      "artifacts",
+      created.id,
+    );
+    const contentBefore = await (await fetch(updated.artifactUrl)).text();
+    const detailBefore = harness.application.repository.findDetailById(
+      created.id,
+    );
+    const filesBefore = await artifactFileSnapshot(siteDirectory);
+
+    const rollbackResponse = await fetch(
+      `${harness.managementBaseUrl}/api/sites/${created.id}/rollback`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ deploymentId: versionOneId }),
+      },
+    );
+
+    expect(rollbackResponse.status).toBe(409);
+    expect(errorResponseSchema.parse(await rollbackResponse.json())).toEqual({
+      error: {
+        code: "SYSTEM_SITE_IMMUTABLE",
+        message: `System site '${created.id}' cannot be changed`,
+        details: { siteId: created.id },
+      },
+    });
+    expect(harness.application.repository.findDetailById(created.id)).toEqual(
+      detailBefore,
+    );
+    expect(await artifactFileSnapshot(siteDirectory)).toEqual(filesBefore);
+    expect(await (await fetch(updated.artifactUrl)).text()).toBe(contentBefore);
+    expect(contentBefore).toContain("system-v2");
   });
 
   it("deletes a site from the list and makes its fixed URL return 404", async () => {
@@ -699,6 +768,30 @@ async function findNamedFile(
     }
   }
   return matches;
+}
+
+async function artifactFileSnapshot(
+  directory: string,
+  relativeDirectory = "",
+): Promise<ReadonlyArray<{ path: string; content: string }>> {
+  const entries = await readdir(path.join(directory, relativeDirectory), {
+    withFileTypes: true,
+  });
+  const snapshot: Array<{ path: string; content: string }> = [];
+  for (const entry of entries.sort((left, right) =>
+    left.name.localeCompare(right.name),
+  )) {
+    const relativePath = path.join(relativeDirectory, entry.name);
+    if (entry.isDirectory()) {
+      snapshot.push(...(await artifactFileSnapshot(directory, relativePath)));
+      continue;
+    }
+    snapshot.push({
+      path: relativePath,
+      content: await readFile(path.join(directory, relativePath), "utf8"),
+    });
+  }
+  return snapshot;
 }
 
 function createZip(entries: readonly ZipEntry[]): Buffer {

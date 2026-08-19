@@ -37,7 +37,8 @@ export type ArtifactCandidate = {
 export type ActiveMutationResult =
   | { kind: "updated"; site: SiteDetail }
   | { kind: "missing" }
-  | { kind: "expired" };
+  | { kind: "expired" }
+  | { kind: "system" };
 
 export type DeploymentMutationResult =
   | ActiveMutationResult
@@ -596,6 +597,9 @@ export class SqliteSiteRepository implements SiteRepository {
         const site = this.#findMutationSite(siteId);
         if (site === null) {
           return { kind: "missing" } as const;
+        }
+        if (site.is_system === 1) {
+          return { kind: "system" } as const;
         }
         if (site.lifecycle_status === "expired") {
           return { kind: "expired" } as const;

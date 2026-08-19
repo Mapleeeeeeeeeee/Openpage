@@ -258,6 +258,9 @@ export class PublishingService {
       if (result.kind === "expired") {
         throw new SiteExpiredError(siteId);
       }
+      if (result.kind === "system") {
+        throw new SystemSiteImmutableError(siteId);
+      }
       if (!this.#repository.exists(siteId)) {
         throw new SiteNotFoundError(siteId);
       }

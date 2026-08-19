@@ -178,6 +178,16 @@ describe("PublishingService", () => {
         expect.objectContaining({ id: FIRST_DEPLOYMENT_ID, versionNumber: 1 }),
       ],
     });
+
+    const detailBeforeRollback = context.repository.findDetailById(SITE_ID);
+    const filesBeforeRollback = new Set(context.storage.activeKeys);
+    await expect(
+      context.service.rollback(SITE_ID, FIRST_DEPLOYMENT_ID),
+    ).rejects.toBeInstanceOf(SystemSiteImmutableError);
+    expect(context.repository.findDetailById(SITE_ID)).toEqual(
+      detailBeforeRollback,
+    );
+    expect(context.storage.activeKeys).toEqual(filesBeforeRollback);
   });
 
   it("publishes a new active deployment and preserves the previous deployment", async () => {
@@ -1077,6 +1087,9 @@ class InMemorySiteRepository implements SiteRepository {
     const site = this.#sites.get(siteId);
     if (site === undefined) {
       return { kind: "missing" } as const;
+    }
+    if (site.isSystem) {
+      return { kind: "system" } as const;
     }
     if (site.lifecycle.status === "expired") {
       return { kind: "expired" } as const;

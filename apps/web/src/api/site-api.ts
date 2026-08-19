@@ -1,9 +1,28 @@
 import {
+  createDeployment as generatedCreateDeployment,
+  createSite as generatedCreateSite,
+  deleteSite as generatedDeleteSite,
+  getSite as generatedGetSite,
+  listSites as generatedListSites,
+  restoreSite as generatedRestoreSite,
+  rollbackSite as generatedRollbackSite,
+  updateSiteRetention as generatedUpdateSiteRetention,
+} from "@static-html-publishing/api-client";
+import {
+  createDeploymentRoute,
+  createSiteRoute,
+  deleteSiteRoute,
   errorResponseSchema,
+  getSiteRoute,
+  listSitesRoute,
+  restoreSiteRoute,
+  rollbackSiteRoute,
   siteDetailResponseSchema,
   siteListResponseSchema,
+  updateSiteRetentionRoute,
   type ErrorCode,
   type ErrorResponse,
+  type ManagementRouteContract,
   type RetentionPolicy,
   type SiteDetailResponse,
   type SiteListResponse,
@@ -32,6 +51,11 @@ export type CreateSiteRequest = {
   artifact: File;
 };
 
+export type PublishDeploymentOptions = {
+  label?: string;
+  force?: boolean;
+};
+
 export type SiteApi = {
   listSites(): Promise<SiteListResponse>;
   createSite(input: CreateSiteRequest): Promise<SiteDetailResponse>;
@@ -40,6 +64,7 @@ export type SiteApi = {
     siteId: string,
     artifact: File,
     expectedActiveDeploymentId: string,
+    options?: PublishDeploymentOptions,
   ): Promise<SiteDetailResponse>;
   rollback(siteId: string, deploymentId: string): Promise<SiteDetailResponse>;
   updateRetention(
@@ -61,6 +86,15 @@ type ResponseSchema<T> = {
   ): { success: true; data: T } | { success: false; error: unknown };
 };
 
+type GeneratedResponse = {
+  status: number;
+  data: unknown;
+};
+
+type GeneratedOperation = (
+  fetchTransport: typeof globalThis.fetch,
+) => Promise<GeneratedResponse>;
+
 export class SiteApiClient implements SiteApi {
   readonly #baseUrl: string;
   readonly #fetch: FetchTransport;
@@ -69,33 +103,42 @@ export class SiteApiClient implements SiteApi {
     baseUrl = "",
     fetchTransport: FetchTransport = globalThis.fetch,
   ) {
-    this.#baseUrl = baseUrl.replace(/\/$/u, "");
+    this.#baseUrl = normalizeBaseUrl(baseUrl);
     this.#fetch = fetchTransport.bind(globalThis);
   }
 
   public async listSites(): Promise<SiteListResponse> {
-    return this.#request("/api/sites", 200, siteListResponseSchema);
+    return this.#request(
+      listSitesRoute,
+      siteListResponseSchema,
+      (fetchTransport) => generatedListSites(undefined, fetchTransport),
+    );
   }
 
   public async createSite(
     input: CreateSiteRequest,
   ): Promise<SiteDetailResponse> {
-    const body = new FormData();
-    body.set("name", input.name);
-    body.set("slug", input.slug);
-    body.set("artifact", input.artifact);
-
-    return this.#request("/api/sites", 201, siteDetailResponseSchema, {
-      method: "POST",
-      body,
-    });
+    return this.#request(
+      createSiteRoute,
+      siteDetailResponseSchema,
+      (fetchTransport) =>
+        generatedCreateSite(
+          {
+            name: input.name,
+            slug: input.slug,
+            artifact: input.artifact,
+          },
+          undefined,
+          fetchTransport,
+        ),
+    );
   }
 
   public async getSite(siteId: string): Promise<SiteDetailResponse> {
     return this.#request(
-      `/api/sites/${encodeURIComponent(siteId)}`,
-      200,
+      getSiteRoute,
       siteDetailResponseSchema,
+      (fetchTransport) => generatedGetSite(siteId, undefined, fetchTransport),
     );
   }
 
@@ -103,16 +146,23 @@ export class SiteApiClient implements SiteApi {
     siteId: string,
     artifact: File,
     expectedActiveDeploymentId: string,
+    options: PublishDeploymentOptions = {},
   ): Promise<SiteDetailResponse> {
-    const body = new FormData();
-    body.set("artifact", artifact);
-    body.set("expectedActiveDeploymentId", expectedActiveDeploymentId);
-
     return this.#request(
-      `/api/sites/${encodeURIComponent(siteId)}/deployments`,
-      201,
+      createDeploymentRoute,
       siteDetailResponseSchema,
-      { method: "POST", body },
+      (fetchTransport) =>
+        generatedCreateDeployment(
+          siteId,
+          {
+            artifact,
+            expectedActiveDeploymentId,
+            ...(options.label === undefined ? {} : { label: options.label }),
+            ...(options.force === true ? { force: "true" as const } : {}),
+          },
+          undefined,
+          fetchTransport,
+        ),
     );
   }
 
@@ -121,14 +171,15 @@ export class SiteApiClient implements SiteApi {
     deploymentId: string,
   ): Promise<SiteDetailResponse> {
     return this.#request(
-      `/api/sites/${encodeURIComponent(siteId)}/rollback`,
-      200,
+      rollbackSiteRoute,
       siteDetailResponseSchema,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ deploymentId }),
-      },
+      (fetchTransport) =>
+        generatedRollbackSite(
+          siteId,
+          { deploymentId },
+          undefined,
+          fetchTransport,
+        ),
     );
   }
 
@@ -137,87 +188,109 @@ export class SiteApiClient implements SiteApi {
     policy: RetentionPolicy,
   ): Promise<SiteDetailResponse> {
     return this.#request(
-      `/api/sites/${encodeURIComponent(siteId)}/retention`,
-      200,
+      updateSiteRetentionRoute,
       siteDetailResponseSchema,
-      {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(policy),
-      },
+      (fetchTransport) =>
+        generatedUpdateSiteRetention(siteId, policy, undefined, fetchTransport),
     );
   }
 
   public async restore(siteId: string): Promise<SiteDetailResponse> {
     return this.#request(
-      `/api/sites/${encodeURIComponent(siteId)}/restore`,
-      200,
+      restoreSiteRoute,
       siteDetailResponseSchema,
-      { method: "POST" },
+      (fetchTransport) =>
+        generatedRestoreSite(siteId, undefined, fetchTransport),
     );
   }
 
   public async deleteSite(siteId: string): Promise<void> {
-    const response = await this.#fetch(
-      this.#url(`/api/sites/${encodeURIComponent(siteId)}`),
-      { method: "DELETE" },
+    await this.#request(
+      deleteSiteRoute,
+      undefinedResponseSchema,
+      (fetchTransport) =>
+        generatedDeleteSite(siteId, undefined, fetchTransport),
     );
-    if (!response.ok) {
-      throw await toApiError(response);
-    }
-    if (response.status !== 204) {
-      throw malformedResponseError(
-        response.status,
-        new Error("Expected HTTP 204"),
-      );
-    }
   }
 
   async #request<T>(
-    path: string,
-    expectedStatus: number,
+    contract: ManagementRouteContract,
     schema: ResponseSchema<T>,
-    init?: RequestInit,
+    request: GeneratedOperation,
   ): Promise<T> {
-    const response = await this.#fetch(this.#url(path), init);
-    if (!response.ok) {
-      throw await toApiError(response);
-    }
-    if (response.status !== expectedStatus) {
-      throw malformedResponseError(
-        response.status,
-        new Error(`Expected HTTP ${expectedStatus}`),
-      );
+    let responseStatus = 0;
+    const fetchTransport: typeof globalThis.fetch = async (input, init) => {
+      const response = await this.#fetch(this.#url(input), init);
+      responseStatus = response.status;
+      return response;
+    };
+
+    let response: GeneratedResponse;
+    try {
+      response = await request(fetchTransport);
+    } catch (error: unknown) {
+      if (error instanceof SyntaxError) {
+        throw malformedResponseError(responseStatus, error);
+      }
+      throw error;
     }
 
-    const body = await parseJson(response);
-    const parsed = schema.safeParse(body);
-    if (!parsed.success) {
-      throw malformedResponseError(response.status, parsed.error);
+    if (response.status === contract.success.status) {
+      return parseCanonicalResponse(response.status, response.data, schema);
     }
-    return parsed.data;
+    if (isDocumentedErrorStatus(contract, response.status)) {
+      throw parseDocumentedApiError(response.status, response.data);
+    }
+    throw malformedResponseError(
+      response.status,
+      new Error(`Unexpected HTTP ${response.status}`),
+    );
   }
 
-  #url(path: string): string {
-    return `${this.#baseUrl}${path}`;
+  #url(input: RequestInfo | URL): RequestInfo | URL {
+    if (
+      this.#baseUrl === "" ||
+      typeof input !== "string" ||
+      !input.startsWith("/")
+    ) {
+      return input;
+    }
+    return `${this.#baseUrl}${input}`;
   }
 }
 
-async function toApiError(response: Response): Promise<ApiError> {
-  const body = await parseJson(response);
-  const parsed = errorResponseSchema.safeParse(body);
+function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/u, "");
+}
+
+function isDocumentedErrorStatus(
+  contract: ManagementRouteContract,
+  status: number,
+): boolean {
+  const documentedStatuses: readonly number[] = Object.values(
+    contract.errorStatuses,
+  );
+  return documentedStatuses.includes(status);
+}
+
+function parseCanonicalResponse<T>(
+  status: number,
+  data: unknown,
+  schema: ResponseSchema<T>,
+): T {
+  const parsed = schema.safeParse(data);
   if (!parsed.success) {
-    return malformedResponseError(response.status, parsed.error);
+    throw malformedResponseError(status, parsed.error);
   }
-  return documentedApiError(response.status, parsed.data);
+  return parsed.data;
 }
 
-async function parseJson(response: Response): Promise<unknown> {
-  try {
-    return await response.json();
-  } catch (error: unknown) {
-    throw malformedResponseError(response.status, error);
+function parseDocumentedApiError(status: number, data: unknown): ApiError {
+  const parsed = errorResponseSchema.safeParse(data);
+  if (!parsed.success) {
+    return malformedResponseError(status, parsed.error);
   }
+  return documentedApiError(status, parsed.data);
 }
 
 function documentedApiError(status: number, response: ErrorResponse): ApiError {
@@ -232,5 +305,16 @@ function documentedApiError(status: number, response: ErrorResponse): ApiError {
 function malformedResponseError(status: number, cause: unknown): ApiError {
   return new ApiError(MALFORMED_RESPONSE_MESSAGE, status, null, {}, { cause });
 }
+
+const undefinedResponseSchema: ResponseSchema<void> = {
+  safeParse(input: unknown) {
+    return input === undefined
+      ? { success: true, data: undefined }
+      : {
+          success: false,
+          error: new TypeError("Expected an empty response"),
+        };
+  },
+};
 
 export const siteApi: SiteApi = new SiteApiClient();

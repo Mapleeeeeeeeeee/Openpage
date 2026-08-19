@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { generate } from "orval";
+
 import {
   buildOpenApiDocument,
   serializeOpenApiDocument,
@@ -24,6 +26,14 @@ export const committedOpenApiPath = path.join(
   "openapi",
   "openapi.json",
 );
+export const committedGeneratedClientDirectory = path.join(
+  workspaceDirectory,
+  "packages",
+  "api-client",
+  "src",
+  "generated",
+);
+const generatedClientFilename = "page-api.ts";
 
 export async function generateOpenApiBytes() {
   return serializeOpenApiDocument(await buildOpenApiDocument());
@@ -35,6 +45,76 @@ export async function writeOpenApi(targetPath = committedOpenApiPath) {
   await writeFile(targetPath, bytes, "utf8");
 }
 
+export async function generateApiClient(openApiPath, outputDirectory) {
+  await mkdir(outputDirectory, { recursive: true });
+  await generate(
+    {
+      input: { target: openApiPath },
+      output: {
+        target: path.join(outputDirectory, generatedClientFilename),
+        mode: "single",
+        client: "fetch",
+        formatter: "prettier",
+        baseUrl: "",
+        override: {
+          fetch: {
+            includeHttpResponseReturnType: true,
+            useRuntimeFetcher: true,
+          },
+        },
+      },
+    },
+    workspaceDirectory,
+    { throwOnError: true },
+  );
+}
+
+export async function writeApiArtifacts({
+  openApiPath = committedOpenApiPath,
+  generatedClientDirectory = committedGeneratedClientDirectory,
+} = {}) {
+  await writeOpenApi(openApiPath);
+  await rm(generatedClientDirectory, { recursive: true, force: true });
+  await generateApiClient(openApiPath, generatedClientDirectory);
+}
+
+export async function checkApiArtifacts({
+  openApiPath = committedOpenApiPath,
+  generatedClientDirectory:
+    committedClientDirectory = committedGeneratedClientDirectory,
+} = {}) {
+  const temporaryDirectory = await mkdtemp(
+    path.join(tmpdir(), "static-html-api-check-"),
+  );
+  try {
+    const generatedOpenApiPath = path.join(
+      temporaryDirectory,
+      "openapi",
+      "openapi.json",
+    );
+    const generatedClientDirectory = path.join(
+      temporaryDirectory,
+      "api-client",
+    );
+    await writeApiArtifacts({
+      openApiPath: generatedOpenApiPath,
+      generatedClientDirectory,
+    });
+    await compareManagedTree(
+      path.dirname(generatedOpenApiPath),
+      path.dirname(openApiPath),
+      "OpenAPI contract",
+    );
+    await compareManagedTree(
+      generatedClientDirectory,
+      committedClientDirectory,
+      "Generated API client",
+    );
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
 export async function checkOpenApi(targetPath = committedOpenApiPath) {
   const temporaryDirectory = await mkdtemp(
     path.join(tmpdir(), "static-html-openapi-check-"),
@@ -42,10 +122,10 @@ export async function checkOpenApi(targetPath = committedOpenApiPath) {
   try {
     const generatedPath = path.join(temporaryDirectory, "openapi.json");
     await writeOpenApi(generatedPath);
-    const generatedBytes = await readFile(generatedPath, "utf8");
+    const generatedBytes = await readFile(generatedPath);
     let committedBytes;
     try {
-      committedBytes = await readFile(targetPath, "utf8");
+      committedBytes = await readFile(targetPath);
     } catch (error) {
       if (hasErrorCode(error, "ENOENT")) {
         throw new Error(
@@ -54,32 +134,90 @@ export async function checkOpenApi(targetPath = committedOpenApiPath) {
       }
       throw error;
     }
-    if (generatedBytes !== committedBytes) {
+    if (!generatedBytes.equals(committedBytes)) {
       throw new Error(
         `OpenAPI contract drift: ${relativeTarget(targetPath)} is out of date`,
       );
     }
-    await assertManagedDirectoryIsExact(targetPath);
+    const entries = await readdir(path.dirname(targetPath));
+    const unexpectedEntries = entries
+      .filter((entry) => entry !== path.basename(targetPath))
+      .sort();
+    if (unexpectedEntries.length > 0) {
+      throw new Error(
+        `OpenAPI contract drift: unexpected managed output ${unexpectedEntries.join(", ")}`,
+      );
+    }
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
 }
 
-async function assertManagedDirectoryIsExact(targetPath) {
-  const managedDirectory = path.dirname(targetPath);
-  const expectedFilename = path.basename(targetPath);
-  const entries = await readdir(managedDirectory, { withFileTypes: true });
-  const unexpectedEntries = entries
-    .map((entry) => entry.name)
-    .filter((entryName) => entryName !== expectedFilename)
-    .sort();
-  if (unexpectedEntries.length > 0) {
+async function compareManagedTree(
+  generatedDirectory,
+  committedDirectory,
+  label,
+) {
+  const generatedFiles = await listFiles(generatedDirectory);
+  const committedFiles = await listFilesIfPresent(committedDirectory);
+  const generatedSet = new Set(generatedFiles);
+  const committedSet = new Set(committedFiles);
+  const drift = [];
+
+  for (const relativePath of generatedFiles) {
+    const committedPath = path.join(committedDirectory, relativePath);
+    if (!committedSet.has(relativePath)) {
+      drift.push(`${relativeTarget(committedPath)} is missing`);
+      continue;
+    }
+    const [generatedBytes, committedBytes] = await Promise.all([
+      readFile(path.join(generatedDirectory, relativePath)),
+      readFile(committedPath),
+    ]);
+    if (!generatedBytes.equals(committedBytes)) {
+      drift.push(`${relativeTarget(committedPath)} is out of date`);
+    }
+  }
+  for (const relativePath of committedFiles) {
+    if (!generatedSet.has(relativePath)) {
+      drift.push(
+        `unexpected managed output ${relativeTarget(path.join(committedDirectory, relativePath))}`,
+      );
+    }
+  }
+  if (drift.length > 0) {
     throw new Error(
-      `OpenAPI contract drift: unexpected managed output ${unexpectedEntries.join(
-        ", ",
-      )}`,
+      `${label} drift:\n${drift.map((item) => `- ${item}`).join("\n")}`,
     );
   }
+}
+
+async function listFilesIfPresent(directory) {
+  try {
+    return await listFiles(directory);
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+async function listFiles(directory, relativeDirectory = "") {
+  const absoluteDirectory = path.join(directory, relativeDirectory);
+  const entries = await readdir(absoluteDirectory, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries.sort((left, right) =>
+    left.name.localeCompare(right.name),
+  )) {
+    const relativePath = path.join(relativeDirectory, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await listFiles(directory, relativePath)));
+    } else {
+      files.push(relativePath);
+    }
+  }
+  return files;
 }
 
 function relativeTarget(targetPath) {
@@ -102,10 +240,10 @@ async function main() {
     throw new Error("Usage: node scripts/api-generation.mjs --write|--check");
   }
   if (mode === "--write") {
-    await writeOpenApi();
+    await writeApiArtifacts();
     return;
   }
-  await checkOpenApi();
+  await checkApiArtifacts();
 }
 
 const invokedPath =
