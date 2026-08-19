@@ -1,15 +1,19 @@
 import { open, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 
-import { NodeArtifactPreparer } from "../../dist/artifacts/index.js";
+import { runCli } from "../../dist/cli.js";
 
 const PAYLOAD_BYTES = 128 * 1_024 * 1_024;
-const MAX_RSS_DELTA_BYTES = 64 * 1_024 * 1_024;
 const kind = process.argv[2];
+const apiUrl = process.argv[3];
 
-if (kind !== "html" && kind !== "zip") {
-  throw new Error("Expected html or zip");
+if ((kind !== "html" && kind !== "zip") || apiUrl === undefined) {
+  throw new Error("Expected artifact kind and API URL");
+}
+if (typeof process.send !== "function") {
+  throw new Error("The streaming fixture requires an IPC channel");
 }
 
 const root = await mkdtemp(path.join(tmpdir(), "artifact-memory-check-"));
@@ -17,54 +21,76 @@ const sourcePath = path.join(
   root,
   kind === "html" ? "large.html" : "large.zip",
 );
-let prepared;
+let completed = false;
+let stdout = "";
+let stderr = "";
+let rootRemoved = false;
+
 try {
   if (kind === "html") {
     await createSparseHtml(sourcePath);
   } else {
     await createSparseStoredZip(sourcePath);
   }
-
   global.gc?.();
-  const beforeRss = process.memoryUsage.rss();
-  prepared = await new NodeArtifactPreparer().prepare(
-    sourcePath,
-    new AbortController().signal,
-  );
-  const afterPrepareRss = process.memoryUsage.rss();
-  const reader = prepared.file.stream().getReader();
-  const firstChunk = await reader.read();
-  const afterFirstReadRss = process.memoryUsage.rss();
-  const completedWhilePaused = await settlesWithin(reader.closed, 50);
-  await reader.cancel();
-  await prepared.dispose();
-  prepared = undefined;
+  const baselineRss = process.memoryUsage.rss();
 
-  const rssDelta = Math.max(afterPrepareRss, afterFirstReadRss) - beforeRss;
-  const temporaryEntries = (await readdir(root)).filter((filename) =>
-    filename.startsWith("openpage-"),
+  process.on("message", (message) => {
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      message.type !== "measure"
+    ) {
+      return;
+    }
+    global.gc?.();
+    process.send?.({
+      type: "measurement",
+      completed,
+      payloadBytes: PAYLOAD_BYTES,
+      rssDelta: process.memoryUsage.rss() - baselineRss,
+    });
+  });
+
+  const exitCode = await runCli(
+    ["deploy", sourcePath, "--json", "--api-url", apiUrl],
+    {
+      environment: {},
+      stdout: { write: (chunk) => (stdout += chunk) },
+      stderr: { write: (chunk) => (stderr += chunk) },
+    },
   );
-  const result = {
-    kind,
-    payloadBytes: PAYLOAD_BYTES,
-    firstChunkBytes: firstChunk.value?.byteLength ?? 0,
-    completedWhilePaused,
-    rssDelta,
-    maximumRssDelta: MAX_RSS_DELTA_BYTES,
-    temporaryEntries,
-  };
-  process.stdout.write(`${JSON.stringify(result)}\n`);
-  if (
-    firstChunk.done ||
-    completedWhilePaused ||
-    rssDelta >= MAX_RSS_DELTA_BYTES ||
-    temporaryEntries.length !== 0
-  ) {
-    process.exitCode = 1;
-  }
-} finally {
-  await prepared?.dispose();
+  completed = true;
+  const temporaryEntries = (await readdir(root)).filter(
+    (filename) => filename !== path.basename(sourcePath),
+  );
   await rm(root, { force: true, recursive: true });
+  rootRemoved = true;
+  await new Promise((resolve, reject) => {
+    process.send(
+      {
+        type: "completed",
+        exitCode,
+        stdout,
+        stderr,
+        rootRemoved,
+        temporaryEntries,
+      },
+      (error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        process.disconnect();
+        resolve();
+      },
+    );
+  });
+  process.exit(exitCode);
+} finally {
+  if (!rootRemoved) {
+    await rm(root, { force: true, recursive: true });
+  }
 }
 
 async function createSparseHtml(destination) {
@@ -79,10 +105,12 @@ async function createSparseHtml(destination) {
 
 async function createSparseStoredZip(destination) {
   const filename = Buffer.from("index.html", "utf8");
+  const checksum = crc32OfZeros(PAYLOAD_BYTES);
   const localHeader = Buffer.alloc(30);
   localHeader.writeUInt32LE(0x04034b50, 0);
   localHeader.writeUInt16LE(20, 4);
   localHeader.writeUInt16LE(0x0800, 6);
+  localHeader.writeUInt32LE(checksum, 14);
   localHeader.writeUInt32LE(PAYLOAD_BYTES, 18);
   localHeader.writeUInt32LE(PAYLOAD_BYTES, 22);
   localHeader.writeUInt16LE(filename.length, 26);
@@ -94,6 +122,7 @@ async function createSparseStoredZip(destination) {
   centralHeader.writeUInt16LE(0x031e, 4);
   centralHeader.writeUInt16LE(20, 6);
   centralHeader.writeUInt16LE(0x0800, 8);
+  centralHeader.writeUInt32LE(checksum, 16);
   centralHeader.writeUInt32LE(PAYLOAD_BYTES, 20);
   centralHeader.writeUInt32LE(PAYLOAD_BYTES, 24);
   centralHeader.writeUInt16LE(filename.length, 28);
@@ -118,16 +147,11 @@ async function createSparseStoredZip(destination) {
   }
 }
 
-async function settlesWithin(promise, milliseconds) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise.then(() => true),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(false), milliseconds);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+function crc32OfZeros(byteLength) {
+  const chunk = Buffer.alloc(1 * 1_024 * 1_024);
+  let checksum = 0;
+  for (let offset = 0; offset < byteLength; offset += chunk.length) {
+    checksum = crc32(chunk, checksum);
   }
+  return checksum;
 }

@@ -264,6 +264,34 @@ describe("publishing journeys", () => {
       ],
     });
 
+    const beforeUnsafeForce = harness.application.repository.findDetailById(
+      created.id,
+    );
+    const unsafeForce = await publishArtifact(
+      harness.managementBaseUrl,
+      created.id,
+      forced.activeDeploymentId,
+      "unsafe-force.zip",
+      createZip([
+        { name: "index.html", content: "safe" },
+        { name: "../escape.html", content: "must not escape" },
+      ]),
+      { force: true },
+    );
+    expect(unsafeForce.status).toBe(422);
+    expect(errorResponseSchema.parse(await unsafeForce.json())).toMatchObject({
+      error: { code: "INVALID_ARTIFACT" },
+    });
+    expect(harness.application.repository.findDetailById(created.id)).toEqual(
+      beforeUnsafeForce,
+    );
+    expect(
+      await readdir(path.join(harness.dataDirectory, "artifacts", created.id)),
+    ).toHaveLength(3);
+    expect(await findNamedFile(harness.rootDirectory, "escape.html")).toEqual(
+      [],
+    );
+
     harness.application.repository.expireDueSites(
       "2027-01-01T00:00:00.000Z",
       "2027-01-04T00:00:00.000Z",

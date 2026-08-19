@@ -1,3 +1,5 @@
+import type { ServerResponse } from "node:http";
+
 import fastify, {
   type FastifyInstance,
   type FastifyReply,
@@ -25,10 +27,27 @@ const ARTIFACT_SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
 } as const;
 
+const ARTIFACT_ROBOTS_POLICY = "noindex, nofollow, noarchive, nosnippet";
+const ARTIFACT_ROBOTS_BODY = "User-agent: *\nDisallow: /\n";
+
 export function registerArtifactRoutes(
   server: FastifyInstance,
   dependencies: ArtifactControllerDependencies,
 ): void {
+  server.route({
+    method: ["HEAD", "GET"],
+    url: "/robots.txt",
+    handler: async (request, reply) => {
+      reply
+        .type("text/plain; charset=utf-8")
+        .header("content-length", Buffer.byteLength(ARTIFACT_ROBOTS_BODY));
+      if (request.method === "HEAD") {
+        await reply.send();
+        return;
+      }
+      await reply.send(ARTIFACT_ROBOTS_BODY);
+    },
+  });
   server.route({
     method: ["HEAD", "GET"],
     url: "/s/:slug",
@@ -38,7 +57,8 @@ export function registerArtifactRoutes(
   server.route({
     method: ["HEAD", "GET"],
     url: "/s/:slug/*",
-    handler: (request: ArtifactRequest, reply) => serveArtifact(request, reply, dependencies),
+    handler: (request: ArtifactRequest, reply) =>
+      serveArtifact(request, reply, dependencies),
   });
 }
 
@@ -51,20 +71,36 @@ export function buildArtifactServer(
     routerOptions: {
       ...options.routerOptions,
       onBadUrl: (_path, _request, response) => {
-        response.statusCode = 404;
+        setRawNoIndexHeader(response);
+        response.statusCode = 400;
         response.end();
       },
     },
+  });
+  server.addHook("onRequest", async (_request, reply) => {
+    setNoIndexHeader(reply);
   });
   server.setErrorHandler(async (error: unknown, request, reply) => {
     request.log.error(
       { err: error, requestId: request.id },
       "Unexpected artifact server error",
     );
+    setNoIndexHeader(reply);
     await reply.code(500).send({ error: "Internal Server Error" });
+  });
+  server.setNotFoundHandler(async (_request, reply) => {
+    await reply.code(404).send();
   });
   registerArtifactRoutes(server, dependencies);
   return server;
+}
+
+function setNoIndexHeader(reply: FastifyReply): void {
+  reply.header("x-robots-tag", ARTIFACT_ROBOTS_POLICY);
+}
+
+function setRawNoIndexHeader(response: ServerResponse): void {
+  response.setHeader("X-Robots-Tag", ARTIFACT_ROBOTS_POLICY);
 }
 
 async function redirectToSiteRoot(
