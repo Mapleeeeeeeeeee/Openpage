@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { realpath } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 import { runCli } from "./cli.js";
@@ -14,9 +15,28 @@ export async function main(argv: readonly string[] = process.argv.slice(2)) {
   }
 }
 
-if (
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (await isDirectInvocation(process.argv[1])) {
   await main();
+}
+
+async function isDirectInvocation(invokedPath: string | undefined) {
+  if (invokedPath === undefined) {
+    return false;
+  }
+  try {
+    return import.meta.url === pathToFileURL(await realpath(invokedPath)).href;
+  } catch (error: unknown) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error as NodeJS.ErrnoException).code === code
+  );
 }

@@ -87,31 +87,83 @@ export async function checkApiArtifacts({
     path.join(tmpdir(), "static-html-api-check-"),
   );
   try {
-    const generatedOpenApiPath = path.join(
+    const firstGeneratedOpenApiPath = path.join(
       temporaryDirectory,
+      "first",
       "openapi",
       "openapi.json",
     );
-    const generatedClientDirectory = path.join(
+    const firstGeneratedClientDirectory = path.join(
       temporaryDirectory,
+      "first",
+      "api-client",
+    );
+    const secondGeneratedOpenApiPath = path.join(
+      temporaryDirectory,
+      "second",
+      "openapi",
+      "openapi.json",
+    );
+    const secondGeneratedClientDirectory = path.join(
+      temporaryDirectory,
+      "second",
       "api-client",
     );
     await writeApiArtifacts({
-      openApiPath: generatedOpenApiPath,
-      generatedClientDirectory,
+      openApiPath: firstGeneratedOpenApiPath,
+      generatedClientDirectory: firstGeneratedClientDirectory,
     });
+    await writeApiArtifacts({
+      openApiPath: secondGeneratedOpenApiPath,
+      generatedClientDirectory: secondGeneratedClientDirectory,
+    });
+    await assertManagedTreesAreByteIdentical(
+      path.dirname(firstGeneratedOpenApiPath),
+      path.dirname(secondGeneratedOpenApiPath),
+      "OpenAPI generation",
+    );
+    await assertManagedTreesAreByteIdentical(
+      firstGeneratedClientDirectory,
+      secondGeneratedClientDirectory,
+      "API client generation",
+    );
     await compareManagedTree(
-      path.dirname(generatedOpenApiPath),
+      path.dirname(firstGeneratedOpenApiPath),
       path.dirname(openApiPath),
       "OpenAPI contract",
     );
     await compareManagedTree(
-      generatedClientDirectory,
+      firstGeneratedClientDirectory,
       committedClientDirectory,
       "Generated API client",
     );
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+async function assertManagedTreesAreByteIdentical(
+  firstDirectory,
+  secondDirectory,
+  label,
+) {
+  const [firstFiles, secondFiles] = await Promise.all([
+    listFiles(firstDirectory),
+    listFiles(secondDirectory),
+  ]);
+  if (firstFiles.join("\n") !== secondFiles.join("\n")) {
+    throw new Error(`${label} is not byte-stable: generated file sets differ`);
+  }
+  for (const relativePath of firstFiles) {
+    const [firstBytes, secondBytes] = await Promise.all([
+      readFile(path.join(firstDirectory, relativePath)),
+      readFile(path.join(secondDirectory, relativePath)),
+    ]);
+    if (!firstBytes.equals(secondBytes)) {
+      throw new Error(
+        `${label} is not byte-stable: ${relativePath} differs between consecutive runs`,
+      );
+    }
   }
 }
 

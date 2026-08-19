@@ -65,11 +65,20 @@ pnpm demo:seed
 pnpm demo:seed   # 建立或更新 system Demo
 pnpm seed        # 建立 welcome（若不存在）並建立或更新 system Demo
 pnpm test        # 執行全部測試
-pnpm coverage    # 執行 server 與 web coverage gates
-pnpm acceptance  # 啟動真實 server 並以 curl 驗證完整 Journey
+pnpm coverage    # 執行各 workspace coverage gates
+pnpm acceptance  # 安裝 CLI 到暫存目錄並驗證 API 與 page Journey
+pnpm api:check   # 確認 OpenAPI 與 generated client 沒有 drift
+pnpm pack:check  # 確認 CLI package 包含 page binary 與 runtime
 pnpm clean:data -- --yes  # 刪除本機服務資料
 ```
 
 `clean:data` 會刪除目前 `APP_DATA_DIR` 內的資料庫、artifact、暫存與垃圾目錄。未傳入 `--yes` 時只會顯示提示，不會刪除資料。
 
-完整 API 與環境設定請見 [操作手冊](docs/operations/static-html-publishing.md)。
+CLI 可直接發布 HTML、ZIP 或含根目錄 `index.html` 的 directory：
+
+```bash
+pnpm build
+node apps/cli/dist/main.js deploy ./dist --json
+```
+
+完整 CLI 命令、JSON contract 與設定方式請見 [`page` CLI 操作手冊](docs/operations/openapi-agent-cli.md)。API 與環境設定請見 [服務操作手冊](docs/operations/static-html-publishing.md)。

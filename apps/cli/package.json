@@ -14,7 +14,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "pnpm build && vitest run",
     "coverage": "pnpm build && vitest run --coverage",
-    "pack:check": "pnpm pack --dry-run"
+    "pack:check": "node ../../scripts/cli-pack-check.mjs"
   },
   "dependencies": {
     "@static-html-publishing/api-client": "workspace:*",

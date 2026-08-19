@@ -606,7 +606,7 @@ Artifact no-index IT逐一驗root GET 308、root HEAD 308、HTML GET/HEAD、asse
 
 ### Built CLI acceptance matrix
 
-Acceptance執行`apps/cli/dist`的compiled code，不從TypeScript source直接呼叫。一般case spawn真正`page`bin；需要隔離OS browser或user config的case由child driver import built `dist/cli.js`並只注入BrowserLauncher、ConfigStore root與captured streams。Main另有bin smoke驗shebang、argv、signal forwarding及final exit code，因此driver不會繞過command/parser/renderer。
+Acceptance執行`apps/cli/dist`的compiled code，不從TypeScript source直接呼叫。一般case安裝tarball後spawn真正`page`bin；需要隔離OS browser或user config的case由child driver import built `dist/cli.js`，只注入BrowserLauncher、ConfigStore root、captured streams，以及用來驗證reserved exit 5輸出契約的CredentialProvider。CredentialProvider fixture不代表production已有Auth path；除此之外不能用它製造一般internal error。Exit 1由ConfigStore boundary的非預期失敗驗證。Main另有bin smoke驗shebang、argv、signal forwarding及final exit code，因此driver不會繞過command/parser/renderer。
 
 | Case | 因果流程與assertion |
 |---|---|
