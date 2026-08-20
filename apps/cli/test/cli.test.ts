@@ -258,7 +258,6 @@ describe("page command grammar", () => {
           kind: "artifact-url",
           slug: SITE_ID,
           origin: "https://old.example",
-          pathname: `/s/${SITE_ID}/`,
         },
         force: true,
         label: "Fix",

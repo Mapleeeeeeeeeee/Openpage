@@ -138,7 +138,7 @@ page show <url-or-uuid> --json
 artifact_url="$(page deploy ./dist --quiet)"
 ```
 
-`open --json` 只回傳網址，不啟動瀏覽器；`open` 與 `open --quiet` 會要求作業系統開啟 API 回傳的 canonical URL。macOS與Windows會等作業系統的launcher回報結果。Linux與FreeBSD的`xdg-open`可能持續跟著browser process運行；CLI觀察250 ms後若process仍在執行，就視為已完成handoff並結束，因此無法回報250 ms之後才發生的launcher失敗。這項限制避免CLI等到瀏覽器關閉或誤殺已開啟的瀏覽器。
+`open --json` 只回傳網址，不啟動瀏覽器；`open` 與 `open --quiet` 會要求作業系統開啟 API 回傳的 canonical URL。CLI會依實際啟動程式判斷如何等待：`open`、PowerShell與`pwsh`會等啟動程式結束，`xdg-open`則觀察250 ms，若仍在執行就視為已把請求交給瀏覽器。無法辨認的啟動程式也使用後一種方式，避免CLI等到瀏覽器關閉。CLI無法回報觀察時間結束後才發生的啟動錯誤。
 
 ## Exit code 可區分失敗類型
 

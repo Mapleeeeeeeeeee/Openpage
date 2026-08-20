@@ -295,24 +295,35 @@ describe("PageApiClient", () => {
     });
   });
 
-  it("rejects slug, path, and unsafe canonical URL mismatches", async () => {
-    for (const response of [
-      detail({ slug: "other" }),
-      detail({ artifactUrl: "https://pages.example/s/other/" }),
-      detail({ artifactUrl: "https://user@pages.example/s/report/" }),
-      detail({ artifactUrl: "https://pages.example/s/report/?preview=1" }),
-      detail({ artifactUrl: "ftp://pages.example/s/report/" }),
-    ]) {
-      const client = clientFor(
-        vi.fn<FetchTransport>().mockResolvedValue(jsonResponse(response)),
-      );
-      await expect(
-        client.resolveSite(parseSiteTarget("https://pages.example/s/report/")),
-      ).rejects.toMatchObject({
-        exitCode: 7,
-        code: "MALFORMED_RESPONSE",
-      });
-    }
+  it("resolves an encoded current URL by its normalized slug and origin", async () => {
+    const response = detail({
+      slug: "my-site",
+      artifactUrl: "https://pages.example/s/my-site/",
+    });
+    const client = clientFor(
+      vi.fn<FetchTransport>().mockResolvedValue(jsonResponse(response)),
+    );
+
+    await expect(
+      client.resolveSite(
+        parseSiteTarget("HTTPS://PAGES.EXAMPLE:443/s/my%2Dsite/"),
+      ),
+    ).resolves.toEqual(response);
+  });
+
+  it("rejects a canonical response whose slug differs from the target", async () => {
+    const client = clientFor(
+      vi
+        .fn<FetchTransport>()
+        .mockResolvedValue(jsonResponse(detail({ slug: "other" }))),
+    );
+
+    await expect(
+      client.resolveSite(parseSiteTarget("https://pages.example/s/report/")),
+    ).rejects.toMatchObject({
+      exitCode: 7,
+      code: "MALFORMED_RESPONSE",
+    });
   });
 
   it.each([

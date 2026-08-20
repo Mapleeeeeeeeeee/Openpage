@@ -8,7 +8,6 @@ export type SiteTarget =
       kind: "artifact-url";
       slug: string;
       origin: string;
-      pathname: string;
     };
 
 const ARTIFACT_PATH_PATTERN = /^\/s\/([^/]+)\/$/u;
@@ -62,7 +61,6 @@ export function parseSiteTarget(input: string): SiteTarget {
     kind: "artifact-url",
     slug: slugResult.data,
     origin: url.origin,
-    pathname: `/s/${encodeURIComponent(slugResult.data)}/`,
   };
 }
 

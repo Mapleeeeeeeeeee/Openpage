@@ -25,12 +25,11 @@ describe("parseSiteTarget", () => {
     });
   });
 
-  it("normalizes the Artifact URL origin and path", () => {
+  it("normalizes the Artifact URL origin and decoded slug", () => {
     expect(parseSiteTarget("HTTPS://PAGES.EXAMPLE:443/s/my%2Dsite/")).toEqual({
       kind: "artifact-url",
       slug: "my-site",
       origin: "https://pages.example",
-      pathname: "/s/my-site/",
     });
   });
 

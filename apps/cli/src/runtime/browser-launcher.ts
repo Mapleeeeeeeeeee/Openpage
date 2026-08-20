@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import path from "node:path";
 
 import open from "open";
 import { canonicalArtifactUrlSchema } from "@static-html-publishing/contracts";
@@ -13,32 +14,35 @@ export interface BrowserLauncher {
   openArtifact(artifactUrl: string, signal: AbortSignal): Promise<void>;
 }
 
-export type OpenUrl = (url: string) => Promise<ChildProcess | void>;
+export type LauncherCompletion = "exit" | "handoff";
 
-export const LINUX_LAUNCH_HANDOFF_MS = 250;
+export type LauncherHandle = {
+  child: ChildProcess;
+  completion: LauncherCompletion;
+};
+
+export type OpenUrl = (url: string) => Promise<LauncherHandle | void>;
+
+export const LAUNCHER_HANDOFF_MS = 250;
 
 export type BrowserLauncherOptions = {
   launchTimeoutMs?: number;
-  linuxLaunchHandoffMs?: number;
-  platform?: NodeJS.Platform;
+  launchHandoffMs?: number;
 };
 
 export class DefaultBrowserLauncher implements BrowserLauncher {
   readonly #openUrl: OpenUrl;
   readonly #launchTimeoutMs: number;
-  readonly #linuxLaunchHandoffMs: number;
-  readonly #platform: NodeJS.Platform;
+  readonly #launchHandoffMs: number;
 
   constructor(
-    openUrl: OpenUrl = async (url) => open(url, { wait: false }),
+    openUrl: OpenUrl = openWithDefaultApplication,
     options: BrowserLauncherOptions = {},
   ) {
     this.#openUrl = openUrl;
     this.#launchTimeoutMs =
       options.launchTimeoutMs ?? BROWSER_LAUNCH_TIMEOUT_MS;
-    this.#linuxLaunchHandoffMs =
-      options.linuxLaunchHandoffMs ?? LINUX_LAUNCH_HANDOFF_MS;
-    this.#platform = options.platform ?? process.platform;
+    this.#launchHandoffMs = options.launchHandoffMs ?? LAUNCHER_HANDOFF_MS;
   }
 
   async openArtifact(artifactUrl: string, signal: AbortSignal): Promise<void> {
@@ -54,27 +58,27 @@ export class DefaultBrowserLauncher implements BrowserLauncher {
     }
     try {
       const startedAt = Date.now();
-      const launcherProcess = await runWithTimeout(
+      const launcher = await runWithTimeout(
         signal,
         this.#launchTimeoutMs,
         async () => this.#openUrl(parsedUrl.data),
       );
-      if (launcherProcess !== undefined) {
+      if (launcher !== undefined) {
         const elapsedMs = Date.now() - startedAt;
         const remainingMs = Math.max(1, this.#launchTimeoutMs - elapsedMs);
         await runWithTimeout(
           signal,
           remainingMs,
           async (launchSignal) => {
-            if (usesAttachedLauncherSemantics(this.#platform)) {
+            if (launcher.completion === "handoff") {
               await waitForLauncherHandoff(
-                launcherProcess,
+                launcher.child,
                 launchSignal,
-                this.#linuxLaunchHandoffMs,
+                this.#launchHandoffMs,
               );
               return;
             }
-            await waitForLauncherExit(launcherProcess, launchSignal);
+            await waitForLauncherExit(launcher.child, launchSignal);
           },
           { waitForOperationAfterAbort: true },
         );
@@ -103,8 +107,42 @@ export class DefaultBrowserLauncher implements BrowserLauncher {
   }
 }
 
-function usesAttachedLauncherSemantics(platform: NodeJS.Platform): boolean {
-  return platform === "linux" || platform === "freebsd";
+export async function openWithDefaultApplication(
+  url: string,
+): Promise<LauncherHandle> {
+  const child = await open(url, { wait: false });
+  return launcherHandleForChild(child);
+}
+
+export function launcherHandleForChild(child: ChildProcess): LauncherHandle {
+  const completion = classifyLauncherCompletion(child);
+  if (completion === "exit") {
+    child.ref();
+  }
+  return { child, completion };
+}
+
+export function classifyLauncherCompletion(
+  child: Pick<ChildProcess, "spawnfile">,
+): LauncherCompletion {
+  const executable = path.win32
+    .basename(path.basename(child.spawnfile))
+    .toLowerCase();
+  const executableWithoutExtension = executable.endsWith(".exe")
+    ? executable.slice(0, -4)
+    : executable;
+
+  if (executableWithoutExtension === "xdg-open") {
+    return "handoff";
+  }
+  if (
+    executableWithoutExtension === "open" ||
+    executableWithoutExtension === "powershell" ||
+    executableWithoutExtension === "pwsh"
+  ) {
+    return "exit";
+  }
+  return "handoff";
 }
 
 async function waitForLauncherHandoff(

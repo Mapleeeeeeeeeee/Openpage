@@ -1,23 +1,32 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DefaultBrowserLauncher } from "./browser-launcher.js";
+import {
+  classifyLauncherCompletion,
+  DefaultBrowserLauncher,
+  launcherHandleForChild,
+  type LauncherCompletion,
+} from "./browser-launcher.js";
+
+const ARTIFACT_URL = "https://pages.example/s/demo/";
 
 describe("DefaultBrowserLauncher", () => {
   afterEach(() => vi.useRealTimers());
 
-  it("reports success only after the OS launcher accepts the URL", async () => {
+  it("reports success when an adapter accepts the URL without a child handle", async () => {
     const opened: string[] = [];
     const launcher = new DefaultBrowserLauncher(async (url) => {
       opened.push(url);
     });
-    await launcher.openArtifact(
-      "https://pages.example/s/canonical/",
-      new AbortController().signal,
-    );
-    expect(opened).toEqual(["https://pages.example/s/canonical/"]);
+
+    await launcher.openArtifact(ARTIFACT_URL, new AbortController().signal);
+
+    expect(opened).toEqual([ARTIFACT_URL]);
   });
 
   it.each([
@@ -30,262 +39,158 @@ describe("DefaultBrowserLauncher", () => {
 
     await expect(
       launcher.openArtifact(url, new AbortController().signal),
-    ).rejects.toMatchObject({
-      code: "MALFORMED_RESPONSE",
-      exitCode: 7,
-    });
+    ).rejects.toMatchObject({ code: "MALFORMED_RESPONSE", exitCode: 7 });
     expect(openUrl).not.toHaveBeenCalled();
   });
 
-  it("maps launcher rejection to OS integration failure", async () => {
+  it("maps an adapter rejection to an OS integration failure", async () => {
     const launcher = new DefaultBrowserLauncher(async () => {
       throw new Error("no application");
     });
-    await expect(
-      launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      ),
-    ).rejects.toMatchObject({
-      code: "BROWSER_OPEN_FAILED",
-      exitCode: 8,
-    });
-  });
-
-  it("maps a launcher child nonzero exit to OS integration failure", async () => {
-    const child = new EventEmitter() as EventEmitter & {
-      exitCode: number | null;
-    };
-    child.exitCode = null;
-    const launcher = new DefaultBrowserLauncher(async () => {
-      setTimeout(() => {
-        child.exitCode = 1;
-        child.emit("close", 1);
-      }, 0);
-      return child as unknown as ChildProcess;
-    });
 
     await expect(
-      launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      ),
-    ).rejects.toMatchObject({
-      code: "BROWSER_OPEN_FAILED",
-      exitCode: 8,
-    });
+      launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+    ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
   });
 
-  it.each(["darwin", "win32"] as const)(
-    "does not accept a late launcher child nonzero exit on %s",
-    async (platform) => {
-      vi.useFakeTimers();
-      const child = new EventEmitter() as EventEmitter & {
-        exitCode: number | null;
-      };
-      child.exitCode = null;
-      const launcher = new DefaultBrowserLauncher(
-        async () => {
-          setTimeout(() => {
-            child.exitCode = 1;
-            child.emit("close", 1);
-          }, 300);
-          return child as unknown as ChildProcess;
-        },
-        { launchTimeoutMs: 500, platform },
-      );
-      const result = launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      );
-      const assertion = expect(result).rejects.toMatchObject({
-        code: "BROWSER_OPEN_FAILED",
-        exitCode: 8,
-      });
-
-      await vi.advanceTimersByTimeAsync(300);
-      await assertion;
-    },
-  );
-
-  it.each(["linux", "freebsd"] as const)(
-    "rejects a %s launcher nonzero exit before handoff",
-    async (platform) => {
-      vi.useFakeTimers();
-      const child = new EventEmitter() as EventEmitter & {
-        exitCode: number | null;
-      };
-      child.exitCode = null;
-      const launcher = new DefaultBrowserLauncher(
-        async () => {
-          setTimeout(() => {
-            child.exitCode = 1;
-            child.emit("close", 1);
-          }, 30);
-          return child as unknown as ChildProcess;
-        },
-        {
-          launchTimeoutMs: 500,
-          linuxLaunchHandoffMs: 100,
-          platform,
-        },
-      );
-      const result = launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      );
-      const assertion = expect(result).rejects.toMatchObject({
-        code: "BROWSER_OPEN_FAILED",
-        exitCode: 8,
-      });
-
-      await vi.advanceTimersByTimeAsync(30);
-      await assertion;
-    },
-  );
-
-  it("accepts a launcher child that already exited successfully", async () => {
-    const child = new EventEmitter() as EventEmitter & {
-      exitCode: number | null;
-    };
-    child.exitCode = 0;
-    const launcher = new DefaultBrowserLauncher(
-      async () => child as unknown as ChildProcess,
-    );
-
-    await expect(
-      launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      ),
-    ).resolves.toBeUndefined();
-  });
-
-  it("rejects a launcher child that already exited unsuccessfully", async () => {
-    const child = new EventEmitter() as EventEmitter & {
-      exitCode: number | null;
-    };
-    child.exitCode = 1;
-    const launcher = new DefaultBrowserLauncher(
-      async () => child as unknown as ChildProcess,
-    );
-
-    await expect(
-      launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      ),
-    ).rejects.toMatchObject({
-      code: "BROWSER_OPEN_FAILED",
-      exitCode: 8,
-    });
-  });
-
-  it("maps a Linux launcher child error before handoff to OS integration failure", async () => {
-    const child = new EventEmitter() as EventEmitter & {
-      exitCode: number | null;
-    };
-    child.exitCode = null;
+  it("waits for an exit-mode launcher and reports a late nonzero exit", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild("powershell.exe");
     const launcher = new DefaultBrowserLauncher(
       async () => {
-        setTimeout(() => child.emit("error", new Error("launcher failed")), 0);
-        return child as unknown as ChildProcess;
+        setTimeout(() => closeFakeChild(child, 1), 300);
+        return handle(child, "exit");
       },
-      { linuxLaunchHandoffMs: 100, platform: "linux" },
+      { launchTimeoutMs: 500 },
     );
-
-    await expect(
-      launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      ),
-    ).rejects.toMatchObject({
+    const result = launcher.openArtifact(
+      ARTIFACT_URL,
+      new AbortController().signal,
+    );
+    const assertion = expect(result).rejects.toMatchObject({
       code: "BROWSER_OPEN_FAILED",
       exitCode: 8,
     });
+
+    await vi.advanceTimersByTimeAsync(300);
+    await assertion;
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
   });
 
-  it("accepts a zero launcher exit without waiting for a browser lifecycle", async () => {
-    const child = new EventEmitter() as EventEmitter & {
-      exitCode: number | null;
-    };
-    child.exitCode = null;
+  it("accepts an exit-mode launcher only after its successful close", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild("open");
+    const launcher = new DefaultBrowserLauncher(
+      async () => {
+        setTimeout(() => closeFakeChild(child, 0), 300);
+        return handle(child, "exit");
+      },
+      { launchTimeoutMs: 500 },
+    );
+    const result = launcher.openArtifact(
+      ARTIFACT_URL,
+      new AbortController().signal,
+    );
+    let didFinish = false;
+    void result.then(() => {
+      didFinish = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(299);
+    expect(didFinish).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBeUndefined();
+  });
+
+  it("reports a handoff-mode launcher failure inside the observation window", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild("xdg-open");
+    const launcher = new DefaultBrowserLauncher(
+      async () => {
+        setTimeout(() => closeFakeChild(child, 1), 30);
+        return handle(child, "handoff");
+      },
+      { launchHandoffMs: 100 },
+    );
+    const result = launcher.openArtifact(
+      ARTIFACT_URL,
+      new AbortController().signal,
+    );
+    const assertion = expect(result).rejects.toMatchObject({
+      code: "BROWSER_OPEN_FAILED",
+      exitCode: 8,
+    });
+
+    await vi.advanceTimersByTimeAsync(30);
+    await assertion;
+  });
+
+  it.each(["exit", "handoff"] as const)(
+    "accepts an already successful %s-mode launcher",
+    async (completion) => {
+      const child = fakeChild(completion === "exit" ? "open" : "xdg-open");
+      child.exitCode = 0;
+      const launcher = new DefaultBrowserLauncher(async () =>
+        handle(child, completion),
+      );
+
+      await expect(
+        launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+      ).resolves.toBeUndefined();
+    },
+  );
+
+  it.each(["exit", "handoff"] as const)(
+    "reports an already failed %s-mode launcher",
+    async (completion) => {
+      const child = fakeChild(completion === "exit" ? "open" : "xdg-open");
+      child.exitCode = 1;
+      const launcher = new DefaultBrowserLauncher(async () =>
+        handle(child, completion),
+      );
+
+      await expect(
+        launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+      ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
+    },
+  );
+
+  it("reports a launcher error and removes observation listeners", async () => {
+    const child = fakeChild("xdg-open");
     const launcher = new DefaultBrowserLauncher(async () => {
-      setTimeout(() => {
-        child.exitCode = 0;
-        child.emit("close", 0);
-      }, 0);
-      return child as unknown as ChildProcess;
+      setImmediate(() => child.emit("error", new Error("launcher failed")));
+      return handle(child, "handoff");
     });
 
     await expect(
-      launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      ),
-    ).resolves.toBeUndefined();
+      launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+    ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
   });
 
-  it.each(["darwin", "win32"] as const)(
-    "accepts a late zero launcher exit on %s",
-    async (platform) => {
-      vi.useFakeTimers();
-      const child = new EventEmitter() as EventEmitter & {
-        exitCode: number | null;
-      };
-      child.exitCode = null;
-      const launcher = new DefaultBrowserLauncher(
-        async () => {
-          setTimeout(() => {
-            child.exitCode = 0;
-            child.emit("close", 0);
-          }, 300);
-          return child as unknown as ChildProcess;
-        },
-        { launchTimeoutMs: 500, platform },
-      );
-      const result = launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      );
+  it("accepts a handoff-mode launcher still running after the observation window", async () => {
+    vi.useFakeTimers();
+    const child = fakeChild("xdg-open");
+    const launcher = new DefaultBrowserLauncher(
+      async () => handle(child, "handoff"),
+      { launchHandoffMs: 100 },
+    );
+    const result = launcher.openArtifact(
+      ARTIFACT_URL,
+      new AbortController().signal,
+    );
 
-      await vi.advanceTimersByTimeAsync(300);
-      await expect(result).resolves.toBeUndefined();
-    },
-  );
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(result).resolves.toBeUndefined();
+    expect(child.unref).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
+  });
 
-  it.each(["linux", "freebsd"] as const)(
-    "accepts a running %s launcher after handoff without killing it",
-    async (platform) => {
-      const child = spawn(
-        process.execPath,
-        ["-e", "setInterval(() => {}, 1000)"],
-        { stdio: "ignore" },
-      );
-      const launcher = new DefaultBrowserLauncher(async () => child, {
-        launchTimeoutMs: 500,
-        linuxLaunchHandoffMs: 20,
-        platform,
-      });
-
-      try {
-        await expect(
-          launcher.openArtifact(
-            "https://pages.example/s/demo/",
-            new AbortController().signal,
-          ),
-        ).resolves.toBeUndefined();
-        expect(child.killed).toBe(false);
-        expect(child.listenerCount("error")).toBe(0);
-        expect(child.listenerCount("close")).toBe(0);
-        expect(() => process.kill(child.pid ?? 0, 0)).not.toThrow();
-      } finally {
-        await killAndWaitForChild(child);
-      }
-    },
-  );
-
-  it("kills and reaps a Linux launcher when the parent aborts before handoff", async () => {
+  it("preserves cancellation and kills and reaps a launcher before completion", async () => {
     const child = spawn(
       process.execPath,
       ["-e", "setInterval(() => {}, 1000)"],
@@ -293,15 +198,11 @@ describe("DefaultBrowserLauncher", () => {
     );
     const controller = new AbortController();
     const reason = new DOMException("Interrupted", "AbortError");
-    const launcher = new DefaultBrowserLauncher(async () => child, {
-      launchTimeoutMs: 1_000,
-      linuxLaunchHandoffMs: 500,
-      platform: "linux",
-    });
-    const result = launcher.openArtifact(
-      "https://pages.example/s/demo/",
-      controller.signal,
+    const launcher = new DefaultBrowserLauncher(
+      async () => handle(child, "exit"),
+      { launchTimeoutMs: 1_000 },
     );
+    const result = launcher.openArtifact(ARTIFACT_URL, controller.signal);
     const assertion = expect(result).rejects.toBe(reason);
 
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -311,34 +212,58 @@ describe("DefaultBrowserLauncher", () => {
     expect(() => process.kill(child.pid ?? 0, 0)).toThrow(
       expect.objectContaining({ code: "ESRCH" }),
     );
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
   });
 
-  it("times out, terminates, and reaps a hung launcher child", async () => {
+  it.each(["returns false", "throws"] as const)(
+    "preserves cancellation when killing a launcher %s",
+    async (behavior) => {
+      const child = fakeChild("open");
+      child.kill.mockImplementation(() => {
+        if (behavior === "throws") {
+          throw new Error("already closed");
+        }
+        return false;
+      });
+      const controller = new AbortController();
+      const reason = new DOMException("Interrupted", "AbortError");
+      const launcher = new DefaultBrowserLauncher(async () =>
+        handle(child, "exit"),
+      );
+      const result = launcher.openArtifact(ARTIFACT_URL, controller.signal);
+
+      await Promise.resolve();
+      controller.abort(reason);
+
+      await expect(result).rejects.toBe(reason);
+      expect(child.listenerCount("close")).toBe(0);
+      expect(child.listenerCount("error")).toBe(0);
+    },
+  );
+
+  it("times out, terminates, and reaps an exit-mode launcher", async () => {
     let child: ChildProcess | undefined;
     const launcher = new DefaultBrowserLauncher(
       async () => {
-        child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
-        return child;
+        child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          stdio: "ignore",
+        });
+        return handle(child, "exit");
       },
-      { launchTimeoutMs: 50, platform: "darwin" },
+      { launchTimeoutMs: 50 },
     );
 
     await expect(
-      launcher.openArtifact(
-        "https://pages.example/s/demo/",
-        new AbortController().signal,
-      ),
-    ).rejects.toMatchObject({
-      code: "BROWSER_OPEN_FAILED",
-      exitCode: 8,
-    });
+      launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+    ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
     expect(child).toMatchObject({ killed: true, signalCode: "SIGKILL" });
     expect(() => process.kill(child?.pid ?? 0, 0)).toThrow(
       expect.objectContaining({ code: "ESRCH" }),
     );
   });
 
-  it("waits for only the launcher when it leaves a browser process running", async () => {
+  it("waits for only an exit-mode launcher when it leaves a browser process running", async () => {
     let browserPid: number | undefined;
     let resolveBrowserPid!: (pid: number) => void;
     const browserStarted = new Promise<number>((resolve) => {
@@ -363,17 +288,14 @@ describe("DefaultBrowserLauncher", () => {
         child.stdout?.once("data", (value: string) =>
           resolveBrowserPid(Number(value)),
         );
-        return child;
+        return handle(child, "exit");
       },
-      { launchTimeoutMs: 1_000, platform: "darwin" },
+      { launchTimeoutMs: 1_000 },
     );
 
     try {
       await expect(
-        launcher.openArtifact(
-          "https://pages.example/s/demo/",
-          new AbortController().signal,
-        ),
+        launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
       ).resolves.toBeUndefined();
       browserPid = await browserStarted;
       expect(() => process.kill(browserPid, 0)).not.toThrow();
@@ -385,58 +307,213 @@ describe("DefaultBrowserLauncher", () => {
     }
   });
 
-  it("preserves cancellation while observing an ongoing launcher child", async () => {
-    const child = new EventEmitter() as EventEmitter & {
-      exitCode: number | null;
-    };
-    child.exitCode = null;
-    const controller = new AbortController();
-    const reason = new DOMException("Interrupted", "AbortError");
-    const launcher = new DefaultBrowserLauncher(
-      async () => child as unknown as ChildProcess,
-      { platform: "darwin" },
-    );
-    const result = launcher.openArtifact(
-      "https://pages.example/s/demo/",
-      controller.signal,
-    );
-
-    await Promise.resolve();
-    controller.abort(reason);
-    await expect(result).rejects.toBe(reason);
-  });
-
-  it("maps launcher timeout to OS integration failure", async () => {
+  it("maps an adapter timeout to an OS integration failure", async () => {
     vi.useFakeTimers();
     const launcher = new DefaultBrowserLauncher(
       async () => new Promise(() => undefined),
     );
     const result = launcher.openArtifact(
-      "https://pages.example/s/demo/",
+      ARTIFACT_URL,
       new AbortController().signal,
     );
     const assertion = expect(result).rejects.toMatchObject({
       code: "BROWSER_OPEN_FAILED",
       exitCode: 8,
     });
+
     await vi.advanceTimersByTimeAsync(10_000);
     await assertion;
   });
 
-  it("preserves command cancellation", async () => {
+  it("preserves cancellation while the adapter is still starting", async () => {
     const controller = new AbortController();
     const reason = new DOMException("Interrupted", "AbortError");
     const launcher = new DefaultBrowserLauncher(
       async () => new Promise(() => undefined),
     );
-    const result = launcher.openArtifact(
-      "https://pages.example/s/demo/",
-      controller.signal,
-    );
+    const result = launcher.openArtifact(ARTIFACT_URL, controller.signal);
+
     controller.abort(reason);
+
     await expect(result).rejects.toBe(reason);
   });
 });
+
+describe("launcher completion classification", () => {
+  it.each([
+    ["/usr/bin/xdg-open", "handoff"],
+    ["/opt/open/bin/xdg-open", "handoff"],
+    ["/usr/bin/open", "exit"],
+    ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "exit"],
+    ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "exit"],
+    ["/usr/local/bin/custom-browser-launcher", "handoff"],
+  ] as const)("classifies %s as %s", (spawnfile, expected) => {
+    expect(classifyLauncherCompletion({ spawnfile })).toBe(expected);
+  });
+
+  it("waits for a WSL PowerShell launcher that fails after 300 ms", async () => {
+    const fixture = await spawnLauncherShim("powershell.exe", 300, 1);
+    const launcher = new DefaultBrowserLauncher(
+      async () => launcherHandleForChild(fixture.child),
+      { launchTimeoutMs: 1_000 },
+    );
+
+    try {
+      await expect(
+        launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+      ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
+      expect(fixture.child.spawnfile).toBe(fixture.executablePath);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("treats an xdg-open launcher as handed off without killing it", async () => {
+    const fixture = await spawnLauncherShim("xdg-open", 2_000, 0);
+    const launcher = new DefaultBrowserLauncher(
+      async () => launcherHandleForChild(fixture.child),
+      { launchHandoffMs: 20 },
+    );
+
+    try {
+      await expect(
+        launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+      ).resolves.toBeUndefined();
+      expect(fixture.child.killed).toBe(false);
+      expect(fixture.child.listenerCount("close")).toBe(0);
+      expect(fixture.child.listenerCount("error")).toBe(0);
+      expect(() => process.kill(fixture.child.pid ?? 0, 0)).not.toThrow();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("uses conservative handoff semantics for an unknown launcher", async () => {
+    const child = spawn(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 1000)"],
+      { stdio: "ignore" },
+    );
+    const launcher = new DefaultBrowserLauncher(
+      async () => launcherHandleForChild(child),
+      { launchHandoffMs: 20 },
+    );
+
+    try {
+      await expect(
+        launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+      ).resolves.toBeUndefined();
+      expect(classifyLauncherCompletion(child)).toBe("handoff");
+      expect(child.killed).toBe(false);
+    } finally {
+      await killAndWaitForChild(child);
+    }
+  });
+
+  it.each([
+    ["immediate success", 0, 0, true],
+    ["late failure", 300, 1, false],
+  ] as const)(
+    "observes a macOS open shim through %s",
+    async (_case, delayMs, exitCode, succeeds) => {
+      const fixture = await spawnLauncherShim("open", delayMs, exitCode);
+      const launcher = new DefaultBrowserLauncher(
+        async () => launcherHandleForChild(fixture.child),
+        { launchTimeoutMs: 1_000 },
+      );
+
+      try {
+        const result = launcher.openArtifact(
+          ARTIFACT_URL,
+          new AbortController().signal,
+        );
+        if (succeeds) {
+          await expect(result).resolves.toBeUndefined();
+        } else {
+          await expect(result).rejects.toMatchObject({
+            code: "BROWSER_OPEN_FAILED",
+            exitCode: 8,
+          });
+        }
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+  );
+});
+
+type FakeChild = EventEmitter & {
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
+  killed: boolean;
+  spawnfile: string;
+  ref: ReturnType<typeof vi.fn>;
+  unref: ReturnType<typeof vi.fn>;
+  kill: ReturnType<typeof vi.fn>;
+};
+
+function fakeChild(spawnfile: string): FakeChild {
+  return Object.assign(new EventEmitter(), {
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    spawnfile,
+    ref: vi.fn(),
+    unref: vi.fn(),
+    kill: vi.fn(() => true),
+  });
+}
+
+function closeFakeChild(child: FakeChild, exitCode: number): void {
+  child.exitCode = exitCode;
+  child.emit("close", exitCode);
+}
+
+function handle(
+  child: ChildProcess | FakeChild,
+  completion: LauncherCompletion,
+): { child: ChildProcess; completion: LauncherCompletion } {
+  return { child: child as unknown as ChildProcess, completion };
+}
+
+async function spawnLauncherShim(
+  executableName: string,
+  delayMs: number,
+  exitCode: number,
+): Promise<{
+  child: ChildProcess;
+  executablePath: string;
+  cleanup(): Promise<void>;
+}> {
+  const root = await mkdtemp(path.join(tmpdir(), "page-browser-launcher-"));
+  const executablePath = path.join(root, executableName);
+  await writeFile(
+    executablePath,
+    `#!/bin/sh\nsleep ${delayMs / 1_000}\nexit ${exitCode}\n`,
+  );
+  await chmod(executablePath, 0o700);
+  const child = spawn(executablePath, [], { stdio: "ignore" });
+
+  return {
+    child,
+    executablePath,
+    async cleanup() {
+      if (child.exitCode === null && child.signalCode === null) {
+        await killAndWaitForChild(child);
+      }
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+async function killAndWaitForChild(child: ChildProcess): Promise<void> {
+  const closed =
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => child.once("close", () => resolve()));
+  child.kill("SIGKILL");
+  await closed;
+}
 
 async function waitForProcessToExit(pid: number): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -451,14 +528,4 @@ async function waitForProcessToExit(pid: number): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`Browser fixture process ${pid} did not exit`);
-}
-
-async function killAndWaitForChild(child: ChildProcess): Promise<void> {
-  const closed =
-    child.exitCode !== null || child.signalCode !== null
-      ? Promise.resolve()
-      : new Promise<void>((resolve) => child.once("close", () => resolve()));
-  child.kill("SIGKILL");
-  await closed;
-  await waitForProcessToExit(child.pid ?? 0);
 }

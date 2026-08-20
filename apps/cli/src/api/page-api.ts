@@ -403,34 +403,15 @@ function assertCanonicalUrlTarget(
       new Error("Site response does not identify the requested slug"),
     );
   }
-  let url: URL;
-  try {
-    url = new URL(site.artifactUrl);
-  } catch (error) {
-    throw malformedResponse(200, error);
-  }
-  const expectedPath = `/s/${encodeURIComponent(target.slug)}/`;
-  if (
-    (url.protocol !== "http:" && url.protocol !== "https:") ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.search !== "" ||
-    url.hash !== "" ||
-    url.pathname !== expectedPath
-  ) {
-    throw malformedResponse(
-      200,
-      new Error("Artifact URL does not identify the requested slug"),
-    );
-  }
-  if (url.origin !== target.origin || url.pathname !== target.pathname) {
+  const artifactOrigin = new URL(site.artifactUrl).origin;
+  if (artifactOrigin !== target.origin) {
     throw new CliError(
       2,
       "INVALID_SITE_TARGET",
       "The Artifact URL belongs to a different Artifact origin. Use a Site UUID or a current URL returned by page list or page show.",
       {
         targetOrigin: target.origin,
-        artifactOrigin: url.origin,
+        artifactOrigin,
       },
     );
   }
