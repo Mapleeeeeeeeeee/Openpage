@@ -12,6 +12,7 @@ export const errorCodeSchema = z.enum([
   "LIMIT_EXCEEDED",
   "INVALID_ARTIFACT",
   "INTERNAL_ERROR",
+  "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE",
 ]);
 
 export type ErrorCode = z.infer<typeof errorCodeSchema>;

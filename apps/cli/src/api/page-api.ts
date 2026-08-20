@@ -5,6 +5,7 @@ import {
   getSite as generatedGetSite,
   getSiteBySlug as generatedGetSiteBySlug,
   listSites as generatedListSites,
+  listAuditEvents as generatedListAuditEvents,
   restoreSite as generatedRestoreSite,
   rollbackSite as generatedRollbackSite,
   updateSiteRetention as generatedUpdateSiteRetention,
@@ -17,17 +18,21 @@ import {
   getSiteBySlugRoute,
   getSiteRoute,
   listSitesRoute,
+  listAuditEventsRoute,
   restoreSiteRoute,
   responseSchemaForStatus,
   rollbackSiteRoute,
   siteDetailResponseSchema,
   siteListResponseSchema,
+  auditPageSchema,
   updateSiteRetentionRoute,
   type ErrorResponse,
   type ManagementRouteContract,
   type RetentionPolicy,
   type SiteDetailResponse,
   type SiteListResponse,
+  type AuditListFilter,
+  type AuditPage,
 } from "@static-html-publishing/contracts";
 
 import { CLI_ERROR_CODES, CliError, serverCliError } from "../cli-error.js";
@@ -62,6 +67,7 @@ export type PageApiResult<T> = { data: T; requestId: string };
 
 export interface PageApi {
   listSites(): Promise<PageApiResult<SiteListResponse>>;
+  listAuditEvents(filter: AuditListFilter): Promise<PageApiResult<AuditPage>>;
   createSite(
     input: CreateSiteInput,
   ): Promise<PageApiResult<SiteDetailResponse>>;
@@ -119,6 +125,36 @@ export class PageApiClient implements PageApi {
       siteListResponseSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
       (options, fetchTransport) => generatedListSites(options, fetchTransport),
+    );
+  }
+
+  async listAuditEvents(
+    filter: AuditListFilter,
+  ): Promise<PageApiResult<AuditPage>> {
+    return this.#request(
+      listAuditEventsRoute,
+      auditPageSchema,
+      MANAGEMENT_REQUEST_TIMEOUT_MS,
+      (options, fetchTransport) =>
+        generatedListAuditEvents(
+          {
+            ...(filter.cursor === null
+              ? {
+                  ...(filter.since === null ? {} : { since: filter.since }),
+                  ...(filter.action === null ? {} : { action: filter.action }),
+                  ...(filter.resourceId === null
+                    ? {}
+                    : { resource: filter.resourceId }),
+                  ...(filter.outcome === null
+                    ? {}
+                    : { outcome: filter.outcome }),
+                }
+              : { cursor: filter.cursor }),
+            limit: filter.limit,
+          },
+          options,
+          fetchTransport,
+        ),
     );
   }
 

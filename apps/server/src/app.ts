@@ -55,6 +55,11 @@ import {
 } from "./observability/structured-logger.js";
 import type { ServiceLogger } from "./domain/models.js";
 import { AuditAttemptObserver } from "./services/audit-attempt-observer.js";
+import {
+  AuditCleanupScheduler,
+  type AuditCleanupTimer,
+} from "./services/audit-cleanup-scheduler.js";
+import { AuditQueryService } from "./services/audit-query-service.js";
 
 export type ApplicationPaths = {
   migrationsDirectory: string;
@@ -80,6 +85,8 @@ export type Application = ApplicationResources & {
   artifactServer: FastifyInstance;
   artifactAccessService: ArtifactAccessService;
   retentionScheduler: RetentionScheduler;
+  auditCleanupScheduler: AuditCleanupScheduler;
+  auditQueryService: AuditQueryService;
   start(): Promise<void>;
   close(): Promise<void>;
 };
@@ -90,6 +97,8 @@ export type ApplicationRuntimeAdapters = {
   retentionLogger?: RetentionLogger;
   structuredLogger?: StructuredLogger;
   operationContextStore?: OperationContextStore;
+  auditCleanupTimer?: AuditCleanupTimer;
+  auditCleanupIntervalMilliseconds?: number;
 };
 
 const systemClock: ServiceClock = { now: () => new Date() };
@@ -280,6 +289,62 @@ export async function createApplication(
       ? {}
       : { timer: adapters.retentionTimer }),
   });
+  const auditCleanupScheduler = new AuditCleanupScheduler({
+    repository: resources.auditRepository,
+    retentionDays: config.auditRetentionDays,
+    clock: () => clock.now().getTime(),
+    ...(adapters.auditCleanupTimer === undefined
+      ? {}
+      : { timer: adapters.auditCleanupTimer }),
+    ...(adapters.auditCleanupIntervalMilliseconds === undefined
+      ? {}
+      : { intervalMilliseconds: adapters.auditCleanupIntervalMilliseconds }),
+    logger: {
+      completed(deletedCount) {
+        const context =
+          resources.operationContextStore.current() ??
+          createSystemOperationContext("audit.cleanup");
+        resources.structuredLogger.write({
+          level: "info",
+          component: "audit",
+          event: "audit.cleanup.completed",
+          diagnostic: null,
+          retryable: false,
+          operation: context.operation,
+          correlationId: context.correlationId,
+          requestId: context.requestId,
+          outcome: "succeeded",
+          durationMs: null,
+          errorCode: null,
+          statusClass: null,
+          method: null,
+          siteId: null,
+          deploymentId: null,
+          error: null,
+          measurements: { ...emptyMeasurements(), deletedCount },
+        });
+      },
+      failed(error) {
+        writeOperationalFailure(
+          resources.structuredLogger,
+          resources.operationContextStore,
+          roots,
+          {
+            component: "audit",
+            event: "audit.cleanup.failed",
+            diagnostic: "CLEANUP_FAILED",
+            retryable: true,
+            error,
+          },
+        );
+      },
+    },
+  });
+  const auditQueryService = new AuditQueryService(
+    resources.auditRepository,
+    auditCleanupScheduler,
+    () => clock.now().getTime(),
+  );
 
   try {
     await registerSiteController(managementServer, {
@@ -293,10 +358,12 @@ export async function createApplication(
       multipartStagingDirectory: managementMultipartStagingDirectory(),
       requestObserver: managementObserver,
       auditAttemptObserver: resources.auditAttemptObserver,
+      auditQueryService,
     });
     await registerManagementFrontend(managementServer, config, paths);
   } catch (error: unknown) {
     await retentionScheduler.stop();
+    await auditCleanupScheduler.stop();
     await Promise.allSettled([
       managementServer.close(),
       artifactServer.close(),
@@ -345,6 +412,7 @@ export async function createApplication(
 
     const pendingStart = (async () => {
       try {
+        await auditCleanupScheduler.start();
         await retentionScheduler.start();
         if (isClosed) {
           throw new ApplicationStartupCancelledError();
@@ -360,6 +428,7 @@ export async function createApplication(
         hasStarted = true;
       } catch (error: unknown) {
         await retentionScheduler.stop();
+        await auditCleanupScheduler.stop();
         await closeListenersAndDatabase().catch(() => undefined);
         isClosed = true;
         throw error;
@@ -386,6 +455,7 @@ export async function createApplication(
         await startPromise.catch(() => undefined);
       }
       await retentionScheduler.stop();
+      await auditCleanupScheduler.stop();
       await closeListenersAndDatabase();
     })();
     closePromise = pendingClose;
@@ -398,6 +468,8 @@ export async function createApplication(
     artifactServer,
     artifactAccessService,
     retentionScheduler,
+    auditCleanupScheduler,
+    auditQueryService,
     start,
     close,
   };

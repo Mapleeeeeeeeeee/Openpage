@@ -45,6 +45,7 @@ export async function buildOpenApiDocument(): Promise<OpenApiDocument> {
         updatePolicy: unavailableDuringSchemaDiscovery,
         restore: unavailableDuringSchemaDiscovery,
       },
+      auditQueryService: { list: unavailableDuringSchemaDiscovery },
       healthCheck: unavailableDuringSchemaDiscovery,
       maxUploadBytes: 1,
     });

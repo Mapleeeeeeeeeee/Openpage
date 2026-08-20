@@ -11,7 +11,7 @@ describe("OpenAPI document", () => {
     const document = await buildOpenApiDocument();
 
     expect(document.openapi).toBe("3.1.0");
-    expect(countOperations(document)).toBe(10);
+    expect(countOperations(document)).toBe(11);
     expect(readOperation(document, "/api/sites", "get").operationId).toBe(
       "listSites",
     );
@@ -55,14 +55,23 @@ describe("OpenAPI document", () => {
         "post",
         "409",
       ),
-    ).toEqual([
-      "SITE_EXPIRED",
-      "STALE_DEPLOYMENT",
-      "SYSTEM_SITE_IMMUTABLE",
+    ).toEqual(["SITE_EXPIRED", "STALE_DEPLOYMENT", "SYSTEM_SITE_IMMUTABLE"]);
+    expect(readErrorCodeEnum(document, "/api/sites", "post", "409")).toEqual([
+      "SLUG_CONFLICT",
     ]);
+    const auditOperation = readOperation(document, "/api/audit/events", "get");
+    expect(auditOperation.operationId).toBe("listAuditEvents");
     expect(
-      readErrorCodeEnum(document, "/api/sites", "post", "409"),
-    ).toEqual(["SLUG_CONFLICT"]);
+      Object.keys(readResponses(document, "/api/audit/events", "get")).sort(),
+    ).toEqual(["200", "400", "500", "503"]);
+    expect(
+      readErrorCodeEnum(document, "/api/audit/events", "get", "503"),
+    ).toEqual(["AUDIT_QUERY_TEMPORARILY_UNAVAILABLE"]);
+    expect(
+      (auditOperation.parameters as Array<{ name: string }>).map(
+        ({ name }) => name,
+      ),
+    ).toEqual(["since", "action", "resource", "outcome", "limit", "cursor"]);
   });
 
   it("documents streaming uploads as required binary multipart without changing the handler", async () => {
@@ -124,7 +133,9 @@ function readErrorCodeEnum(
   method: string,
   status: string,
 ): unknown {
-  const response = readObject(readResponses(document, routePath, method)[status]);
+  const response = readObject(
+    readResponses(document, routePath, method)[status],
+  );
   const content = readObject(response.content);
   const schema = readObject(readObject(content["application/json"]).schema);
   const error = readObject(readObject(schema.properties).error);

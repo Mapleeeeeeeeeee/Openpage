@@ -5,6 +5,8 @@ import type {
   RetentionPolicy,
   SiteDetailResponse,
   SiteSummaryResponse,
+  AuditListFilter,
+  AuditEvent,
 } from "@static-html-publishing/contracts";
 
 import type { CredentialProvider } from "../api/credential-provider.js";
@@ -50,6 +52,10 @@ export interface RetentionCommandInput extends TargetCommandInput {
   retention: RetentionPolicy;
 }
 
+export interface AuditListCommandInput extends RemoteCommandContext {
+  filter: AuditListFilter;
+}
+
 export interface OpenCommandResult {
   artifactUrl: string;
 }
@@ -63,6 +69,7 @@ export interface CommandHandlers {
   retention(input: RetentionCommandInput): Promise<CommandSuccess>;
   restore(input: TargetCommandInput): Promise<CommandSuccess>;
   delete(input: TargetCommandInput): Promise<CommandSuccess>;
+  auditList(input: AuditListCommandInput): Promise<CommandSuccess>;
   resolveOpen(input: TargetCommandInput): Promise<OpenCommandResult>;
 }
 
@@ -135,6 +142,19 @@ export function createCommandHandlers(
       return { data: { sites }, humanLines: formatSiteList(sites) };
     },
 
+    async auditList(input) {
+      const page = (await api(input).listAuditEvents(input.filter)).data;
+      return {
+        data: page,
+        jsonDocument: page,
+        humanLines: formatAuditPage(
+          page.events,
+          page.nextCursor,
+          input.filter.limit,
+        ),
+      };
+    },
+
     async show(input) {
       const site = (await api(input).resolveSite(input.target)).data;
       return siteResult(site, formatSite(site));
@@ -199,6 +219,26 @@ export function createCommandHandlers(
       return { artifactUrl: site.artifactUrl };
     },
   };
+}
+
+function formatAuditPage(
+  events: readonly AuditEvent[],
+  nextCursor: string | null,
+  limit: number,
+): string[] {
+  const lines = [
+    "TIME                     ACTION                       OUTCOME    ACTOR       RESOURCE",
+  ];
+  for (const event of events) {
+    lines.push(
+      `${new Date(event.occurredAt).toISOString().padEnd(24)} ${event.action.padEnd(28)} ${event.outcome.padEnd(10)} ${event.actor.type.padEnd(11)} ${event.resourceId ?? "-"}`,
+    );
+  }
+  if (events.length === 0) lines.push("No audit events.");
+  if (nextCursor !== null) {
+    lines.push(`Next: page audit list --cursor ${nextCursor} --limit ${limit}`);
+  }
+  return lines;
 }
 
 async function deployToExisting(

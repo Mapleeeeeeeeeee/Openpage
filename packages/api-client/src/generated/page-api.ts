@@ -4,6 +4,204 @@
  * Static HTML Publishing Management API
  * OpenAPI spec version: 0.1.0
  */
+export type ListAuditEventsParams = {
+  /**
+   * @minimum -9007199254740991
+   * @maximum 9007199254740991
+   */
+  since?: number;
+  action?: ListAuditEventsAction;
+  /**
+   * @pattern ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+   */
+  resource?: string;
+  outcome?: ListAuditEventsOutcome;
+  /**
+   * @minimum 1
+   * @maximum 500
+   */
+  limit?: number;
+  /**
+   * @minLength 1
+   * @maxLength 8192
+   */
+  cursor?: string;
+};
+
+export type ListAuditEventsAction =
+  (typeof ListAuditEventsAction)[keyof typeof ListAuditEventsAction];
+
+export const ListAuditEventsAction = {
+  sitecreated: "site.created",
+  deploymentpublished: "deployment.published",
+  deploymentrolled_back: "deployment.rolled_back",
+  retentionchanged: "retention.changed",
+  siterestored: "site.restored",
+  siteexpired: "site.expired",
+  sitepurged: "site.purged",
+  sitedeleted: "site.deleted",
+  system_demoseeded: "system_demo.seeded",
+  system_demoupdated: "system_demo.updated",
+} as const;
+
+export type ListAuditEventsOutcome =
+  (typeof ListAuditEventsOutcome)[keyof typeof ListAuditEventsOutcome];
+
+export const ListAuditEventsOutcome = {
+  succeeded: "succeeded",
+  rejected: "rejected",
+  failed: "failed",
+} as const;
+
+export type ListAuditEvents200EventsItemAction =
+  (typeof ListAuditEvents200EventsItemAction)[keyof typeof ListAuditEvents200EventsItemAction];
+
+export const ListAuditEvents200EventsItemAction = {
+  sitecreated: "site.created",
+  deploymentpublished: "deployment.published",
+  deploymentrolled_back: "deployment.rolled_back",
+  retentionchanged: "retention.changed",
+  siterestored: "site.restored",
+  siteexpired: "site.expired",
+  sitepurged: "site.purged",
+  sitedeleted: "site.deleted",
+  system_demoseeded: "system_demo.seeded",
+  system_demoupdated: "system_demo.updated",
+} as const;
+
+export type ListAuditEvents200EventsItemActor =
+  | {
+      /** @nullable */
+      id: null;
+      type: "anonymous";
+    }
+  | {
+      /** @nullable */
+      id: null;
+      type: "system";
+    };
+
+export type ListAuditEvents200EventsItemErrorCode =
+  | (typeof ListAuditEvents200EventsItemErrorCode)[keyof typeof ListAuditEvents200EventsItemErrorCode]
+  | null;
+
+export const ListAuditEvents200EventsItemErrorCode = {
+  INVALID_INPUT: "INVALID_INPUT",
+  SLUG_CONFLICT: "SLUG_CONFLICT",
+  SITE_NOT_FOUND: "SITE_NOT_FOUND",
+  SITE_EXPIRED: "SITE_EXPIRED",
+  SITE_NOT_EXPIRED: "SITE_NOT_EXPIRED",
+  SYSTEM_SITE_IMMUTABLE: "SYSTEM_SITE_IMMUTABLE",
+  DEPLOYMENT_NOT_FOUND: "DEPLOYMENT_NOT_FOUND",
+  STALE_DEPLOYMENT: "STALE_DEPLOYMENT",
+  LIMIT_EXCEEDED: "LIMIT_EXCEEDED",
+  INVALID_ARTIFACT: "INVALID_ARTIFACT",
+  INTERNAL_ERROR: "INTERNAL_ERROR",
+  AUDIT_QUERY_TEMPORARILY_UNAVAILABLE: "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE",
+} as const;
+
+export type ListAuditEvents200EventsItemMetadata = {
+  [key: string]: string | number | boolean | null;
+};
+
+export type ListAuditEvents200EventsItemOutcome =
+  (typeof ListAuditEvents200EventsItemOutcome)[keyof typeof ListAuditEvents200EventsItemOutcome];
+
+export const ListAuditEvents200EventsItemOutcome = {
+  succeeded: "succeeded",
+  rejected: "rejected",
+  failed: "failed",
+} as const;
+
+export type ListAuditEvents200EventsItemResourceType =
+  (typeof ListAuditEvents200EventsItemResourceType)[keyof typeof ListAuditEvents200EventsItemResourceType];
+
+export const ListAuditEvents200EventsItemResourceType = {
+  site: "site",
+} as const;
+
+export type ListAuditEvents200EventsItem = {
+  action: ListAuditEvents200EventsItemAction;
+  actor: ListAuditEvents200EventsItemActor;
+  /** @pattern ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$ */
+  correlationId: string;
+  errorCode: ListAuditEvents200EventsItemErrorCode;
+  /** @pattern ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$ */
+  id: string;
+  metadata: ListAuditEvents200EventsItemMetadata;
+  /**
+   * @minimum -9007199254740991
+   * @maximum 9007199254740991
+   */
+  occurredAt: number;
+  outcome: ListAuditEvents200EventsItemOutcome;
+  requestId: string | null;
+  resourceId: string | null;
+  resourceType: ListAuditEvents200EventsItemResourceType;
+};
+
+export type ListAuditEvents200 = {
+  events: ListAuditEvents200EventsItem[];
+  nextCursor: string | null;
+};
+
+export type ListAuditEvents400ErrorCode =
+  (typeof ListAuditEvents400ErrorCode)[keyof typeof ListAuditEvents400ErrorCode];
+
+export const ListAuditEvents400ErrorCode = {
+  INVALID_INPUT: "INVALID_INPUT",
+} as const;
+
+export type ListAuditEvents400ErrorDetails = { [key: string]: string | number };
+
+export type ListAuditEvents400Error = {
+  code: ListAuditEvents400ErrorCode;
+  details: ListAuditEvents400ErrorDetails;
+  message: string;
+};
+
+export type ListAuditEvents400 = {
+  error: ListAuditEvents400Error;
+};
+
+export type ListAuditEvents500ErrorCode =
+  (typeof ListAuditEvents500ErrorCode)[keyof typeof ListAuditEvents500ErrorCode];
+
+export const ListAuditEvents500ErrorCode = {
+  INTERNAL_ERROR: "INTERNAL_ERROR",
+} as const;
+
+export type ListAuditEvents500ErrorDetails = { [key: string]: string | number };
+
+export type ListAuditEvents500Error = {
+  code: ListAuditEvents500ErrorCode;
+  details: ListAuditEvents500ErrorDetails;
+  message: string;
+};
+
+export type ListAuditEvents500 = {
+  error: ListAuditEvents500Error;
+};
+
+export type ListAuditEvents503ErrorCode =
+  (typeof ListAuditEvents503ErrorCode)[keyof typeof ListAuditEvents503ErrorCode];
+
+export const ListAuditEvents503ErrorCode = {
+  AUDIT_QUERY_TEMPORARILY_UNAVAILABLE: "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE",
+} as const;
+
+export type ListAuditEvents503ErrorDetails = { [key: string]: string | number };
+
+export type ListAuditEvents503Error = {
+  code: ListAuditEvents503ErrorCode;
+  details: ListAuditEvents503ErrorDetails;
+  message: string;
+};
+
+export type ListAuditEvents503 = {
+  error: ListAuditEvents503Error;
+};
+
 export type ListSites200SitesItemLifecycle =
   | {
       expiresAt: string | null;
@@ -1495,6 +1693,76 @@ export type GetHealth503Error = {
 
 export type GetHealth503 = {
   error: GetHealth503Error;
+};
+
+export type listAuditEventsResponse200 = {
+  data: ListAuditEvents200;
+  status: 200;
+};
+
+export type listAuditEventsResponse400 = {
+  data: ListAuditEvents400;
+  status: 400;
+};
+
+export type listAuditEventsResponse500 = {
+  data: ListAuditEvents500;
+  status: 500;
+};
+
+export type listAuditEventsResponse503 = {
+  data: ListAuditEvents503;
+  status: 503;
+};
+
+export type listAuditEventsResponseSuccess = listAuditEventsResponse200 & {
+  headers: Headers;
+};
+export type listAuditEventsResponseError = (
+  | listAuditEventsResponse400
+  | listAuditEventsResponse500
+  | listAuditEventsResponse503
+) & {
+  headers: Headers;
+};
+
+export type listAuditEventsResponse =
+  listAuditEventsResponseSuccess | listAuditEventsResponseError;
+
+export const getListAuditEventsUrl = (params?: ListAuditEventsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/audit/events?${stringifiedParams}`
+    : `/api/audit/events`;
+};
+
+export const listAuditEvents = async (
+  params?: ListAuditEventsParams,
+  options?: RequestInit,
+  fetchFn?: typeof globalThis.fetch,
+): Promise<listAuditEventsResponse> => {
+  const res = await (fetchFn ?? fetch)(getListAuditEventsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAuditEventsResponse["data"] = body ? JSON.parse(body) : {};
+  return {
+    data,
+    status: res.status,
+    headers: res.headers,
+  } as listAuditEventsResponse;
 };
 
 export type listSitesResponse200 = {

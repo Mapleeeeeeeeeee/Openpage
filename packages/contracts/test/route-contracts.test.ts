@@ -27,6 +27,11 @@ describe("management route contracts", () => {
     expect(operations).toEqual([
       { method: "GET", url: "/health", operationId: "getHealth" },
       { method: "GET", url: "/api/sites", operationId: "listSites" },
+      {
+        method: "GET",
+        url: "/api/audit/events",
+        operationId: "listAuditEvents",
+      },
       { method: "POST", url: "/api/sites", operationId: "createSite" },
       {
         method: "GET",

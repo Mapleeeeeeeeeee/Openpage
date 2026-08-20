@@ -148,6 +148,88 @@ export type AuditAttemptInput = {
 
 export type AuditInput = AuditSuccessInput | AuditAttemptInput;
 
+export const auditEventSchema = z
+  .object({
+    id: z.uuid(),
+    occurredAt: z.number().int().nonnegative().safe(),
+    requestId: z.string().min(1).max(128).nullable(),
+    correlationId: z.uuid(),
+    actor: auditActorSchema,
+    action: auditActionSchema,
+    resourceType: z.literal("site"),
+    resourceId: siteIdSchema.nullable(),
+    outcome: auditOutcomeSchema,
+    errorCode: errorCodeSchema.nullable(),
+    metadata: z.record(
+      z.string(),
+      z.union([z.string(), z.number(), z.boolean(), z.null()]),
+    ),
+  })
+  .strict()
+  .superRefine((event, context) => {
+    if ((event.outcome === "succeeded") !== (event.errorCode === null)) {
+      context.addIssue({
+        code: "custom",
+        message: "Audit outcome and error code are inconsistent",
+        path: ["errorCode"],
+      });
+    }
+  });
+
+const optionalIntegerQuery = z.coerce
+  .number()
+  .int()
+  .nonnegative()
+  .safe()
+  .optional();
+const optionalLimitQuery = z.coerce.number().int().min(1).max(500).optional();
+
+export const auditListQuerySchema = z
+  .object({
+    since: optionalIntegerQuery,
+    action: auditActionSchema.optional(),
+    resource: siteIdSchema.optional(),
+    outcome: auditOutcomeSchema.optional(),
+    limit: optionalLimitQuery,
+    cursor: z.string().min(1).max(8192).optional(),
+  })
+  .strict()
+  .superRefine((query, context) => {
+    if (
+      query.cursor !== undefined &&
+      (query.since !== undefined ||
+        query.action !== undefined ||
+        query.resource !== undefined ||
+        query.outcome !== undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Cursor cannot be combined with audit filters",
+        path: ["cursor"],
+      });
+    }
+  });
+
+export const auditPageSchema = z
+  .object({
+    events: z.array(auditEventSchema),
+    nextCursor: z.string().nullable(),
+  })
+  .strict();
+
+export type AuditEvent = z.infer<typeof auditEventSchema>;
+export type AuditListQuery = z.infer<typeof auditListQuerySchema>;
+export type AuditPage = z.infer<typeof auditPageSchema>;
+
+export type AuditListFilter = {
+  since: number | null;
+  action: AuditAction | null;
+  resourceId: string | null;
+  outcome: AuditOutcome | null;
+  limit: number;
+  cursor: string | null;
+};
+
 const identityShape = {
   occurredAt: z.number().int().nonnegative().safe(),
   requestId: z

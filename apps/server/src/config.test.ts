@@ -33,6 +33,7 @@ describe("loadConfig", () => {
       maxPathDepth: DEFAULT_UPLOAD_POLICY.maxPathDepth,
       defaultSiteRetentionDays: DEFAULT_SITE_RETENTION_DAYS,
       retentionSweepIntervalSeconds: 60,
+      auditRetentionDays: 90,
     });
   });
 
@@ -55,6 +56,9 @@ describe("loadConfig", () => {
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "0", "too_small"],
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "1.5", "invalid_type"],
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "86401", "too_big"],
+    ["AUDIT_RETENTION_DAYS", "0", "too_small"],
+    ["AUDIT_RETENTION_DAYS", "1.5", "invalid_type"],
+    ["AUDIT_RETENTION_DAYS", "3651", "too_big"],
   ])(
     "rejects an invalid retention setting %s=%j before runtime composition",
     (variable, value, expectedCode) => {
@@ -73,18 +77,8 @@ describe("loadConfig", () => {
   );
 
   it.each([
-    [
-      String(MIN_SITE_RETENTION_DAYS),
-      "1",
-      MIN_SITE_RETENTION_DAYS,
-      1,
-    ],
-    [
-      String(MAX_SITE_RETENTION_DAYS),
-      "86400",
-      MAX_SITE_RETENTION_DAYS,
-      86_400,
-    ],
+    [String(MIN_SITE_RETENTION_DAYS), "1", MIN_SITE_RETENTION_DAYS, 1],
+    [String(MAX_SITE_RETENTION_DAYS), "86400", MAX_SITE_RETENTION_DAYS, 86_400],
   ])(
     "accepts retention boundaries days=%s and interval=%s",
     (days, interval, expectedDays, expectedInterval) => {
@@ -99,7 +93,11 @@ describe("loadConfig", () => {
   );
 
   it.each([
-    [{ MANAGEMENT_PORT: "3001", ARTIFACT_PORT: "3001" }, "ARTIFACT_PORT", "custom"],
+    [
+      { MANAGEMENT_PORT: "3001", ARTIFACT_PORT: "3001" },
+      "ARTIFACT_PORT",
+      "custom",
+    ],
     [
       {
         MANAGEMENT_PUBLIC_URL: "http://localhost:3000",
@@ -110,20 +108,26 @@ describe("loadConfig", () => {
     ],
     [{ MAX_UPLOAD_BYTES: "0" }, "MAX_UPLOAD_BYTES", "too_small"],
     [{ MANAGEMENT_PORT: "70000" }, "MANAGEMENT_PORT", "too_big"],
-  ])("rejects unsafe configuration: %s", (environment, expectedPath, expectedCode) => {
-    try {
-      loadConfig(environment);
-      expect.fail("Expected configuration validation to fail");
-    } catch (error: unknown) {
-      expect(error).toBeInstanceOf(ZodError);
-      const validationError = error as ZodError;
-      expect(validationError.issues).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ code: expectedCode, path: [expectedPath] }),
-        ]),
-      );
-    }
-  });
+  ])(
+    "rejects unsafe configuration: %s",
+    (environment, expectedPath, expectedCode) => {
+      try {
+        loadConfig(environment);
+        expect.fail("Expected configuration validation to fail");
+      } catch (error: unknown) {
+        expect(error).toBeInstanceOf(ZodError);
+        const validationError = error as ZodError;
+        expect(validationError.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: expectedCode,
+              path: [expectedPath],
+            }),
+          ]),
+        );
+      }
+    },
+  );
 
   it("parses numeric limits and an absolute custom data directory", () => {
     const dataDirectory = path.resolve("custom-data");
@@ -149,7 +153,7 @@ describe("loadConfig", () => {
     ["WEB_DEV_SERVER_URL", "javascript:alert(1)"],
     ["WEB_DEV_SERVER_URL", "mailto:developer@example.com"],
     ["WEB_DEV_SERVER_URL", "http://127.0.0.1:5173/vite"],
-  ] satisfies Array<[keyof NodeJS.ProcessEnv, string]>) (
+  ] satisfies Array<[keyof NodeJS.ProcessEnv, string]>)(
     "rejects a non-origin-root URL for %s: %s",
     (variable, value) => {
       expect(() => loadConfig({ [variable]: value })).toThrow(ZodError);
@@ -169,16 +173,21 @@ describe("loadConfig", () => {
       [variable, `https://${host}/a/..`],
       [variable, `https://@${host}`],
     ]),
-  )("rejects a raw URL that normalizes to an origin root for %s: %s", (variable, value) => {
-    expect(() => loadConfig({ [variable]: value })).toThrow(ZodError);
-  });
+  )(
+    "rejects a raw URL that normalizes to an origin root for %s: %s",
+    (variable, value) => {
+      expect(() => loadConfig({ [variable]: value })).toThrow(ZodError);
+    },
+  );
 
   it.each(
-    ([
-      ["MANAGEMENT_PUBLIC_URL", "management.example.com:3000"],
-      ["ARTIFACT_PUBLIC_BASE_URL", "artifact.example.com:3001"],
-      ["WEB_DEV_SERVER_URL", "development.example.com:5173"],
-    ] as const).flatMap(([variable, authority]) =>
+    (
+      [
+        ["MANAGEMENT_PUBLIC_URL", "management.example.com:3000"],
+        ["ARTIFACT_PUBLIC_BASE_URL", "artifact.example.com:3001"],
+        ["WEB_DEV_SERVER_URL", "development.example.com:5173"],
+      ] as const
+    ).flatMap(([variable, authority]) =>
       [
         ` https://${authority}`,
         `https://${authority} `,
@@ -196,8 +205,16 @@ describe("loadConfig", () => {
   });
 
   it.each([
-    ["http://management.example.com/", "https://artifact.example.com/", "http://localhost:5173/"],
-    ["https://management.example.com", "http://artifact.example.com", "https://localhost:5173"],
+    [
+      "http://management.example.com/",
+      "https://artifact.example.com/",
+      "http://localhost:5173/",
+    ],
+    [
+      "https://management.example.com",
+      "http://artifact.example.com",
+      "https://localhost:5173",
+    ],
   ])(
     "accepts http and https origin roots and normalizes their trailing slash",
     (managementUrl, artifactUrl, developmentUrl) => {
@@ -207,9 +224,15 @@ describe("loadConfig", () => {
         WEB_DEV_SERVER_URL: developmentUrl,
       });
 
-      expect(config.managementPublicUrl).toBe(managementUrl.replace(/\/$/u, ""));
-      expect(config.artifactPublicBaseUrl).toBe(artifactUrl.replace(/\/$/u, ""));
-      expect(config.webDevelopmentServerUrl).toBe(developmentUrl.replace(/\/$/u, ""));
+      expect(config.managementPublicUrl).toBe(
+        managementUrl.replace(/\/$/u, ""),
+      );
+      expect(config.artifactPublicBaseUrl).toBe(
+        artifactUrl.replace(/\/$/u, ""),
+      );
+      expect(config.webDevelopmentServerUrl).toBe(
+        developmentUrl.replace(/\/$/u, ""),
+      );
     },
   );
 

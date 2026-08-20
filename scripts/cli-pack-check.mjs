@@ -22,6 +22,7 @@ const expectedModuleBases = [
   "dist/artifacts/zip-preflight",
   "dist/cli",
   "dist/cli-error",
+  "dist/commands/audit-options",
   "dist/commands/command-handlers",
   "dist/config/api-url",
   "dist/config/config-store",

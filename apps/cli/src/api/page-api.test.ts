@@ -126,6 +126,89 @@ describe("PageApiClient", () => {
     );
   });
 
+  it("sends one opaque audit cursor without replaying first-page filters", async () => {
+    const fetchTransport = vi.fn<FetchTransport>(async () =>
+      jsonResponse({ events: [], nextCursor: null }),
+    );
+    const client = clientFor(fetchTransport);
+
+    await client.listAuditEvents({
+      since: null,
+      action: null,
+      resourceId: null,
+      outcome: null,
+      limit: 25,
+      cursor: "opaque+/= cursor",
+    });
+
+    expect(fetchTransport).toHaveBeenCalledOnce();
+    expect(fetchTransport.mock.calls[0]?.[0]).toBe(
+      `${API_URL}/api/audit/events?cursor=opaque%2B%2F%3D+cursor&limit=25`,
+    );
+  });
+
+  it("encodes every first-page Audit filter and omits absent filters", async () => {
+    const fetchTransport = vi.fn<FetchTransport>(async () =>
+      jsonResponse({ events: [], nextCursor: null }),
+    );
+    const client = clientFor(fetchTransport);
+
+    await client.listAuditEvents({
+      since: 123,
+      action: "site.deleted",
+      resourceId: SITE_ID,
+      outcome: "failed",
+      limit: 500,
+      cursor: null,
+    });
+    await client.listAuditEvents({
+      since: null,
+      action: null,
+      resourceId: null,
+      outcome: null,
+      limit: 100,
+      cursor: null,
+    });
+
+    expect(fetchTransport.mock.calls.map(([url]) => url)).toEqual([
+      `${API_URL}/api/audit/events?since=123&action=site.deleted&resource=${SITE_ID}&outcome=failed&limit=500`,
+      `${API_URL}/api/audit/events?limit=100`,
+    ]);
+  });
+
+  it("preserves cleanup-pending 503 details and classifies it as server exit 7", async () => {
+    const fetchTransport = vi.fn<FetchTransport>(async () =>
+      jsonResponse(
+        {
+          error: {
+            code: "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE",
+            message: "Audit history is temporarily unavailable",
+            details: { retryAfterMs: 12_345 },
+          },
+        },
+        503,
+      ),
+    );
+    const client = clientFor(fetchTransport);
+
+    await expect(
+      client.listAuditEvents({
+        since: null,
+        action: null,
+        resourceId: null,
+        outcome: null,
+        limit: 100,
+        cursor: null,
+      }),
+    ).rejects.toMatchObject({
+      code: "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE",
+      details: { retryAfterMs: 12_345 },
+      exitCode: 7,
+      requestId: "request-id",
+    });
+    expect(fetchTransport).toHaveBeenCalledOnce();
+  });
+
   it("omits optional multipart fields and credentials", async () => {
     const fetchTransport = vi
       .fn<FetchTransport>()

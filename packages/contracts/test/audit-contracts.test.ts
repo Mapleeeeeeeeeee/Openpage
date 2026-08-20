@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   auditAttemptInputSchema,
+  auditListQuerySchema,
+  auditPageSchema,
   auditSuccessInputSchema,
 } from "../src/audit-contracts.js";
 
@@ -70,5 +72,39 @@ describe("Audit contracts", () => {
         metadata: { siteId: SITE_ID, retentionDays: 14, isSystem: false },
       }),
     ).toThrow();
+  });
+
+  it("accepts audit filter boundaries and rejects cursor-filter mixing", () => {
+    expect(auditListQuerySchema.parse({ since: "0", limit: "500" })).toEqual({
+      since: 0,
+      limit: 500,
+    });
+    expect(() =>
+      auditListQuerySchema.parse({ cursor: "opaque", resource: SITE_ID }),
+    ).toThrow(/cannot be combined/i);
+    expect(() => auditListQuerySchema.parse({ limit: "501" })).toThrow();
+  });
+
+  it("requires Audit page outcomes and error codes to agree", () => {
+    expect(() =>
+      auditPageSchema.parse({
+        events: [
+          {
+            id: SITE_ID,
+            occurredAt: 1,
+            requestId: null,
+            correlationId: CORRELATION_ID,
+            actor: { type: "anonymous", id: null },
+            action: "site.deleted",
+            resourceType: "site",
+            resourceId: SITE_ID,
+            outcome: "failed",
+            errorCode: null,
+            metadata: { siteId: SITE_ID, isSystem: false },
+          },
+        ],
+        nextCursor: null,
+      }),
+    ).toThrow(/inconsistent/i);
   });
 });

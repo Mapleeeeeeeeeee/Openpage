@@ -27,6 +27,7 @@ function handlers(): CommandHandlers {
   return {
     deploy: vi.fn(async () => success("Deployed")),
     list: vi.fn(async () => success("Listed")),
+    auditList: vi.fn(async () => success("Audit listed")),
     show: vi.fn(async () => success("Shown")),
     history: vi.fn(async () => success("History")),
     rollback: vi.fn(async () => success("Rolled back")),
@@ -66,6 +67,7 @@ async function run(
     cwd: overrides.cwd,
     environment: overrides.environment ?? {},
     signalContext: overrides.signalContext,
+    now: overrides.now,
   });
   return {
     exitCode,
@@ -84,6 +86,40 @@ afterEach(async () => {
 });
 
 describe("page command grammar", () => {
+  it("passes canonical audit filters to a one-page handler", async () => {
+    const commandHandlers = handlers();
+    const now = Date.parse("2026-08-21T00:00:00.000Z");
+    const result = await run(
+      [
+        "audit",
+        "list",
+        "--since",
+        "24h",
+        "--resource",
+        SITE_ID,
+        "--outcome",
+        "failed",
+        "--limit",
+        "500",
+        "--json",
+      ],
+      { handlers: commandHandlers, now: () => now },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(commandHandlers.auditList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filter: {
+          since: now - 86_400_000,
+          action: null,
+          resourceId: SITE_ID,
+          outcome: "failed",
+          limit: 500,
+          cursor: null,
+        },
+      }),
+    );
+  });
   it.each([
     ["before", ["--json", "list"]],
     ["after", ["list", "--json"]],

@@ -10,6 +10,7 @@ export interface CommandSuccess<TData = unknown> {
   data: TData;
   humanLines: readonly string[];
   artifactUrl?: string;
+  jsonDocument?: unknown;
 }
 
 export interface Renderer {
@@ -25,7 +26,9 @@ export function createRenderer(
   return {
     renderSuccess(result) {
       if (mode === "json") {
-        stdout.write(`${JSON.stringify({ ok: true, data: result.data })}\n`);
+        stdout.write(
+          `${JSON.stringify(result.jsonDocument ?? { ok: true, data: result.data })}\n`,
+        );
         return;
       }
 

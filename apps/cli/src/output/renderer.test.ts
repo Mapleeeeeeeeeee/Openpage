@@ -38,6 +38,17 @@ describe("renderer", () => {
     expect(stderr.value()).toBe("");
   });
 
+  it("renders an explicitly public command document without the generic envelope", () => {
+    const stdout = outputBuffer();
+    const page = { events: [], nextCursor: "opaque" };
+    createRenderer("json", stdout.stream, outputBuffer().stream).renderSuccess({
+      data: page,
+      jsonDocument: page,
+      humanLines: [],
+    });
+    expect(JSON.parse(stdout.value())).toEqual(page);
+  });
+
   it.each(["human", "quiet"] as const)(
     "writes %s errors only to stderr",
     (mode) => {

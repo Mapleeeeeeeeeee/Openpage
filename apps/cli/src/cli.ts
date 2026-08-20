@@ -37,6 +37,10 @@ import {
   type CliSignalContext,
 } from "./runtime/signal-context.js";
 import { parseSiteTarget } from "./targets/site-target.js";
+import {
+  parseAuditListOptions,
+  type AuditListCommandOptions,
+} from "./commands/audit-options.js";
 
 interface GlobalOptions {
   apiUrl?: string;
@@ -70,6 +74,7 @@ export interface RunCliDependencies {
   signalContext?: CliSignalContext;
   artifactPreparer?: ArtifactPreparer;
   fetchTransport?: FetchTransport;
+  now?: () => number;
 }
 
 export async function runCli(
@@ -181,6 +186,28 @@ export async function runCli(
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
       commandResult = await handlers.list(await commonContext(globalOptions));
+    });
+
+  const audit = program.command("audit").description("inspect audit history");
+  audit
+    .command("list")
+    .description("list one page of audit events")
+    .option("--since <duration>")
+    .option("--action <action>")
+    .option("--resource <site-id>")
+    .option("--outcome <outcome>")
+    .option("--limit <count>")
+    .option("--cursor <cursor>")
+    .action(async (options: AuditListCommandOptions, command) => {
+      const globalOptions = command.optsWithGlobals() as GlobalOptions;
+      validateOutputMode(globalOptions, false);
+      commandResult = await handlers.auditList({
+        ...(await commonContext(globalOptions)),
+        filter: parseAuditListOptions(
+          options,
+          (dependencies.now ?? Date.now)(),
+        ),
+      });
     });
 
   program

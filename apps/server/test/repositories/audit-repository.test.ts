@@ -153,6 +153,248 @@ describe("SqliteAuditRepository", () => {
         ),
     ).toThrow(/CHECK constraint failed/);
   });
+
+  it("keeps a stable one-time snapshot across pages when a same-millisecond event is inserted", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database);
+    for (let index = 0; index < 3; index += 1) {
+      repository.insertSuccess(deletedAudit(OCCURRED_AT, index));
+    }
+    const initialIds = (
+      database.prepare("SELECT id FROM audit_events").all() as Array<{
+        id: string;
+      }>
+    )
+      .map(({ id }) => id)
+      .sort();
+
+    const first = repository.startSnapshot(
+      { since: null, action: null, resourceId: null, outcome: null, limit: 1 },
+      OCCURRED_AT + 1,
+    );
+    expect(first.events).toHaveLength(1);
+    expect(first.nextCursor).not.toBeNull();
+
+    repository.insertSuccess(deletedAudit(OCCURRED_AT, 99));
+    const second = repository.continueSnapshot(
+      decodeCursor(first.nextCursor!),
+      1,
+      OCCURRED_AT + 2,
+    );
+    expect(second.kind).toBe("page");
+    if (second.kind !== "page")
+      throw new Error("Expected second snapshot page");
+    const third = repository.continueSnapshot(
+      decodeCursor(second.page.nextCursor!),
+      1,
+      OCCURRED_AT + 3,
+    );
+    expect(third).toMatchObject({ kind: "page", page: { nextCursor: null } });
+    if (third.kind !== "page")
+      throw new Error("Expected terminal snapshot page");
+
+    const snapshotIds = [first, second.page, third.page]
+      .flatMap((page) => page.events)
+      .map((event) => event.id)
+      .sort();
+    expect(snapshotIds).toEqual(initialIds);
+  });
+
+  it("rejects a cursor whose continuation boundary was modified by the caller", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database);
+    repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
+    repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
+    const first = repository.startSnapshot(
+      { since: null, action: null, resourceId: null, outcome: null, limit: 1 },
+      OCCURRED_AT + 1,
+    );
+    const cursor = decodeCursor(first.nextCursor!);
+
+    expect(() =>
+      repository.continueSnapshot(
+        {
+          ...cursor,
+          after: {
+            ...cursor.after!,
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          },
+        },
+        1,
+        OCCURRED_AT + 2,
+      ),
+    ).toThrow(/does not match/);
+  });
+
+  it("continues a persisted snapshot from a separate SQLite connection", () => {
+    const { database, directory } = createDatabase();
+    const firstRepository = new SqliteAuditRepository(database);
+    firstRepository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
+    firstRepository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
+    const first = firstRepository.startSnapshot(
+      { since: null, action: null, resourceId: null, outcome: null, limit: 1 },
+      OCCURRED_AT + 1,
+    );
+
+    const secondDatabase = openDatabase({
+      databasePath: join(directory, "app.sqlite"),
+      migrationsDirectory,
+    });
+    databases.push({ database: secondDatabase, directory });
+    const continuation = new SqliteAuditRepository(
+      secondDatabase,
+    ).continueSnapshot(decodeCursor(first.nextCursor!), 1, OCCURRED_AT + 2);
+
+    expect(continuation).toMatchObject({
+      kind: "page",
+      page: { events: [{ occurredAt: OCCURRED_AT - 1 }], nextCursor: null },
+    });
+  });
+
+  it("deletes the exact cutoff boundary and never creates an Audit cleanup event", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database);
+    repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 1));
+    repository.insertSuccess(deletedAudit(OCCURRED_AT, 2));
+    repository.insertSuccess(deletedAudit(OCCURRED_AT + 1, 3));
+
+    expect(repository.requestCleanup(OCCURRED_AT, OCCURRED_AT + 10)).toEqual({
+      kind: "ready",
+    });
+    expect(repository.completeCleanup(OCCURRED_AT + 10)).toEqual({
+      kind: "completed",
+      deletedCount: 2,
+      cutoff: OCCURRED_AT,
+    });
+    expect(
+      database.prepare("SELECT occurred_at, action FROM audit_events").all(),
+    ).toEqual([{ occurred_at: OCCURRED_AT + 1, action: "site.deleted" }]);
+  });
+
+  it("returns an empty terminal page without leaving a lease", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database);
+
+    expect(
+      repository.startSnapshot(
+        {
+          since: null,
+          action: null,
+          resourceId: null,
+          outcome: null,
+          limit: 100,
+        },
+        OCCURRED_AT,
+      ),
+    ).toEqual({ events: [], nextCursor: null });
+    expect(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM audit_snapshot_leases")
+        .get(),
+    ).toEqual({ count: 0 });
+    expect(repository.completeCleanup(OCCURRED_AT)).toEqual({ kind: "idle" });
+  });
+
+  it("applies every persisted first-page filter", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database);
+    repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
+    repository.insertAttempt({
+      ...identity(),
+      occurredAt: OCCURRED_AT + 1,
+      action: "site.deleted",
+      outcome: "failed",
+      errorCode: "INTERNAL_ERROR",
+      resourceType: "site",
+      resourceId: SITE_ID,
+      metadata: { siteId: SITE_ID, isSystem: false },
+    });
+
+    const page = repository.startSnapshot(
+      {
+        since: OCCURRED_AT + 1,
+        action: "site.deleted",
+        resourceId: SITE_ID,
+        outcome: "failed",
+        limit: 100,
+      },
+      OCCURRED_AT + 2,
+    );
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({
+      occurredAt: OCCURRED_AT + 1,
+      outcome: "failed",
+      errorCode: "INTERNAL_ERROR",
+    });
+  });
+
+  it("blocks first pages while cleanup is pending and reports the longest active lease", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database);
+    repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
+    repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
+    repository.startSnapshot(
+      { since: null, action: null, resourceId: null, outcome: null, limit: 1 },
+      OCCURRED_AT,
+    );
+    expect(
+      repository.requestCleanup(OCCURRED_AT - 1, OCCURRED_AT),
+    ).toMatchObject({
+      kind: "waiting",
+      nextExpiryAt: OCCURRED_AT + 10 * 60 * 1_000,
+    });
+
+    expect(() =>
+      repository.startSnapshot(
+        {
+          since: null,
+          action: null,
+          resourceId: null,
+          outcome: null,
+          limit: 1,
+        },
+        OCCURRED_AT + 1,
+      ),
+    ).toThrowError(
+      expect.objectContaining({ retryAfterMs: 10 * 60 * 1_000 - 1 }),
+    );
+    expect(repository.completeCleanup(OCCURRED_AT + 1)).toEqual({
+      kind: "waiting",
+      nextExpiryAt: OCCURRED_AT + 10 * 60 * 1_000,
+    });
+    expect(cleanupState(database)).toMatchObject({ pending: 1 });
+  });
+
+  it("expires both persisted and unknown continuation leases without returning data", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database);
+    repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
+    repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
+    const first = repository.startSnapshot(
+      { since: null, action: null, resourceId: null, outcome: null, limit: 1 },
+      OCCURRED_AT,
+    );
+    repository.requestCleanup(OCCURRED_AT - 2, OCCURRED_AT);
+    expect(
+      repository.continueSnapshot(
+        decodeCursor(first.nextCursor!),
+        1,
+        OCCURRED_AT + 10 * 60 * 1_000,
+      ),
+    ).toEqual({ kind: "expired", cleanupReady: true, nextExpiryAt: null });
+    expect(
+      repository.continueSnapshot(
+        {
+          v: 1,
+          leaseId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          upper: { occurredAt: OCCURRED_AT, id: SITE_ID },
+          after: null,
+        },
+        1,
+        OCCURRED_AT,
+      ),
+    ).toEqual({ kind: "expired", cleanupReady: true, nextExpiryAt: null });
+  });
 });
 
 function createDatabase(): { database: Database.Database; directory: string } {
@@ -209,4 +451,34 @@ function createdAudit() {
       isSystem: false,
     },
   };
+}
+
+function deletedAudit(occurredAt: number, _version: number) {
+  return {
+    ...identity(),
+    occurredAt,
+    action: "site.deleted" as const,
+    outcome: "succeeded" as const,
+    errorCode: null,
+    resourceType: "site" as const,
+    resourceId: SITE_ID,
+    metadata: { siteId: SITE_ID, isSystem: false },
+  };
+}
+
+function decodeCursor(value: string) {
+  return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as {
+    v: 1;
+    leaseId: string;
+    upper: { occurredAt: number; id: string };
+    after: { occurredAt: number; id: string } | null;
+  };
+}
+
+function cleanupState(database: Database.Database) {
+  return database
+    .prepare(
+      "SELECT pending, cutoff_at FROM audit_cleanup_state WHERE singleton_id = 1",
+    )
+    .get() as { pending: 0 | 1; cutoff_at: number | null };
 }

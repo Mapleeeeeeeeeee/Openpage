@@ -62,6 +62,17 @@ export function classifyOperationalError(input: {
       retryable: false,
     };
   }
+  if (
+    input.statusCode === 503 &&
+    input.errorCode === "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE"
+  ) {
+    return {
+      level: "info",
+      component: "audit",
+      diagnostic: null,
+      retryable: true,
+    };
+  }
   if (input.statusCode === 503 && input.errorCode === "INTERNAL_ERROR") {
     return {
       level: "error",

@@ -14,6 +14,7 @@ import {
   getSiteBySlugRoute,
   getSiteRoute,
   listSitesRoute,
+  listAuditEventsRoute,
   managementRouteForOperationId,
   multipartFieldNames,
   responseSchemaForStatus,
@@ -40,6 +41,7 @@ import { DomainError } from "../domain/errors.js";
 import type { RequestObserver } from "../observability/request-observer.js";
 import type { PublishingService } from "../services/publishing-service.js";
 import type { SiteQueryService } from "../services/site-query-service.js";
+import type { AuditQueryService } from "../services/audit-query-service.js";
 import type { SiteRetentionService } from "../services/site-retention-service.js";
 import {
   createAuditAttemptToken,
@@ -70,6 +72,7 @@ export type SiteControllerOptions = {
     "listSites" | "getSite" | "getSiteBySlug"
   >;
   retentionService: Pick<SiteRetentionService, "updatePolicy" | "restore">;
+  auditQueryService?: Pick<AuditQueryService, "list">;
   healthCheck: () => void | Promise<void>;
   maxUploadBytes: number;
   multipartStagingDirectory?: string;
@@ -195,6 +198,27 @@ async function registerManagementApiRoutes(
           "Service unavailable",
         );
       }
+    },
+  });
+
+  routes.route({
+    method: listAuditEventsRoute.method,
+    url: listAuditEventsRoute.url,
+    schema: routeSchema(listAuditEventsRoute),
+    config: routeConfig(listAuditEventsRoute),
+    handler: async (request, reply) => {
+      if (options.auditQueryService === undefined) {
+        throw new Error("Audit query service is unavailable");
+      }
+      const query = parseRequestInput(
+        listAuditEventsRoute.querystring,
+        request.query,
+      );
+      return sendSuccess(
+        reply,
+        listAuditEventsRoute,
+        options.auditQueryService.list(query),
+      );
     },
   });
 

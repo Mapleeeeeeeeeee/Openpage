@@ -446,6 +446,36 @@ describe("management API", () => {
     await app.close();
   });
 
+  it("parses an Audit page query and rejects cursor-filter mixing before service work", async () => {
+    const listAudit = vi.fn(() => ({ events: [], nextCursor: null }));
+    const app = await createApp(
+      createServices({ auditQueryService: { list: listAudit } }),
+    );
+    const first = await app.inject({
+      method: "GET",
+      url: `/api/audit/events?since=123&action=site.deleted&resource=${SITE_ID}&outcome=failed&limit=500`,
+    });
+
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ events: [], nextCursor: null });
+    expect(listAudit).toHaveBeenCalledWith({
+      since: 123,
+      action: "site.deleted",
+      resource: SITE_ID,
+      outcome: "failed",
+      limit: 500,
+    });
+
+    const invalid = await app.inject({
+      method: "GET",
+      url: `/api/audit/events?cursor=opaque&resource=${SITE_ID}`,
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toMatchObject({ error: { code: "INVALID_INPUT" } });
+    expect(listAudit).toHaveBeenCalledOnce();
+    await app.close();
+  });
+
   it.each([
     { policy: { mode: "finite", days: 1 }, name: "one day" },
     { policy: { mode: "finite", days: 365 }, name: "365 days" },

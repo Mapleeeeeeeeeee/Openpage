@@ -67,6 +67,7 @@ let application;
 let artifactProxy;
 let managementOrigin;
 let artifactOrigin;
+const operationalEvents = [];
 
 try {
   childTemporaryDirectory = path.join(temporaryDirectory, "child-tmp");
@@ -84,7 +85,7 @@ try {
     await startApplication(clock));
   await exerciseBuiltCli();
   process.stdout.write(
-    "CLI acceptance passed: built deploy, management, retention, config, open, errors, and signals\n",
+    "CLI acceptance passed: built deploy, audit, management, retention, config, open, errors, and signals\n",
   );
 } finally {
   await closeApplicationAndProxy(application, artifactProxy);
@@ -314,6 +315,7 @@ async function exerciseBuiltCli() {
     await (await fetch(mapArtifactUrl(named.artifactUrl))).text(),
     /html-v2/u,
   );
+  await exerciseAudit(named.id);
 
   await exerciseConflict(named, updatePath);
   await exerciseRetentionAndDelete(htmlPath);
@@ -321,6 +323,102 @@ async function exerciseBuiltCli() {
   await exerciseConfig();
   await exerciseErrors(directoryPath);
   await exerciseSignals();
+}
+
+async function exerciseAudit(siteId) {
+  const first = auditJson(
+    await runBuilt([
+      "audit",
+      "list",
+      "--resource",
+      siteId,
+      "--limit",
+      "2",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  );
+  assert.equal(first.events.length, 2);
+  assert.equal(typeof first.nextCursor, "string");
+  assert.ok(first.events.every((event) => event.resourceId === siteId));
+
+  const second = auditJson(
+    await runBuilt([
+      "audit",
+      "list",
+      "--cursor",
+      first.nextCursor,
+      "--limit",
+      "2",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  );
+  assert.equal(second.events.length, 2);
+  assert.equal(second.nextCursor, null);
+  assert.equal(
+    new Set([...first.events, ...second.events].map(({ id }) => id)).size,
+    4,
+  );
+
+  const human = await runBuilt([
+    "audit",
+    "list",
+    "--resource",
+    siteId,
+    "--limit",
+    "500",
+    "--api-url",
+    managementOrigin,
+  ]);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /^TIME\s+ACTION\s+OUTCOME\s+ACTOR\s+RESOURCE\n/u);
+
+  const now = clock.now().getTime();
+  application.database
+    .prepare(
+      `
+    UPDATE audit_cleanup_state
+    SET pending = 1, requested_at = ?, cutoff_at = ? WHERE singleton_id = 1
+  `,
+    )
+    .run(now, now - 1);
+  const unavailable = await runBuilt([
+    "audit",
+    "list",
+    "--json",
+    "--api-url",
+    managementOrigin,
+  ]);
+  expectJsonError(unavailable, 7, "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE");
+  const unavailableDocument = JSON.parse(unavailable.stdout);
+  assert.equal(typeof unavailableDocument.error.details.retryAfterMs, "number");
+  assert.match(unavailableDocument.error.details.requestId, /^req-[0-9a-z]+$/u);
+  assert.equal(unavailable.stdout.trim().split("\n").length, 1);
+  assert.equal(unavailable.stderr, "");
+  assertAuditUnavailableLog(unavailableDocument.error.details.requestId);
+
+  const unavailableHuman = await runBuilt([
+    "audit",
+    "list",
+    "--api-url",
+    managementOrigin,
+  ]);
+  assert.equal(unavailableHuman.status, 7);
+  assert.equal(unavailableHuman.stdout, "");
+  const humanRequestId =
+    /^AUDIT_QUERY_TEMPORARILY_UNAVAILABLE:.*\nRequest ID: (req-[0-9a-z]+)\n$/u.exec(
+      unavailableHuman.stderr,
+    )?.[1];
+  assert.ok(humanRequestId);
+  assertAuditUnavailableLog(humanRequestId);
+  application.database.exec(`
+    UPDATE audit_cleanup_state
+    SET pending = 0, requested_at = NULL, cutoff_at = NULL
+    WHERE singleton_id = 1
+  `);
 }
 
 async function installCliPackage() {
@@ -1401,6 +1499,7 @@ async function startApplication(
         clearInterval() {},
       },
       retentionLogger: { error() {}, info() {} },
+      structuredLogger: { write: (event) => operationalEvents.push(event) },
     },
   );
   targetOrigin = await app.artifactServer.listen({
@@ -1417,6 +1516,25 @@ async function startApplication(
     artifactProxy: proxy,
     managementOrigin: management,
   };
+}
+
+function assertAuditUnavailableLog(requestId) {
+  const matches = operationalEvents.filter(
+    (event) =>
+      event.event === "request.completed" && event.requestId === requestId,
+  );
+  assert.equal(matches.length, 1);
+  const [event] = matches;
+  assert.equal(event.level, "info");
+  assert.equal(event.component, "audit");
+  assert.equal(event.retryable, true);
+  assert.equal(event.operation, "listAuditEvents");
+  assert.equal(event.outcome, "failed");
+  assert.equal(event.errorCode, "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE");
+  assert.equal(event.statusClass, "5xx");
+  assert.equal(event.method, "GET");
+  assert.match(event.correlationId, /^[0-9a-f-]{36}$/u);
+  assert.ok(event.durationMs >= 0);
 }
 
 function runBuilt(argv, environment = {}) {
@@ -1510,6 +1628,15 @@ function successfulJson(result) {
   assert.equal(result.stderr, "");
   const document = JSON.parse(result.stdout);
   assert.equal(document.ok, true);
+  return document;
+}
+
+function auditJson(result) {
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.signal, null);
+  assert.equal(result.stderr, "");
+  const document = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(document).sort(), ["events", "nextCursor"]);
   return document;
 }
 

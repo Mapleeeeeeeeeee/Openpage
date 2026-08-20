@@ -4,6 +4,7 @@ import {
   errorResponseSchemaForCodes,
   type ErrorCode,
 } from "./error-contracts.js";
+import { auditListQuerySchema, auditPageSchema } from "./audit-contracts.js";
 import {
   createSiteFieldsSchema,
   createDeploymentFieldsSchema,
@@ -31,6 +32,7 @@ type BaseRouteContract = {
   url: string;
   operationId: string;
   params?: z.ZodType;
+  querystring?: z.ZodType;
   success: RouteSuccess;
   errorStatuses: RouteErrorStatuses;
   responses: RouteResponses;
@@ -98,6 +100,7 @@ export function routeSchema(contract: ManagementRouteContract): {
   operationId: string;
   consumes?: readonly ["multipart/form-data"];
   params?: z.ZodType;
+  querystring?: z.ZodType;
   body?: z.ZodType;
   response: RouteResponses;
 } {
@@ -115,6 +118,9 @@ export function routeSchema(contract: ManagementRouteContract): {
       ? { consumes: ["multipart/form-data"] as const }
       : {}),
     ...params,
+    ...(contract.querystring === undefined
+      ? {}
+      : { querystring: contract.querystring }),
     ...body,
     response: contract.responses,
   };
@@ -183,6 +189,19 @@ export const listSitesRoute = defineJsonRoute({
   operationId: "listSites",
   success: { status: 200, schema: siteListResponseSchema },
   errorStatuses: { INTERNAL_ERROR: 500 },
+});
+
+export const listAuditEventsRoute = defineJsonRoute({
+  method: "GET",
+  url: "/api/audit/events",
+  operationId: "listAuditEvents",
+  querystring: auditListQuerySchema,
+  success: { status: 200, schema: auditPageSchema },
+  errorStatuses: {
+    INVALID_INPUT: 400,
+    AUDIT_QUERY_TEMPORARILY_UNAVAILABLE: 503,
+    INTERNAL_ERROR: 500,
+  },
 });
 
 export const createSiteRoute = defineStreamingMultipartRoute({
@@ -316,6 +335,7 @@ export const deleteSiteRoute = defineJsonRoute({
 export const managementRouteContracts = Object.freeze([
   getHealthRoute,
   listSitesRoute,
+  listAuditEventsRoute,
   createSiteRoute,
   getSiteBySlugRoute,
   getSiteRoute,

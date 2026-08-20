@@ -65,6 +65,7 @@ describe("database bootstrap", () => {
       { version: 3 },
       { version: 4 },
       { version: 5 },
+      { version: 6 },
     ]);
     expect(testDatabase.database.pragma("foreign_keys", { simple: true })).toBe(
       1,
@@ -98,6 +99,7 @@ describe("database bootstrap", () => {
       { version: 3 },
       { version: 4 },
       { version: 5 },
+      { version: 6 },
     ]);
   });
 

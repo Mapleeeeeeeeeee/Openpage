@@ -45,7 +45,8 @@ const originRootUrl = (defaultValue: string) =>
       if (!originRootPattern.test(value)) {
         context.addIssue({
           code: "custom",
-          message: "URL must contain only an origin and an optional trailing slash",
+          message:
+            "URL must contain only an origin and an optional trailing slash",
         });
       }
       if (url.protocol !== "http:" && url.protocol !== "https:") {
@@ -70,7 +71,9 @@ const originRootUrl = (defaultValue: string) =>
 
 const environmentSchema = z
   .object({
-    NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+    NODE_ENV: z
+      .enum(["development", "production", "test"])
+      .default("development"),
     MANAGEMENT_HOST: z.string().trim().min(1).default("localhost"),
     MANAGEMENT_PORT: positiveInteger(3_000, 65_535),
     MANAGEMENT_PUBLIC_URL: originRootUrl("http://localhost:3000"),
@@ -79,9 +82,13 @@ const environmentSchema = z
     ARTIFACT_PUBLIC_BASE_URL: originRootUrl("http://127.0.0.1:3001"),
     APP_DATA_DIR: z.string().trim().min(1).optional(),
     MAX_UPLOAD_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxUploadBytes),
-    MAX_EXTRACTED_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxExtractedBytes),
+    MAX_EXTRACTED_BYTES: positiveInteger(
+      DEFAULT_UPLOAD_POLICY.maxExtractedBytes,
+    ),
     MAX_FILE_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxFileBytes),
-    MAX_ARCHIVE_ENTRIES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxArchiveEntries),
+    MAX_ARCHIVE_ENTRIES: positiveInteger(
+      DEFAULT_UPLOAD_POLICY.maxArchiveEntries,
+    ),
     MAX_PATH_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathBytes),
     MAX_PATH_DEPTH: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathDepth),
     DEFAULT_SITE_RETENTION_DAYS: positiveInteger(
@@ -93,6 +100,7 @@ const environmentSchema = z
       DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS,
       86_400,
     ),
+    AUDIT_RETENTION_DAYS: positiveInteger(90, 3_650),
     WEB_DEV_SERVER_URL: originRootUrl("http://127.0.0.1:5173"),
   })
   .superRefine((environment, context) => {
@@ -106,7 +114,11 @@ const environmentSchema = z
 
     const managementUrl = URL.parse(environment.MANAGEMENT_PUBLIC_URL);
     const artifactUrl = URL.parse(environment.ARTIFACT_PUBLIC_BASE_URL);
-    if (managementUrl !== null && artifactUrl !== null && managementUrl.origin === artifactUrl.origin) {
+    if (
+      managementUrl !== null &&
+      artifactUrl !== null &&
+      managementUrl.origin === artifactUrl.origin
+    ) {
       context.addIssue({
         code: "custom",
         message: "Management and artifact public origins must be different",
@@ -143,6 +155,7 @@ export type AppConfig = {
   maxPathDepth: number;
   defaultSiteRetentionDays: number;
   retentionSweepIntervalSeconds: number;
+  auditRetentionDays: number;
   webDevelopmentServerUrl: string;
 };
 
@@ -159,7 +172,10 @@ export function loadConfig(
     artifactHost: parsed.ARTIFACT_HOST,
     artifactPort: parsed.ARTIFACT_PORT,
     artifactPublicBaseUrl: stripTrailingSlash(parsed.ARTIFACT_PUBLIC_BASE_URL),
-    dataDirectory: path.resolve(workspaceDirectory, parsed.APP_DATA_DIR ?? "data"),
+    dataDirectory: path.resolve(
+      workspaceDirectory,
+      parsed.APP_DATA_DIR ?? "data",
+    ),
     maxUploadBytes: parsed.MAX_UPLOAD_BYTES,
     maxExtractedBytes: parsed.MAX_EXTRACTED_BYTES,
     maxFileBytes: parsed.MAX_FILE_BYTES,
@@ -168,6 +184,7 @@ export function loadConfig(
     maxPathDepth: parsed.MAX_PATH_DEPTH,
     defaultSiteRetentionDays: parsed.DEFAULT_SITE_RETENTION_DAYS,
     retentionSweepIntervalSeconds: parsed.RETENTION_SWEEP_INTERVAL_SECONDS,
+    auditRetentionDays: parsed.AUDIT_RETENTION_DAYS,
     webDevelopmentServerUrl: stripTrailingSlash(parsed.WEB_DEV_SERVER_URL),
   };
 }

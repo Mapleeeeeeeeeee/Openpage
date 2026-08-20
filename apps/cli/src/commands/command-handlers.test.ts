@@ -61,6 +61,49 @@ describe("remote command handlers", () => {
     expect(prepared.dispose).toHaveBeenCalledOnce();
   });
 
+  it("requests and renders exactly one audit page with a reusable continuation command", async () => {
+    const pageApi = fakePageApi();
+    vi.mocked(pageApi.listAuditEvents).mockResolvedValue(
+      apiResult({
+        events: [
+          {
+            id: "11111111-1111-4111-8111-111111111111",
+            occurredAt: Date.parse("2026-08-21T00:00:00.000Z"),
+            requestId: "req-1",
+            correlationId: "22222222-2222-4222-8222-222222222222",
+            actor: { type: "anonymous", id: null },
+            action: "site.deleted",
+            resourceType: "site",
+            resourceId: SITE_ID,
+            outcome: "succeeded",
+            errorCode: null,
+            metadata: { siteId: SITE_ID, isSystem: false },
+          },
+        ],
+        nextCursor: "opaque-next",
+      }),
+    );
+    const handlers = createCommandHandlers({ pageApiFactory: () => pageApi });
+    const filter = {
+      since: null,
+      action: null,
+      resourceId: SITE_ID,
+      outcome: null,
+      limit: 1,
+      cursor: null,
+    };
+
+    const result = await handlers.auditList({ ...context(), filter });
+
+    expect(pageApi.listAuditEvents).toHaveBeenCalledOnce();
+    expect(pageApi.listAuditEvents).toHaveBeenCalledWith(filter);
+    expect(result.data).toMatchObject({ nextCursor: "opaque-next" });
+    expect(result.jsonDocument).toEqual(result.data);
+    expect(result.humanLines.at(-1)).toBe(
+      "Next: page audit list --cursor opaque-next --limit 1",
+    );
+  });
+
   it("streams a prepared File through the command handler and generated multipart client", async () => {
     const artifact = new StreamingOnlyFile(
       ["<!doctype html><h1>Streaming report</h1>"],
@@ -521,6 +564,9 @@ async function consumeRequestBody(request: Request): Promise<string> {
 function fakePageApi(): PageApi {
   return {
     listSites: vi.fn().mockResolvedValue(apiResult({ sites: [summary()] })),
+    listAuditEvents: vi
+      .fn()
+      .mockResolvedValue(apiResult({ events: [], nextCursor: null })),
     createSite: vi.fn().mockResolvedValue(apiResult(detail())),
     resolveSite: vi.fn().mockResolvedValue(apiResult(detail())),
     createDeployment: vi
