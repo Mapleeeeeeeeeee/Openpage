@@ -9,6 +9,7 @@ import { AnonymousCredentialProvider } from "../api/credential-provider.js";
 import type { FetchTransport, PageApi } from "../api/page-api.js";
 import type { ArtifactPreparer, PreparedArtifact } from "../artifacts/index.js";
 import { CliError } from "../cli-error.js";
+import { parseSiteTarget } from "../targets/site-target.js";
 import {
   createCommandHandlers,
   type RemoteCommandContext,
@@ -118,7 +119,7 @@ describe("remote command handlers", () => {
       artifactPreparer: preparer(prepared),
       pageApiFactory: () => pageApi,
     });
-    const target = { kind: "slug" as const, slug: "report" };
+    const target = parseSiteTarget(URL);
 
     const result = await handlers.deploy({
       ...context(),
@@ -169,6 +170,33 @@ describe("remote command handlers", () => {
         force: false,
       }),
     ).rejects.toBe(serverError);
+    expect(prepared.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("disposes prepared input when an Artifact URL resolves to another origin", async () => {
+    const prepared = preparedArtifact();
+    const pageApi = fakePageApi();
+    const targetError = new CliError(
+      2,
+      "INVALID_SITE_TARGET",
+      "The Artifact URL belongs to a different Artifact origin.",
+    );
+    vi.mocked(pageApi.resolveSite).mockRejectedValue(targetError);
+    const handlers = createCommandHandlers({
+      artifactPreparer: preparer(prepared),
+      pageApiFactory: () => pageApi,
+    });
+
+    await expect(
+      handlers.deploy({
+        ...context(),
+        cwd: "/workspace",
+        path: "site.zip",
+        target: parseSiteTarget(URL),
+        force: false,
+      }),
+    ).rejects.toBe(targetError);
+    expect(pageApi.createDeployment).not.toHaveBeenCalled();
     expect(prepared.dispose).toHaveBeenCalledOnce();
   });
 
@@ -392,7 +420,7 @@ describe("remote command handlers", () => {
   it("uses the canonical Site ID for retention, restore, delete, and open", async () => {
     const pageApi = fakePageApi();
     const handlers = createCommandHandlers({ pageApiFactory: () => pageApi });
-    const target = { kind: "slug" as const, slug: "report" };
+    const target = parseSiteTarget(URL);
     const forever: RetentionPolicy = { mode: "forever" };
     vi.mocked(pageApi.updateRetention).mockResolvedValue(
       detail({

@@ -57,10 +57,9 @@ describe("PageApiClient", () => {
       retention: { mode: "finite", days: 30 },
     });
     await client.resolveSite({ kind: "site-id", siteId: SITE_ID });
-    await client.resolveSite({
-      kind: "slug",
-      slug: "report",
-    });
+    await client.resolveSite(
+      parseSiteTarget("https://pages.example/s/report/"),
+    );
     await client.createDeployment(SITE_ID, {
       artifact,
       expectedActiveDeploymentId: FIRST_DEPLOYMENT_ID,
@@ -203,10 +202,7 @@ describe("PageApiClient", () => {
       404,
       "SITE_NOT_FOUND",
       (client: PageApiClient) =>
-        client.resolveSite({
-          kind: "slug" as const,
-          slug: "report",
-        }),
+        client.resolveSite(parseSiteTarget("https://pages.example/s/report/")),
     ],
     [
       409,
@@ -284,7 +280,7 @@ describe("PageApiClient", () => {
     });
   });
 
-  it("accepts a current canonical URL when the input came from an old Tunnel origin", async () => {
+  it("rejects an Artifact URL whose canonical response uses another origin", async () => {
     const client = clientFor(
       vi.fn<FetchTransport>().mockResolvedValue(jsonResponse(detail())),
     );
@@ -293,7 +289,10 @@ describe("PageApiClient", () => {
       client.resolveSite(
         parseSiteTarget("http://old-tunnel.example/s/report/"),
       ),
-    ).resolves.toEqual(detail());
+    ).rejects.toMatchObject({
+      code: "INVALID_SITE_TARGET",
+      exitCode: 2,
+    });
   });
 
   it("rejects slug, path, and unsafe canonical URL mismatches", async () => {
@@ -308,10 +307,7 @@ describe("PageApiClient", () => {
         vi.fn<FetchTransport>().mockResolvedValue(jsonResponse(response)),
       );
       await expect(
-        client.resolveSite({
-          kind: "slug",
-          slug: "report",
-        }),
+        client.resolveSite(parseSiteTarget("https://pages.example/s/report/")),
       ).rejects.toMatchObject({
         exitCode: 7,
         code: "MALFORMED_RESPONSE",
@@ -322,16 +318,22 @@ describe("PageApiClient", () => {
   it.each([
     "https://other.example/s/report/",
     "http://pages.example/s/report/",
-  ])("accepts a safe canonical response origin: %s", async (artifactUrl) => {
-    const response = detail({ artifactUrl });
-    const client = clientFor(
-      vi.fn<FetchTransport>().mockResolvedValue(jsonResponse(response)),
-    );
+  ])(
+    "rejects a canonical response origin mismatch: %s",
+    async (artifactUrl) => {
+      const response = detail({ artifactUrl });
+      const client = clientFor(
+        vi.fn<FetchTransport>().mockResolvedValue(jsonResponse(response)),
+      );
 
-    await expect(
-      client.resolveSite({ kind: "slug", slug: "report" }),
-    ).resolves.toEqual(response);
-  });
+      await expect(
+        client.resolveSite(parseSiteTarget("https://pages.example/s/report/")),
+      ).rejects.toMatchObject({
+        code: "INVALID_SITE_TARGET",
+        exitCode: 2,
+      });
+    },
+  );
 
   it("rejects a UUID lookup whose response identifies another Site", async () => {
     const client = clientFor(

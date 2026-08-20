@@ -15,13 +15,22 @@ describe("parseSiteTarget", () => {
     "http://127.0.0.1:3001/s/demo/",
     "https://old-tunnel.example/s/my%2Dsite/",
   ])("accepts an exact Artifact URL: %s", (value) => {
-    expect(parseSiteTarget(value)).toEqual({
-      kind: "slug",
+    expect(parseSiteTarget(value)).toMatchObject({
+      kind: "artifact-url",
       slug: value.includes("my%2Dsite")
         ? "my-site"
         : value.includes("report")
           ? "report"
           : "demo",
+    });
+  });
+
+  it("normalizes the Artifact URL origin and path", () => {
+    expect(parseSiteTarget("HTTPS://PAGES.EXAMPLE:443/s/my%2Dsite/")).toEqual({
+      kind: "artifact-url",
+      slug: "my-site",
+      origin: "https://pages.example",
+      pathname: "/s/my-site/",
     });
   });
 

@@ -3,7 +3,13 @@ import { siteIdSchema, slugSchema } from "@static-html-publishing/contracts";
 import { CliError } from "../cli-error.js";
 
 export type SiteTarget =
-  { kind: "site-id"; siteId: string } | { kind: "slug"; slug: string };
+  | { kind: "site-id"; siteId: string }
+  | {
+      kind: "artifact-url";
+      slug: string;
+      origin: string;
+      pathname: string;
+    };
 
 const ARTIFACT_PATH_PATTERN = /^\/s\/([^/]+)\/$/u;
 const ENCODED_PATH_SEPARATOR_PATTERN = /%(?:2f|5c)/iu;
@@ -52,7 +58,12 @@ export function parseSiteTarget(input: string): SiteTarget {
     throw invalidTarget(input, slugResult.error);
   }
 
-  return { kind: "slug", slug: slugResult.data };
+  return {
+    kind: "artifact-url",
+    slug: slugResult.data,
+    origin: url.origin,
+    pathname: `/s/${encodeURIComponent(slugResult.data)}/`,
+  };
 }
 
 function invalidTarget(input: string, cause?: unknown): CliError {

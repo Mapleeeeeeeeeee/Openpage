@@ -70,6 +70,8 @@ page deploy ./dist --to http://127.0.0.1:3001/s/report/
 
 `--to` 可使用 Site UUID 或完整 Artifact URL。更新會建立下一版，固定網址不變。名稱與 retention 不會被 deploy 改掉。
 
+完整 Artifact URL 必須是目前 API 回傳的 canonical URL。若 URL 來自另一個環境或已失效的 Tunnel，即使兩邊有相同 slug，CLI 也會回 `INVALID_SITE_TARGET`，不執行更新。這時改用 Site UUID，或先執行目前環境的 `page list`／`page show`取得目前網址。
+
 CLI 先讀取目前 active deployment，再提交更新。如果另一個合法 client 已先更新，命令會回 `STALE_DEPLOYMENT`，不會改變目前版本或留下半成品。確認要忽略 stale check 時才使用：
 
 ```bash
@@ -136,7 +138,7 @@ page show <url-or-uuid> --json
 artifact_url="$(page deploy ./dist --quiet)"
 ```
 
-`open --json` 只回傳網址，不啟動瀏覽器；`open` 與 `open --quiet` 會要求作業系統開啟 API 回傳的 canonical URL。
+`open --json` 只回傳網址，不啟動瀏覽器；`open` 與 `open --quiet` 會要求作業系統開啟 API 回傳的 canonical URL。macOS與Windows會等作業系統的launcher回報結果。Linux與FreeBSD的`xdg-open`可能持續跟著browser process運行；CLI觀察250 ms後若process仍在執行，就視為已完成handoff並結束，因此無法回報250 ms之後才發生的launcher失敗。這項限制避免CLI等到瀏覽器關閉或誤殺已開啟的瀏覽器。
 
 ## Exit code 可區分失敗類型
 

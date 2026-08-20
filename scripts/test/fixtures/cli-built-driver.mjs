@@ -1,8 +1,21 @@
+import { EventEmitter } from "node:events";
 import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-import { runCli } from "../../../apps/cli/dist/cli.js";
-import { CliError } from "../../../apps/cli/dist/cli-error.js";
-import { ConfigStore } from "../../../apps/cli/dist/config/config-store.js";
+const packageDirectory = process.env.PAGE_DRIVER_CLI_PACKAGE_DIRECTORY;
+if (packageDirectory === undefined) {
+  throw new Error("PAGE_DRIVER_CLI_PACKAGE_DIRECTORY is required");
+}
+const importInstalled = (relativePath) =>
+  import(pathToFileURL(path.join(packageDirectory, relativePath)).href);
+const [{ runCli }, { CliError }, { ConfigStore }, { DefaultBrowserLauncher }] =
+  await Promise.all([
+    importInstalled("dist/cli.js"),
+    importInstalled("dist/cli-error.js"),
+    importInstalled("dist/config/config-store.js"),
+    importInstalled("dist/runtime/browser-launcher.js"),
+  ]);
 
 const payload = JSON.parse(process.env.PAGE_DRIVER_PAYLOAD ?? "{}");
 let stdout = "";
@@ -33,7 +46,7 @@ const configStore =
         },
       }
     : realConfigStore;
-const browserLauncher = {
+const injectedBrowserLauncher = {
   async openArtifact(url) {
     if (payload.browserFailure === true) {
       throw new CliError(
@@ -48,6 +61,18 @@ const browserLauncher = {
     }
   },
 };
+const browserLauncher =
+  payload.browserProcessExitCode === undefined
+    ? injectedBrowserLauncher
+    : new DefaultBrowserLauncher(async () => {
+        const child = new EventEmitter();
+        child.exitCode = null;
+        queueMicrotask(() => {
+          child.exitCode = payload.browserProcessExitCode;
+          child.emit("close", payload.browserProcessExitCode);
+        });
+        return child;
+      });
 const credentialProvider = {
   async getCredential() {
     if (payload.credentialFailure === "auth") {

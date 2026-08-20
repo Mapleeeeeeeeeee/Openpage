@@ -395,7 +395,7 @@ function networkError(apiUrl: string, cause: unknown): CliError {
 
 function assertCanonicalUrlTarget(
   site: SiteDetailResponse,
-  target: Extract<SiteTarget, { kind: "slug" }>,
+  target: Extract<SiteTarget, { kind: "artifact-url" }>,
 ): void {
   if (site.slug !== target.slug) {
     throw malformedResponse(
@@ -421,6 +421,17 @@ function assertCanonicalUrlTarget(
     throw malformedResponse(
       200,
       new Error("Artifact URL does not identify the requested slug"),
+    );
+  }
+  if (url.origin !== target.origin || url.pathname !== target.pathname) {
+    throw new CliError(
+      2,
+      "INVALID_SITE_TARGET",
+      "The Artifact URL belongs to a different Artifact origin. Use a Site UUID or a current URL returned by page list or page show.",
+      {
+        targetOrigin: target.origin,
+        artifactOrigin: url.origin,
+      },
     );
   }
 }

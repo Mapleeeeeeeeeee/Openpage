@@ -16,14 +16,14 @@ CLI 是新的 private workspace package `apps/cli`，binary 名稱為 `page`。�
 
 查證日期：2026-08-19。Spike 使用 Node.js 24.14.0、TypeScript 7.0.2、Vite 8.2.0 與包含 multipart、nullable UUID、status-specific response 的 OpenAPI 3.1 representative spec。
 
-| 選項 | 實測結果 | 決定 |
-|---|---|---|
-| Orval 8.24.0 Fetch client | 成功產生 multipart `FormData`、status discriminated response 與 runtime fetch injection；generated source通過 TypeScript 7.0.2 typecheck與Vite 8.2.0 build；Node 24以`File("site.zip")`呼叫後，multipart filename仍是`site.zip` | 採用 |
-| `openapi-typescript` 7.13.0 + `openapi-fetch` 0.17.0 | npm peer contract只接受TypeScript `^5.x`；以`--legacy-peer-deps`安裝後，在TypeScript 7.0.2執行generator時因compiler API不相容而停止於`ts.factory.createKeywordTypeNode`；`openapi-fetch`另需每次提供multipart `bodySerializer` | 不採用 |
-| Fastify route schema + Zod | `@fastify/swagger` 9.8.1與`fastify-type-provider-zod` 7.0.0從`z.file()`產出OpenAPI 3.1的`type: string, format: binary`；`attachFieldsToBody: false`下，route-specific body compiler略過整體body後，真multipart request仍由`request.parts()`成功處理 | 採用 |
-| Commander 15.0.0、env-paths 4.0.0、open 11.0.1 | 三者的Node engine分別為`>=22.12.0`、`>=20`、`>=20`；符合Node 24 | 分別用於CLI grammar、user config location與OS browser launch |
-| yazl 3.3.1 | 提供stream/backpressure、lazy file open、固定mtime/mode/compression與ZIP64 | 用於directory打包 |
-| Prettier 3.9.6 | Orval的peer dependency，Node engine為`>=14` | exact pin並明確用作generated client formatter，確保不同安裝時間輸出一致 |
+| 選項                                                 | 實測結果                                                                                                                                                                                                                                            | 決定                                                                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Orval 8.24.0 Fetch client                            | 成功產生 multipart `FormData`、status discriminated response 與 runtime fetch injection；generated source通過 TypeScript 7.0.2 typecheck與Vite 8.2.0 build；Node 24以`File("site.zip")`呼叫後，multipart filename仍是`site.zip`                     | 採用                                                                    |
+| `openapi-typescript` 7.13.0 + `openapi-fetch` 0.17.0 | npm peer contract只接受TypeScript `^5.x`；以`--legacy-peer-deps`安裝後，在TypeScript 7.0.2執行generator時因compiler API不相容而停止於`ts.factory.createKeywordTypeNode`；`openapi-fetch`另需每次提供multipart `bodySerializer`                      | 不採用                                                                  |
+| Fastify route schema + Zod                           | `@fastify/swagger` 9.8.1與`fastify-type-provider-zod` 7.0.0從`z.file()`產出OpenAPI 3.1的`type: string, format: binary`；`attachFieldsToBody: false`下，route-specific body compiler略過整體body後，真multipart request仍由`request.parts()`成功處理 | 採用                                                                    |
+| Commander 15.0.0、env-paths 4.0.0、open 11.0.1       | 三者的Node engine分別為`>=22.12.0`、`>=20`、`>=20`；符合Node 24                                                                                                                                                                                     | 分別用於CLI grammar、user config location與OS browser launch            |
+| yazl 3.3.1                                           | 提供stream/backpressure、lazy file open、固定mtime/mode/compression與ZIP64                                                                                                                                                                          | 用於directory打包                                                       |
+| Prettier 3.9.6                                       | Orval的peer dependency，Node engine為`>=14`                                                                                                                                                                                                         | exact pin並明確用作generated client formatter，確保不同安裝時間輸出一致 |
 
 <details>
 <summary>Codegen spike紀錄</summary>
@@ -184,23 +184,23 @@ Implementer不修改`docs/design/openapi-agent-cli.md`、其他`docs/design/`或
 
 ## Responsibility Map
 
-| 元件 | 責任 | 不負責 |
-|---|---|---|
-| Zod route contracts | 每條Management route的method、path、operation ID、params/body/multipart fields、success與documented error response；共享wire schema | HTTP handler、SQL、CLI文案 |
-| Site controller | 註冊contract、streaming multipart staging、把wire fields轉成service input、domain error對應status | 自行定義另一份path/status/schema、buffer整個upload |
-| OpenAPI document builder | 在無listener、DB與filesystem side effect下，從實際route registrar輸出deterministic OpenAPI 3.1 | 提供Swagger UI、服務runtime request |
-| API generation script | 以同一設定寫入或在temp產生spec/client並逐檔比較 | 以dirty worktree判斷drift、修改generated source |
-| Generated API client | URL、method、path param、multipart serialization、status-specific compile-time type | runtime Zod validation、產品error分類、UI或CLI輸出 |
-| Web `SiteApi` adapter | 注入base-aware fetch、exact status與Zod parse、映射`ApiError`；維持既有port | ViewModel state、直接把generated type交給View |
-| CLI `PageApi` adapter | target resolution、timeout/abort/credential-aware fetch、exact status與Zod parse、server error映射 | argv parsing、stdout/stderr排版、本機artifact掃描 |
-| CLI command layer | command grammar、選項互斥、use case順序與typed command result | `console`、raw HTTP、filesystem invariant |
-| CLI renderer | human/JSON/quiet的唯一stdout/stderr入口與exit code | remote operation、猜測成功結果 |
-| CLI config store | user config的strict parse、permission與atomic replace | token、project mapping、environment mutation |
-| Artifact preparer | 識別HTML/ZIP/directory、preflight、directory ZIP、temp lifecycle | Server數值limit、remote mutation |
-| Shared artifact policy | entry path、dotfile、type、collision、root index等Server/CLI共同結構規則 | HTTP、DB、CLI message、環境可調的數值limit預設 |
-| PublishingService | UUID defaults、initial retention、label、prepare/promote/metadata/compensation use case | SQL與OpenAPI |
-| SiteRepository | label persistence與mapping、same-transaction version allocation/CAS/active switch | filesystem compensation、CLI `--force`語意 |
-| Artifact controller | no-index headers、robots.txt、既有read/activity flow | visibility與owner授權 |
+| 元件                     | 責任                                                                                                                                | 不負責                                             |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Zod route contracts      | 每條Management route的method、path、operation ID、params/body/multipart fields、success與documented error response；共享wire schema | HTTP handler、SQL、CLI文案                         |
+| Site controller          | 註冊contract、streaming multipart staging、把wire fields轉成service input、domain error對應status                                   | 自行定義另一份path/status/schema、buffer整個upload |
+| OpenAPI document builder | 在無listener、DB與filesystem side effect下，從實際route registrar輸出deterministic OpenAPI 3.1                                      | 提供Swagger UI、服務runtime request                |
+| API generation script    | 以同一設定寫入或在temp產生spec/client並逐檔比較                                                                                     | 以dirty worktree判斷drift、修改generated source    |
+| Generated API client     | URL、method、path param、multipart serialization、status-specific compile-time type                                                 | runtime Zod validation、產品error分類、UI或CLI輸出 |
+| Web `SiteApi` adapter    | 注入base-aware fetch、exact status與Zod parse、映射`ApiError`；維持既有port                                                         | ViewModel state、直接把generated type交給View      |
+| CLI `PageApi` adapter    | target resolution、timeout/abort/credential-aware fetch、exact status與Zod parse、server error映射                                  | argv parsing、stdout/stderr排版、本機artifact掃描  |
+| CLI command layer        | command grammar、選項互斥、use case順序與typed command result                                                                       | `console`、raw HTTP、filesystem invariant          |
+| CLI renderer             | human/JSON/quiet的唯一stdout/stderr入口與exit code                                                                                  | remote operation、猜測成功結果                     |
+| CLI config store         | user config的strict parse、permission與atomic replace                                                                               | token、project mapping、environment mutation       |
+| Artifact preparer        | 識別HTML/ZIP/directory、preflight、directory ZIP、temp lifecycle                                                                    | Server數值limit、remote mutation                   |
+| Shared artifact policy   | entry path、dotfile、type、collision、root index等Server/CLI共同結構規則                                                            | HTTP、DB、CLI message、環境可調的數值limit預設     |
+| PublishingService        | UUID defaults、initial retention、label、prepare/promote/metadata/compensation use case                                             | SQL與OpenAPI                                       |
+| SiteRepository           | label persistence與mapping、same-transaction version allocation/CAS/active switch                                                   | filesystem compensation、CLI `--force`語意         |
+| Artifact controller      | no-index headers、robots.txt、既有read/activity flow                                                                                | visibility與owner授權                              |
 
 ## Existing Infrastructure Reuse
 
@@ -294,18 +294,18 @@ Orval設定固定為Fetch client、`includeHttpResponseReturnType: true`、`useR
 
 ### API changes
 
-| Operation ID | Method and path | Input | Success | Documented errors |
-|---|---|---|---|---|
-| `listSites` | `GET /api/sites` | 無 | `200 SiteListResponse` | `500` |
-| `createSite` | `POST /api/sites` | multipart；artifact required，其餘create fields optional | `201 SiteDetailResponse` | `400`、`409 SLUG_CONFLICT`、`413`、`422`、`500` |
-| `getSite` | `GET /api/sites/:siteId` | UUID params | `200 SiteDetailResponse` | `400`、`404`、`500` |
-| `getSiteBySlug` | `GET /api/sites/by-slug/:slug` | slug params | `200 SiteDetailResponse`，Active與Expired都可resolve | `400`、`404`、`500` |
-| `createDeployment` | `POST /api/sites/:siteId/deployments` | multipart artifact、optional label、required expected ID、optional force | `201 SiteDetailResponse` | `400`、`404`、`409 SITE_EXPIRED/STALE_DEPLOYMENT`、`413`、`422`、`500` |
-| `rollbackSite` | `POST /api/sites/:siteId/rollback` | `{ deploymentId }` | `200 SiteDetailResponse` | `400`、`404`、`409`、`500` |
-| `updateSiteRetention` | `PATCH /api/sites/:siteId/retention` | RetentionPolicy | `200 SiteDetailResponse` | `400`、`404`、`409`、`500` |
-| `restoreSite` | `POST /api/sites/:siteId/restore` | empty | `200 SiteDetailResponse` | `400`、`404`、`409`、`500` |
-| `deleteSite` | `DELETE /api/sites/:siteId` | 無 | `204` | `400`、`404`、`409`、`500` |
-| `getHealth` | `GET /health` | 無 | `200 HealthResponse` | `503 ErrorResponse` |
+| Operation ID          | Method and path                       | Input                                                                    | Success                                              | Documented errors                                                      |
+| --------------------- | ------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------------- |
+| `listSites`           | `GET /api/sites`                      | 無                                                                       | `200 SiteListResponse`                               | `500`                                                                  |
+| `createSite`          | `POST /api/sites`                     | multipart；artifact required，其餘create fields optional                 | `201 SiteDetailResponse`                             | `400`、`409 SLUG_CONFLICT`、`413`、`422`、`500`                        |
+| `getSite`             | `GET /api/sites/:siteId`              | UUID params                                                              | `200 SiteDetailResponse`                             | `400`、`404`、`500`                                                    |
+| `getSiteBySlug`       | `GET /api/sites/by-slug/:slug`        | slug params                                                              | `200 SiteDetailResponse`，Active與Expired都可resolve | `400`、`404`、`500`                                                    |
+| `createDeployment`    | `POST /api/sites/:siteId/deployments` | multipart artifact、optional label、required expected ID、optional force | `201 SiteDetailResponse`                             | `400`、`404`、`409 SITE_EXPIRED/STALE_DEPLOYMENT`、`413`、`422`、`500` |
+| `rollbackSite`        | `POST /api/sites/:siteId/rollback`    | `{ deploymentId }`                                                       | `200 SiteDetailResponse`                             | `400`、`404`、`409`、`500`                                             |
+| `updateSiteRetention` | `PATCH /api/sites/:siteId/retention`  | RetentionPolicy                                                          | `200 SiteDetailResponse`                             | `400`、`404`、`409`、`500`                                             |
+| `restoreSite`         | `POST /api/sites/:siteId/restore`     | empty                                                                    | `200 SiteDetailResponse`                             | `400`、`404`、`409`、`500`                                             |
+| `deleteSite`          | `DELETE /api/sites/:siteId`           | 無                                                                       | `204`                                                | `400`、`404`、`409`、`500`                                             |
+| `getHealth`           | `GET /health`                         | 無                                                                       | `200 HealthResponse`                                 | `503 ErrorResponse`                                                    |
 
 既有create的name/slug從required改為optional，是additive。Deployment response新增required label、Error response把details改為required object、publish新增required expected ID，對strict consumer是breaking change；Server、Web adapter、committed OpenAPI與generated client放在同一個monorepo change內更新。
 
@@ -371,7 +371,7 @@ PublishingService仍遵守prepare → promote → SQLite commit順序。CAS失�
 
 ### Slug resolution
 
-Repository新增`findDetailBySlug(slug)`，查詢Active與Expired並映射完整detail。它與`findArtifactCandidateBySlug`分開，後者刻意只回Active且服務Artifact access。CLI解析完整Artifact URL後只把slug交給`getSiteBySlug`；URL origin不會改變選定的Management API。這讓舊Tunnel URL仍可用作identifier，也避免把不受信任URL當成API endpoint。
+Repository新增`findDetailBySlug(slug)`，查詢Active與Expired並映射完整detail。它與`findArtifactCandidateBySlug`分開，後者刻意只回Active且服務Artifact access。CLI解析完整Artifact URL後以slug呼叫`getSiteBySlug`，再要求response的canonical Artifact URL與輸入URL具有相同的normalized origin與path。Origin不一致時回exit 2 `INVALID_SITE_TARGET`；只允許read-only lookup，不能進入deploy、rollback、retention、restore或delete mutation。舊Tunnel URL失效後，使用Site UUID，或先從目前環境的`page list`／`page show`取得current URL。
 
 未來Auth上線後，`getSiteBySlug`和其他Management query一起加owner scope，非owner與不存在同樣回404。
 
@@ -415,7 +415,7 @@ Command handler只回typed success data或丟`CliError`，不直接寫console。
 - `siteIdSchema`可解析的UUID。
 - HTTP或HTTPS URL；拒絕username、password、query或fragment；pathname只接受精確的`/s/{slug}/`。Slug percent-decode一次後通過`slugSchema`，encoded slash與多餘segment拒絕。
 
-UUID走`getSite`；URL走`getSiteBySlug`。所有mutation先resolve canonical Site，後續只用response中的Site ID與Artifact URL。`page open`不直接開使用者輸入的URL。
+UUID走`getSite`；URL走`getSiteBySlug`。URL target在lookup後比較輸入與response的normalized HTTP/HTTPS origin、slug path，拒絕credentials、query、fragment與origin mismatch。所有mutation通過比對後只用response中的Site ID與Artifact URL。`page open`不直接開使用者輸入的URL。
 
 `page rollback <target> <version>`先取得history，將正整數version解析成immutable deployment ID，再呼叫既有rollback endpoint。找不到version時回本機可理解錯誤，不猜最近版本。
 
@@ -438,10 +438,9 @@ Config只有`apiUrl`一個欄位，因此`config unset api-url`移除整個`conf
 
 ```ts
 interface CredentialProvider {
-  getCredential(signal: AbortSignal): Promise<
-    | { scheme: "Bearer"; token: string }
-    | null
-  >;
+  getCredential(
+    signal: AbortSignal,
+  ): Promise<{ scheme: "Bearer"; token: string } | null>;
 }
 ```
 
@@ -459,7 +458,7 @@ Renderer是唯一輸出入口：
 - JSON success或failure的stdout各只有一個JSON document；stderr可放不含secret的diagnostic。
 - Quiet成功只寫Artifact URL；failure stdout保持空，錯誤寫stderr。
 
-JSON success/error shape與exit code完全依PM文件。Server 404一律exit 3；`STALE_DEPLOYMENT`為exit 4；其他documented拒絕或malformed response為exit 7。Auth exit 5只保留，不在第一版產生。Browser launcher只有在OS接受開啟request後回成功，不宣稱頁面載入完成。
+JSON success/error shape與exit code完全依PM文件。Server 404一律exit 3；`STALE_DEPLOYMENT`為exit 4；其他documented拒絕或malformed response為exit 7。Auth exit 5只保留，不在第一版產生。Browser launcher使用`open`的`wait: false`，不使用會等待browser application結束的`wait: true`。macOS、Windows與其他使用短命launcher的平台會等待launcher child結束；spawn失敗、nonzero exit或整體10秒timeout都回exit 8，timeout會終止並回收child。Linux與FreeBSD的`xdg-open`可能持續附著在browser process；[`open` 11原始碼](https://github.com/sindresorhus/open/blob/v11.0.1/index.js)記載一般launcher約10–30 ms結束，因此使用具名的250 ms `LINUX_LAUNCH_HANDOFF_MS`觀察exit。Window內exit 0成功、nonzero失敗；window後仍存活視為已handoff，移除listeners並`unref`，不終止或等待browser。此時之後才發生的launcher failure無法觀察。CLI在等待exit或handoff時若收到SIGINT/SIGTERM，會終止並回收launcher，再回傳cancel。以上成功只代表OS接受request，不宣稱頁面已載入。
 
 ## Artifact Input 與 Temp Lifecycle
 
@@ -577,16 +576,16 @@ Malformed URL在Fastify route hooks前失敗，因此Artifact server另設定`on
 
 ### Unit tests
 
-| 範圍 | 使用真實元件 | 可替換邊界 | 保護的regression |
-|---|---|---|---|
-| Route contracts | 真Zod、真Swagger transform | Service placeholders | operationId、multipart required/optional、3.1 binary schema、每個status與required details |
-| Repository | 真SQLite temp DB與真migration | Clock/IDs以輸入控制 | label backfill mapping、CAS success/conflict/force、conflict不配置version或更新retention |
-| PublishingService | 真service state machine | Fake repository/storage、deterministic ID/clock | UUID defaults、retention、label、stale promotion compensation與cleanup failure handling |
-| Shared artifact policy | 真path/manifest logic | 無 | traversal、NFC/case collision、dotfile、symlink metadata、file-child conflict、root index與extensions |
-| CLI parser/renderer | 真Commander與renderer | Fakecommand dependencies、memory streams | global option位置/duplicate、JSON純度、quiet限制、exit mapping、delete confirmation；分別驗`deploy --to … --name …`、`deploy --to … --days …`、`deploy --to … --forever`、`deploy --force`缺`--to`、`config get --api-url …`與`config list --api-url …`，每個case都exit 2且API adapter零次呼叫 |
-| Target/config | 真URL/Zod、temp filesystem config | env/cwd注入 | URL grammar、origin不選API、precedence、empty env failure、set/get/list/unset、missing unset、permission、atomic replace/delete與failure保留舊file |
-| ArtifactPreparer | temp real files、真yauzl/yazl與Node file-backed Blob | injected signal、scan/open barrier | HTML/ZIP/directory、禁止buffer API、deterministic ZIP、symlink/regular-file swap、跨平台safe-open fallback、source changed、stream error與每條cleanup path |
-| Web/CLI adapter | 真generated functions、FormData、Zod | recording fetch | path/method、filename、exact status、error details、malformed JSON/schema、credential與timeout |
+| 範圍                   | 使用真實元件                                         | 可替換邊界                                      | 保護的regression                                                                                                                                                                                                                                                                               |
+| ---------------------- | ---------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Route contracts        | 真Zod、真Swagger transform                           | Service placeholders                            | operationId、multipart required/optional、3.1 binary schema、每個status與required details                                                                                                                                                                                                      |
+| Repository             | 真SQLite temp DB與真migration                        | Clock/IDs以輸入控制                             | label backfill mapping、CAS success/conflict/force、conflict不配置version或更新retention                                                                                                                                                                                                       |
+| PublishingService      | 真service state machine                              | Fake repository/storage、deterministic ID/clock | UUID defaults、retention、label、stale promotion compensation與cleanup failure handling                                                                                                                                                                                                        |
+| Shared artifact policy | 真path/manifest logic                                | 無                                              | traversal、NFC/case collision、dotfile、symlink metadata、file-child conflict、root index與extensions                                                                                                                                                                                          |
+| CLI parser/renderer    | 真Commander與renderer                                | Fakecommand dependencies、memory streams        | global option位置/duplicate、JSON純度、quiet限制、exit mapping、delete confirmation；分別驗`deploy --to … --name …`、`deploy --to … --days …`、`deploy --to … --forever`、`deploy --force`缺`--to`、`config get --api-url …`與`config list --api-url …`，每個case都exit 2且API adapter零次呼叫 |
+| Target/config          | 真URL/Zod、temp filesystem config                    | env/cwd注入                                     | URL grammar、canonical origin/path match、foreign-origin lookup後零mutation、precedence、empty env failure、set/get/list/unset、missing unset、permission、atomic replace/delete與failure保留舊file                                                                                              |
+| ArtifactPreparer       | temp real files、真yauzl/yazl與Node file-backed Blob | injected signal、scan/open barrier              | HTML/ZIP/directory、禁止buffer API、deterministic ZIP、symlink/regular-file swap、跨平台safe-open fallback、source changed、stream error與每條cleanup path                                                                                                                                     |
+| Web/CLI adapter        | 真generated functions、FormData、Zod                 | recording fetch                                 | path/method、filename、exact status、error details、malformed JSON/schema、credential與timeout                                                                                                                                                                                                 |
 
 UT不assert generated檔案每一行，也不以mock call count取代observable state。Default label、exit code與timeout expected values來自PM/本架構常數，不從SUT輸出反推。
 
@@ -606,20 +605,20 @@ Artifact no-index IT逐一驗root GET 308、root HEAD 308、HTML GET/HEAD、asse
 
 ### Built CLI acceptance matrix
 
-Acceptance執行`apps/cli/dist`的compiled code，不從TypeScript source直接呼叫。一般case安裝tarball後spawn真正`page`bin；需要隔離OS browser或user config的case由child driver import built `dist/cli.js`，只注入BrowserLauncher、ConfigStore root、captured streams，以及用來驗證reserved exit 5輸出契約的CredentialProvider。CredentialProvider fixture不代表production已有Auth path；除此之外不能用它製造一般internal error。Exit 1由ConfigStore boundary的非預期失敗驗證。Main另有bin smoke驗shebang、argv、signal forwarding及final exit code，因此driver不會繞過command/parser/renderer。
+Acceptance執行`apps/cli/dist`的compiled code，不從TypeScript source直接呼叫。一般case安裝tarball後spawn真正`page`bin；需要隔離OS browser或user config的case由child driver import built `dist/cli.js`，注入`DefaultBrowserLauncher`的deterministic OpenUrl child、ConfigStore root、captured streams，以及用來驗證reserved exit 5輸出契約的CredentialProvider。CredentialProvider fixture不代表production已有Auth path；除此之外不能用它製造一般internal error。Exit 1由ConfigStore boundary的非預期失敗驗證。Main另有bin smoke驗shebang、argv、signal forwarding及final exit code，因此driver不會繞過command/parser/renderer。
 
-| Case | 因果流程與assertion |
-|---|---|
-| Create options | `page deploy index.html --name "Report" --label "First" --days 30 --json`建立一個Site，show/history回name、label、30天；另一個`--forever`建立不同UUID Site且expiresAt為null；days+forever在network前exit 2 |
-| Fire-and-forget與source forms | HTML、既有ZIP、directory各自不帶`--to`建立新UUID URL；directory nested assets可讀；每次再跑都建立新Site |
-| List latest state | 建立至少兩個Site，更新其中一個後執行`page list`。Human output以完整字串fixture驗一個header與兩個Site rows（Site ID、name、lifecycle、updatedAt、Artifact URL），更新Site的row反映新updatedAt；`page list --json` stdout exact shape為`{ "ok": true, "data": { "sites": SiteSummary[] } }`且沒有額外top-level key，其中updated Site的`activeDeploymentId`、`updatedAt`與隨後`page show --json`完全相同 |
-| Update/conflict/force | 兩client stale chain回exit 4且無半成品；force retry成功。Expired target加force仍拒絕；unsafe path/ZIP加force仍拒絕且Server metadata/files不變 |
-| History/rollback | 建立三版、history顯示explicit/default labels，rollback version 2後deployment count不變且Artifact內容回到v2 |
-| Retention/restore/delete | finite Site透過isolated controllable clock到Expired，built CLI restore成功；grace equality後restore exit 3；retention days/forever反映API；delete缺yes無request，帶yes後404且slug可重用 |
-| Open modes | Human與quiet都把API回傳的canonical Artifact URL交給recording launcher；human顯示摘要，quiet只顯示URL。JSON回`opened:false`且launcher零次；launcher拒絕時exit 8、stderr/JSON error正確且不宣稱已開啟 |
-| Config lifecycle | isolated user root依序set→get→list→unset→get→list→再次unset；確認stored/effective/source與`removed true/false`。另驗flag→env→user→default precedence、empty env error、malformed config不被unset、rename/fsync failure回error且舊bytes不變、post-commit tombstone可於下次operation清理 |
-| Output/error | human、JSON、quiet對success與local/server/network/browser failure維持stdout/stderr contract及exit 1至8分類；JSON output可直接餵show command |
-| SIGINT/SIGTERM | 以unique temp root對slow upload各跑一次built child；看到Server首chunk後送SIGINT或SIGTERM。JSON mode輸出單一`INTERRUPTED` document，human/quiet只在stderr報中斷；exit分別130/143，Server無Site/Version，CLI temp空、fd關閉且child在bounded timeout內結束 |
+| Case                          | 因果流程與assertion                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Create options                | `page deploy index.html --name "Report" --label "First" --days 30 --json`建立一個Site，show/history回name、label、30天；另一個`--forever`建立不同UUID Site且expiresAt為null；days+forever在network前exit 2                                                                                                                                                                                            |
+| Fire-and-forget與source forms | HTML、既有ZIP、directory各自不帶`--to`建立新UUID URL；directory nested assets可讀；每次再跑都建立新Site                                                                                                                                                                                                                                                                                               |
+| List latest state             | 建立至少兩個Site，更新其中一個後執行`page list`。Human output以完整字串fixture驗一個header與兩個Site rows（Site ID、name、lifecycle、updatedAt、Artifact URL），更新Site的row反映新updatedAt；`page list --json` stdout exact shape為`{ "ok": true, "data": { "sites": SiteSummary[] } }`且沒有額外top-level key，其中updated Site的`activeDeploymentId`、`updatedAt`與隨後`page show --json`完全相同 |
+| Update/conflict/force         | 兩client stale chain回exit 4且無半成品；force retry成功。Expired target加force仍拒絕；unsafe path/ZIP加force仍拒絕且Server metadata/files不變                                                                                                                                                                                                                                                         |
+| History/rollback              | 建立三版、history顯示explicit/default labels，rollback version 2後deployment count不變且Artifact內容回到v2                                                                                                                                                                                                                                                                                            |
+| Retention/restore/delete      | finite Site透過isolated controllable clock到Expired，built CLI restore成功；grace equality後restore exit 3；retention days/forever反映API；delete缺yes無request，帶yes後404且slug可重用                                                                                                                                                                                                               |
+| Open modes                    | Human與quiet都把API回傳的canonical Artifact URL交給launcher；human顯示摘要，quiet只顯示URL。JSON回`opened:false`且launcher零次；macOS/Windows late nonzero、Linux/FreeBSD handoff window內nonzero、spawn rejection與timeout都回exit 8且stdout不輸出成功文案或URL；Linux/FreeBSD handoff後仍存活則成功且不kill child                                                                                      |
+| Config lifecycle              | isolated user root依序set→get→list→unset→get→list→再次unset；確認stored/effective/source與`removed true/false`。另驗flag→env→user→default precedence、empty env error、malformed config不被unset、rename/fsync failure回error且舊bytes不變、post-commit tombstone可於下次operation清理                                                                                                                |
+| Output/error                  | human、JSON、quiet對success與local/server/network/browser failure維持stdout/stderr contract及exit 1至8分類；JSON output可直接餵show command                                                                                                                                                                                                                                                           |
+| SIGINT/SIGTERM                | 以unique temp root對slow upload各跑一次built child；看到Server首chunk後送SIGINT或SIGTERM。JSON mode輸出單一`INTERRUPTED` document，human/quiet只在stderr報中斷；exit分別130/143，Server無Site/Version，CLI temp空、fd關閉且child在bounded timeout內結束                                                                                                                                               |
 
 Config atomic test另覆蓋不存在file的unset不建立directory/file並回`removed:false`；existing config的unset只移除`apiUrl`所代表的單欄位file，不留下可被loader誤讀的empty object。
 

@@ -5,6 +5,7 @@ import { constants as fsConstants } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import {
   access,
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -60,6 +61,7 @@ let homeDirectory;
 let configDirectory;
 let fixtureDirectory;
 let installedCli;
+let installedCliPackageDirectory;
 const clock = new MutableClock("2026-08-19T00:00:00.000Z");
 let application;
 let artifactProxy;
@@ -76,7 +78,8 @@ try {
     mkdir(homeDirectory, { recursive: true }),
     mkdir(fixtureDirectory, { recursive: true }),
   ]);
-  installedCli = await installCliPackage();
+  ({ shimPath: installedCli, packageDirectory: installedCliPackageDirectory } =
+    await installCliPackage());
   ({ application, managementOrigin, artifactOrigin, artifactProxy } =
     await startApplication(clock));
   await exerciseBuiltCli();
@@ -395,7 +398,7 @@ async function installCliPackage() {
     stdout: "0.1.0\n",
     stderr: "",
   });
-  return shimPath;
+  return { shimPath, packageDirectory };
 }
 
 async function exerciseConflict(site, updatePath) {
@@ -815,6 +818,94 @@ async function exerciseOpenModes(siteId, artifactUrl) {
       "BROWSER_OPEN_FAILED: The operating system did not accept the browser open request.\n",
     openedUrls: [],
   });
+
+  for (const argv of [
+    ["open", siteId, "--api-url", managementOrigin],
+    ["open", siteId, "--quiet", "--api-url", managementOrigin],
+  ]) {
+    const childFailure = await runDriver(argv, {
+      browserProcessExitCode: 1,
+    });
+    assert.deepEqual(childFailure, {
+      exitCode: 8,
+      stdout: "",
+      stderr:
+        "BROWSER_OPEN_FAILED: The operating system did not accept the browser open request.\n",
+      openedUrls: [],
+    });
+  }
+
+  const actualLauncherEnvironment = await installBrowserLauncherCommandStub();
+  if (actualLauncherEnvironment !== null) {
+    const failureDelays = process.platform === "darwin" ? [0, 300] : [0];
+    for (const delayMs of failureDelays) {
+      for (const mode of [[], ["--quiet"]]) {
+        const launcherFailure = await runBuilt(
+          ["open", siteId, ...mode, "--api-url", managementOrigin],
+          {
+            ...actualLauncherEnvironment,
+            PAGE_TEST_BROWSER_EXIT_CODE: "1",
+            PAGE_TEST_BROWSER_EXIT_DELAY_MS: String(delayMs),
+          },
+        );
+        assert.deepEqual(launcherFailure, {
+          status: 8,
+          signal: null,
+          stdout: "",
+          stderr:
+            "BROWSER_OPEN_FAILED: The operating system did not accept the browser open request.\n",
+        });
+      }
+    }
+
+    const launcherLogPath = path.join(temporaryDirectory, "actual-launcher.log");
+    const jsonWithoutLaunch = await runBuilt(
+      ["open", siteId, "--json", "--api-url", managementOrigin],
+      {
+        ...actualLauncherEnvironment,
+        PAGE_TEST_BROWSER_EXIT_CODE: "1",
+        PAGE_TEST_BROWSER_LOG_PATH: launcherLogPath,
+      },
+    );
+    assert.deepEqual(successfulJson(jsonWithoutLaunch), {
+      ok: true,
+      data: { artifactUrl, opened: false },
+    });
+    await assert.rejects(
+      access(launcherLogPath),
+      (error) => error?.code === "ENOENT",
+    );
+  }
+}
+
+async function installBrowserLauncherCommandStub() {
+  const stubSource = `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const logPath = process.env.PAGE_TEST_BROWSER_LOG_PATH;
+if (logPath) appendFileSync(logPath, process.argv.slice(2).join(" ") + "\\n");
+const delayMs = Number(process.env.PAGE_TEST_BROWSER_EXIT_DELAY_MS ?? "0");
+const exitCode = Number(process.env.PAGE_TEST_BROWSER_EXIT_CODE ?? "0");
+setTimeout(() => process.exit(exitCode), delayMs);
+`;
+
+  if (process.platform === "darwin") {
+    const directory = path.join(temporaryDirectory, "browser-launcher-bin");
+    const commandPath = path.join(directory, "open");
+    await mkdir(directory, { recursive: true });
+    await writeFile(commandPath, stubSource, { mode: 0o755 });
+    await chmod(commandPath, 0o755);
+    return { PATH: `${directory}${path.delimiter}${process.env.PATH ?? ""}` };
+  }
+  if (process.platform === "linux") {
+    const commandPath = path.resolve(
+      installedCliPackageDirectory,
+      "../../open/xdg-open",
+    );
+    await writeFile(commandPath, stubSource, { mode: 0o755 });
+    await chmod(commandPath, 0o755);
+    return {};
+  }
+  return null;
 }
 
 async function exerciseConfig() {
@@ -1333,6 +1424,7 @@ async function runDriver(argv, options = {}) {
   };
   const result = await runProcess(process.execPath, [builtDriver], {
     ...process.env,
+    PAGE_DRIVER_CLI_PACKAGE_DIRECTORY: installedCliPackageDirectory,
     PAGE_DRIVER_PAYLOAD: JSON.stringify(payload),
   });
   assert.equal(result.status, 0, result.stderr);

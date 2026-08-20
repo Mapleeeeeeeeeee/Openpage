@@ -254,7 +254,12 @@ describe("page command grammar", () => {
     expect(valid.exitCode).toBe(0);
     expect(commandHandlers.deploy).toHaveBeenCalledWith(
       expect.objectContaining({
-        target: { kind: "slug", slug: SITE_ID },
+        target: {
+          kind: "artifact-url",
+          slug: SITE_ID,
+          origin: "https://old.example",
+          pathname: `/s/${SITE_ID}/`,
+        },
         force: true,
         label: "Fix",
       }),

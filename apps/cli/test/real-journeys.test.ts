@@ -5,7 +5,15 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -52,6 +60,12 @@ type DelayedMutationProxy = {
   origin: string;
   mutationArrived: Promise<void>;
   releaseMutation(): void;
+  close(): Promise<void>;
+};
+
+type RecordingProxy = {
+  origin: string;
+  requests: Array<{ method: string; path: string }>;
   close(): Promise<void>;
 };
 
@@ -207,6 +221,105 @@ describe("page CLI real user journeys", () => {
     expect(await (await fetch(site.artifactUrl)).text()).toContain(
       "origin-isolation-marker",
     );
+  });
+
+  it("rejects a production Artifact URL against staging before any mutation", async () => {
+    const production = await startRealCliHarness();
+    const staging = await startRealCliHarness();
+    const sourcePath = path.join(staging.rootDirectory, "same-slug.html");
+    const updatePath = path.join(staging.rootDirectory, "same-slug-v2.html");
+    await writeFile(sourcePath, "<!doctype html><p>initial</p>");
+    await writeFile(updatePath, "<!doctype html><p>current-origin-update</p>");
+
+    const createIn = async (
+      harness: RealCliHarness,
+    ): Promise<SiteDetailResponse> => {
+      const form = new FormData();
+      form.set("name", "Same slug");
+      form.set("slug", "same-slug");
+      form.set(
+        "artifact",
+        new File([await readFile(sourcePath)], "same-slug.html", {
+          type: "text/html",
+        }),
+      );
+      const response = await fetch(
+        new URL("/api/sites", harness.managementOrigin),
+        {
+          method: "POST",
+          body: form,
+        },
+      );
+      expect(response.status).toBe(201);
+      return siteDetailResponseSchema.parse(await response.json());
+    };
+
+    const productionSite = await createIn(production);
+    const stagingSite = await createIn(staging);
+    const currentShow = await runBuilt([
+      "show",
+      stagingSite.artifactUrl,
+      "--json",
+      "--api-url",
+      staging.managementOrigin,
+    ]);
+    expect(currentShow.status).toBe(0);
+
+    const currentDeploy = await runBuilt([
+      "deploy",
+      updatePath,
+      "--to",
+      stagingSite.artifactUrl,
+      "--json",
+      "--api-url",
+      staging.managementOrigin,
+    ]);
+    expect(currentDeploy.status).toBe(0);
+    const beforeForeignCommands = staging.application.repository.findDetailById(
+      stagingSite.id,
+    );
+    expect(beforeForeignCommands?.deployments).toHaveLength(2);
+
+    const commands = [
+      ["show", productionSite.artifactUrl],
+      ["deploy", sourcePath, "--to", productionSite.artifactUrl],
+      ["rollback", productionSite.artifactUrl, "1"],
+      ["delete", productionSite.artifactUrl, "--yes"],
+    ];
+    const recordingProxy = await startRecordingProxy(staging.managementOrigin);
+    try {
+      for (const command of commands) {
+        const result = await runBuilt([
+          ...command,
+          "--json",
+          "--api-url",
+          recordingProxy.origin,
+        ]);
+        expect(result.status).toBe(2);
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          ok: false,
+          error: { code: "INVALID_SITE_TARGET" },
+        });
+      }
+      expect(recordingProxy.requests).toEqual(
+        commands.map(() => ({
+          method: "GET",
+          path: "/api/sites/by-slug/same-slug",
+        })),
+      );
+    } finally {
+      await recordingProxy.close();
+    }
+
+    expect(
+      staging.application.repository.findDetailById(stagingSite.id),
+    ).toEqual(beforeForeignCommands);
+    expect(
+      production.application.repository.findDetailById(productionSite.id),
+    ).toMatchObject({
+      activeDeploymentId: productionSite.activeDeploymentId,
+      deployments: [{ versionNumber: 1, isActive: true }],
+    });
   });
 
   it("rejects a stale client without residue and lets force bypass only CAS", async () => {
@@ -790,6 +903,31 @@ function expectSingleJsonError(
     ok: false,
     error: { code: errorCode, details: expect.any(Object) },
   });
+}
+
+async function startRecordingProxy(
+  managementOrigin: string,
+): Promise<RecordingProxy> {
+  const requests: RecordingProxy["requests"] = [];
+  const server = createHttpServer((request, response) => {
+    requests.push({
+      method: request.method ?? "",
+      path: request.url ?? "",
+    });
+    forwardHttpRequest(request, response, managementOrigin);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    origin: nodeServerOrigin(server.address()),
+    requests,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
 }
 
 async function startDelayedMutationProxy(

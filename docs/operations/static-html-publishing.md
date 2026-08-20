@@ -25,37 +25,37 @@ ZIP 根目錄必須包含 `index.html`。若網站引用 `assets/logo.svg`，ZIP
 
 Base URL：`http://localhost:3000`
 
-| Method | Endpoint | 說明 |
-|---|---|---|
-| `GET` | `/health` | 確認程序與資料庫可用 |
-| `GET` | `/api/sites` | 依最近更新時間列出內容 |
-| `POST` | `/api/sites` | 以 multipart `name`、`slug`、`artifact` 建立內容與第一版 |
-| `GET` | `/api/sites/{siteId}` | 取得內容資料與版本紀錄 |
-| `POST` | `/api/sites/{siteId}/deployments` | 以 multipart `artifact` 發布新版 |
-| `POST` | `/api/sites/{siteId}/rollback` | 以 JSON `{ "deploymentId": "..." }` 切換目前版本 |
-| `DELETE` | `/api/sites/{siteId}` | 刪除內容與全部版本 |
+| Method   | Endpoint                          | 說明                                                                                               |
+| -------- | --------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `GET`    | `/health`                         | 確認程序與資料庫可用                                                                               |
+| `GET`    | `/api/sites`                      | 依最近更新時間列出內容                                                                             |
+| `POST`   | `/api/sites`                      | 以 multipart `name`、`slug`、`artifact` 建立內容與第一版                                           |
+| `GET`    | `/api/sites/{siteId}`             | 取得內容資料與版本紀錄                                                                             |
+| `POST`   | `/api/sites/{siteId}/deployments` | 以 multipart `artifact`、`expectedActiveDeploymentId` 發布新版；成功後從 response 刷新 expected ID |
+| `POST`   | `/api/sites/{siteId}/rollback`    | 以 JSON `{ "deploymentId": "..." }` 切換目前版本                                                   |
+| `DELETE` | `/api/sites/{siteId}`             | 刪除內容與全部版本                                                                                 |
 
 Artifact listener 不提供以上 API，也不提供 directory listing、CORS 或 SPA fallback。
 
 ## 環境設定
 
-| Variable | Default | 說明 |
-|---|---:|---|
-| `MANAGEMENT_HOST` | `localhost` | 管理 listener 綁定位置 |
-| `MANAGEMENT_PORT` | `3000` | 管理 listener port |
-| `MANAGEMENT_PUBLIC_URL` | `http://localhost:3000` | UI 與 API 對外網址 |
-| `ARTIFACT_HOST` | `127.0.0.1` | Artifact listener 綁定位置 |
-| `ARTIFACT_PORT` | `3001` | Artifact listener port |
-| `ARTIFACT_PUBLIC_BASE_URL` | `http://127.0.0.1:3001` | 固定網址的 base URL |
-| `APP_DATA_DIR` | `./data` | SQLite、artifact 與發布作業暫存資料位置 |
-| `MAX_UPLOAD_BYTES` | `26214400` | 上傳串流上限 |
-| `MAX_EXTRACTED_BYTES` | `104857600` | 單次發布解壓總量上限 |
-| `MAX_FILE_BYTES` | `26214400` | 單檔上限 |
-| `MAX_ARCHIVE_ENTRIES` | `1000` | ZIP 項目數上限 |
-| `MAX_PATH_BYTES` | `240` | ZIP 相對路徑長度上限 |
-| `MAX_PATH_DEPTH` | `20` | ZIP 目錄深度上限 |
-| `WEB_DEV_SERVER_URL` | `http://127.0.0.1:5173` | 開發模式 Vite 網址 |
-| `VITE_PORT` | `5173` | Vite port |
+| Variable                   |                 Default | 說明                                    |
+| -------------------------- | ----------------------: | --------------------------------------- |
+| `MANAGEMENT_HOST`          |             `localhost` | 管理 listener 綁定位置                  |
+| `MANAGEMENT_PORT`          |                  `3000` | 管理 listener port                      |
+| `MANAGEMENT_PUBLIC_URL`    | `http://localhost:3000` | UI 與 API 對外網址                      |
+| `ARTIFACT_HOST`            |             `127.0.0.1` | Artifact listener 綁定位置              |
+| `ARTIFACT_PORT`            |                  `3001` | Artifact listener port                  |
+| `ARTIFACT_PUBLIC_BASE_URL` | `http://127.0.0.1:3001` | 固定網址的 base URL                     |
+| `APP_DATA_DIR`             |                `./data` | SQLite、artifact 與發布作業暫存資料位置 |
+| `MAX_UPLOAD_BYTES`         |              `26214400` | 上傳串流上限                            |
+| `MAX_EXTRACTED_BYTES`      |             `104857600` | 單次發布解壓總量上限                    |
+| `MAX_FILE_BYTES`           |              `26214400` | 單檔上限                                |
+| `MAX_ARCHIVE_ENTRIES`      |                  `1000` | ZIP 項目數上限                          |
+| `MAX_PATH_BYTES`           |                   `240` | ZIP 相對路徑長度上限                    |
+| `MAX_PATH_DEPTH`           |                    `20` | ZIP 目錄深度上限                        |
+| `WEB_DEV_SERVER_URL`       | `http://127.0.0.1:5173` | 開發模式 Vite 網址                      |
+| `VITE_PORT`                |                  `5173` | Vite port                               |
 
 `MANAGEMENT_PUBLIC_URL` 與 `ARTIFACT_PUBLIC_BASE_URL` 的 hostname 必須不同。正式內網可分別設定為 `publisher.internal` 與 `pages.internal`。
 

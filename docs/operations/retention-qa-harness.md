@@ -129,11 +129,11 @@ Ready file 包含本次執行的 bearer token。不要輸出 `CONTROL_TOKEN`、�
 
 三個 origin 的用途不同：
 
-| Ready field | 用途 |
-|---|---|
-| `managementOrigin` | 建立、查詢、更新 retention 與 restore |
-| `artifactOrigin` | 實際讀取本次 harness 發布的 HTML 與 asset |
-| `controlOrigin` | 讀取或調整 clock，並要求執行 retention sweep |
+| Ready field        | 用途                                         |
+| ------------------ | -------------------------------------------- |
+| `managementOrigin` | 建立、查詢、更新 retention 與 restore        |
+| `artifactOrigin`   | 實際讀取本次 harness 發布的 HTML 與 asset    |
+| `controlOrigin`    | 讀取或調整 clock，並要求執行 retention sweep |
 
 Management response 的 `artifactUrl` 使用不可解析的 `artifactPublicBaseUrl`。測試時保留該 URL 的 path，改用 `artifactOrigin` 發 request：
 
@@ -168,11 +168,11 @@ test "$CONTROL_CLOCK_BEFORE" = "$READY_CLOCK_INITIAL"
 
 預期回傳 canonical UTC，例如 `{"now":"...000Z"}`。三個 control 操作是：
 
-| Request | Body | 成功結果 |
-|---|---|---|
-| `GET /clock` | 無 | `200` 與目前的 canonical UTC |
-| `PUT /clock` | `{"now":"<canonical UTC>"}` | `200`；時間可保持不變或前進，不能倒退 |
-| `POST /sweep` | `{}` | `200`；以目前 clock 執行一次真實 retention sweep |
+| Request       | Body                        | 成功結果                                         |
+| ------------- | --------------------------- | ------------------------------------------------ |
+| `GET /clock`  | 無                          | `200` 與目前的 canonical UTC                     |
+| `PUT /clock`  | `{"now":"<canonical UTC>"}` | `200`；時間可保持不變或前進，不能倒退            |
+| `POST /sweep` | `{}`                        | `200`；以目前 clock 執行一次真實 retention sweep |
 
 `PUT` 與 `POST` 必須帶 `Content-Type: application/json`。先等待 clock request 完成，再發 sweep；不要並行執行兩個 control mutation。
 
@@ -228,13 +228,16 @@ curl -fsS \
 
 SITE_A_ID="$(json_value "$QA_CLIENT_DIR/site-a-create.json" id)"
 SITE_A_ARTIFACT_PUBLIC_URL="$(json_value "$QA_CLIENT_DIR/site-a-create.json" artifactUrl)"
+SITE_A_EXPECTED_ACTIVE_DEPLOYMENT_ID="$(json_value "$QA_CLIENT_DIR/site-a-create.json" activeDeploymentId)"
 
 curl -fsS \
   -F "artifact=@$QA_CLIENT_DIR/v2.zip;type=application/zip" \
+  -F "expectedActiveDeploymentId=$SITE_A_EXPECTED_ACTIVE_DEPLOYMENT_ID" \
   -o "$QA_CLIENT_DIR/site-a-publish.json" -w '%{http_code}' \
   "$MANAGEMENT_ORIGIN/api/sites/$SITE_A_ID/deployments" | grep -qx '201'
 
-SITE_A_DEPLOYMENT_ID="$(json_value "$QA_CLIENT_DIR/site-a-publish.json" activeDeploymentId)"
+SITE_A_EXPECTED_ACTIVE_DEPLOYMENT_ID="$(json_value "$QA_CLIENT_DIR/site-a-publish.json" activeDeploymentId)"
+SITE_A_DEPLOYMENT_ID="$SITE_A_EXPECTED_ACTIVE_DEPLOYMENT_ID"
 SITE_A_DEPLOYMENTS="$(json_value "$QA_CLIENT_DIR/site-a-publish.json" deployments)"
 node - "$QA_CLIENT_DIR/site-a-publish.json" <<'NODE'
 const site = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
@@ -250,7 +253,7 @@ cmp "$QA_CLIENT_DIR/site-a.html" "$QA_CLIENT_DIR/v2/index.html"
 cmp "$QA_CLIENT_DIR/site-a-asset.txt" "$QA_CLIENT_DIR/v2/assets/marker.txt"
 ```
 
-預期兩個 artifact request 都是 `200`，內容是 v2；publish response 的 `deployments` 有兩筆，active deployment 是 version 2。
+預期兩個 artifact request 都是 `200`，內容是 v2；publish response 的 `deployments` 有兩筆，active deployment 是 version 2。後續若再發布新版，使用刷新後的 `SITE_A_EXPECTED_ACTIVE_DEPLOYMENT_ID`，不要重用 create response 裡的舊值。
 
 將 retention 設為 1 天，前進到 `expiresAt` 後執行 sweep：
 
