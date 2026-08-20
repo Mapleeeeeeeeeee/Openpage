@@ -37,6 +37,7 @@ import {
   InProcessDataMutationCoordinator,
   type DataMutationCoordinator,
 } from "./data-mutation-coordinator.js";
+import { ApplicationMetrics } from "../observability/metrics.js";
 
 const SITE_ID = "00000000-0000-4000-8000-000000000001";
 const FIRST_DEPLOYMENT_ID = "00000000-0000-4000-8000-000000000002";
@@ -178,6 +179,13 @@ describe("PublishingService", () => {
         expect.objectContaining({ id: FIRST_DEPLOYMENT_ID, versionNumber: 1 }),
       ],
     });
+    const exposition = await context.metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_publish_operations_total{source_kind="html",outcome="succeeded"} 2',
+    );
+    expect(exposition).toContain(
+      'page_publish_operations_total{source_kind="html",outcome="rejected"} 1',
+    );
 
     const detailBeforeRollback = context.repository.findDetailById(SITE_ID);
     const filesBeforeRollback = new Set(context.storage.activeKeys);
@@ -754,6 +762,16 @@ describe("PublishingService", () => {
     ).rejects.toThrow("rename failed");
 
     expect(context.warnings).toHaveLength(1);
+    const exposition = await context.metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_storage_failures_total{operation="promote"} 1',
+    );
+    expect(exposition).toContain(
+      'page_storage_failures_total{operation="remove"} 1',
+    );
+    expect(exposition).toContain(
+      'page_cleanup_failures_total{component="storage",operation="cleanup"} 1',
+    );
   });
 
   it("uses production clock and UUID defaults when dependencies are not overridden", async () => {
@@ -816,6 +834,7 @@ function createContext(
 ) {
   const repository = new InMemorySiteRepository();
   const storage = new InMemoryArtifactStorage();
+  const metrics = new ApplicationMetrics();
   const warnings: Array<{ message: string; error: unknown }> = [];
   const logger: ServiceLogger = {
     warn(message, error) {
@@ -840,12 +859,14 @@ function createContext(
     },
     logger,
     mutationCoordinator,
+    metrics,
   });
   return {
     repository,
     storage,
     service,
     warnings,
+    metrics,
     setNow(next: Date) {
       now = next;
     },

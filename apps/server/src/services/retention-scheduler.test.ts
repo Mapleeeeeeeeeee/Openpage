@@ -14,6 +14,7 @@ import {
   AsyncOperationContextStore,
   type OperationContext,
 } from "../observability/operation-context.js";
+import { ApplicationMetrics } from "../observability/metrics.js";
 
 const SWEEP_RESULT: RetentionSweepResult = {
   expiredSites: 0,
@@ -34,6 +35,8 @@ describe("RetentionScheduler", () => {
     const seenByLogger: OperationContext[] = [];
     const periodicLogged = deferred<void>();
     let sweepNumber = 0;
+    let epochMilliseconds = 1_000;
+    const metrics = new ApplicationMetrics();
     const periodicError = new Error("periodic failure");
     const scheduler = new RetentionScheduler({
       retentionService: {
@@ -46,6 +49,8 @@ describe("RetentionScheduler", () => {
       intervalMilliseconds: 60_000,
       timer,
       operationContextStore: store,
+      metrics,
+      epochMilliseconds: () => epochMilliseconds,
       logger: {
         warn: () => undefined,
         error(context, message) {
@@ -61,8 +66,17 @@ describe("RetentionScheduler", () => {
     });
 
     await scheduler.start();
+    let exposition = await metrics.registry.metrics();
+    expect(exposition).toContain("page_retention_last_run_timestamp_seconds 1");
+    expect(exposition).toContain("page_retention_last_success_timestamp_seconds 1");
+    expect(exposition).toContain("page_retention_consecutive_failures 0");
+    epochMilliseconds = 2_000;
     timer.fire();
     await periodicLogged.promise;
+    exposition = await metrics.registry.metrics();
+    expect(exposition).toContain("page_retention_last_run_timestamp_seconds 2");
+    expect(exposition).toContain("page_retention_last_success_timestamp_seconds 1");
+    expect(exposition).toContain("page_retention_consecutive_failures 1");
 
     expect(seenBySweep).toHaveLength(2);
     expect(seenByLogger).toHaveLength(1);

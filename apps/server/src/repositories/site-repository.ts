@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { performance } from "node:perf_hooks";
 import {
   type AuditIdentity,
   type AuditSuccessInput,
@@ -18,6 +19,10 @@ import {
   SqliteAuditRepository,
   type PreparedAuditSuccess,
 } from "./audit-repository.js";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../observability/metrics.js";
 
 export type SiteSummary = {
   id: string;
@@ -255,6 +260,7 @@ export class SqliteSiteRepository implements SiteRepository {
   readonly #database: Database.Database;
   readonly #deploymentRepository: SqliteDeploymentRepository;
   readonly #auditRepository: SqliteAuditRepository;
+  readonly #metrics: MetricsObserver;
   readonly #listSitesStatement: Database.Statement<[], SiteRow>;
   readonly #siteExistsStatement: Database.Statement<
     [string],
@@ -332,10 +338,14 @@ export class SqliteSiteRepository implements SiteRepository {
     { site_id: string; deployment_id: string }
   >;
 
-  public constructor(database: Database.Database) {
+  public constructor(
+    database: Database.Database,
+    metrics: MetricsObserver = NOOP_METRICS,
+  ) {
     this.#database = database;
+    this.#metrics = metrics;
     this.#deploymentRepository = new SqliteDeploymentRepository(database);
-    this.#auditRepository = new SqliteAuditRepository(database);
+    this.#auditRepository = new SqliteAuditRepository(database, metrics);
     this.#listSitesStatement = database.prepare<[], SiteRow>(`
       SELECT ${SITE_COLUMNS}
       FROM sites
@@ -550,35 +560,33 @@ export class SqliteSiteRepository implements SiteRepository {
       throw new TypeError("Create Audit metadata does not match the mutation");
     }
     try {
-      return this.#database
-        .transaction(() => {
-          this.#insertSiteStatement.run(
-            input.siteId,
-            input.name,
-            input.slug,
-            input.isSystem ? 1 : 0,
-            input.deploymentId,
-            input.createdAt,
-            input.updatedAt,
-          );
-          this.#insertDeployment(input, 1);
+      return this.#immediate("createSite", () => {
+        this.#insertSiteStatement.run(
+          input.siteId,
+          input.name,
+          input.slug,
+          input.isSystem ? 1 : 0,
+          input.deploymentId,
+          input.createdAt,
+          input.updatedAt,
+        );
+        this.#insertDeployment(input, 1);
 
-          const policy = retentionPolicySchema.parse(input.retentionPolicy);
-          if (input.isSystem && policy.mode !== "forever") {
-            throw new TypeError("System sites must use forever retention");
-          }
-          this.#insertRetentionStatement.run(
-            input.siteId,
-            policy.mode === "finite" ? policy.days : null,
-            input.updatedAt,
-            calculateExpiresAt(input.updatedAt, policy),
-          );
+        const policy = retentionPolicySchema.parse(input.retentionPolicy);
+        if (input.isSystem && policy.mode !== "forever") {
+          throw new TypeError("System sites must use forever retention");
+        }
+        this.#insertRetentionStatement.run(
+          input.siteId,
+          policy.mode === "finite" ? policy.days : null,
+          input.updatedAt,
+          calculateExpiresAt(input.updatedAt, policy),
+        );
 
-          this.#auditRepository.insertPreparedSuccess(preparedAudit);
+        this.#auditRepository.insertPreparedSuccess(preparedAudit);
 
-          return this.#requireDetail(input.siteId);
-        })
-        .immediate();
+        return this.#requireDetail(input.siteId);
+      });
     } catch (error: unknown) {
       if (isUniqueConstraint(error, SITES_SLUG_CONSTRAINT)) {
         throw new SlugConflictError(input.slug);
@@ -610,62 +618,60 @@ export class SqliteSiteRepository implements SiteRepository {
       throw new TypeError("Publish Audit metadata does not match the mutation");
     }
     try {
-      return this.#database
-        .transaction(() => {
-          const site = this.#findMutationSite(input.siteId);
-          if (site === null) {
-            return { kind: "missing" } as const;
-          }
-          if (site.lifecycle_status === "expired") {
-            return { kind: "expired" } as const;
-          }
-          if (site.is_system === 1 && !input.trustedSystemMutation) {
-            return {
-              kind: "system",
-              activeDeploymentId: site.active_deployment_id,
-            } as const;
-          }
-          if (
-            !input.force &&
-            site.active_deployment_id !== input.expectedActiveDeploymentId
-          ) {
-            return {
-              kind: "conflict",
-              actualActiveDeploymentId: site.active_deployment_id,
-            } as const;
-          }
-
-          const nextVersion = this.#nextVersionStatement.get(input.siteId)!;
-          this.#insertDeployment(input, nextVersion.next_version);
-          const activityAt = latestTimestamp(
-            site.last_activity_at,
-            input.updatedAt,
-          );
-          const updatedAt = latestTimestamp(site.updated_at, input.updatedAt);
-          this.#activateDeploymentStatement.run(
-            input.deploymentId,
-            updatedAt,
-            input.siteId,
-          );
-          this.#writeActiveRetention(
-            input.siteId,
-            retentionPolicyFromRow(site),
-            activityAt,
-          );
-          this.#auditRepository.insertPreparedSuccess(
-            preparedAudit,
-            JSON.stringify({
-              ...preparedAudit.input.metadata,
-              version: nextVersion.next_version,
-            }),
-          );
-
+      return this.#immediate("publishDeployment", () => {
+        const site = this.#findMutationSite(input.siteId);
+        if (site === null) {
+          return { kind: "missing" } as const;
+        }
+        if (site.lifecycle_status === "expired") {
+          return { kind: "expired" } as const;
+        }
+        if (site.is_system === 1 && !input.trustedSystemMutation) {
           return {
-            kind: "updated",
-            site: this.#requireDetail(input.siteId),
+            kind: "system",
+            activeDeploymentId: site.active_deployment_id,
           } as const;
-        })
-        .immediate();
+        }
+        if (
+          !input.force &&
+          site.active_deployment_id !== input.expectedActiveDeploymentId
+        ) {
+          return {
+            kind: "conflict",
+            actualActiveDeploymentId: site.active_deployment_id,
+          } as const;
+        }
+
+        const nextVersion = this.#nextVersionStatement.get(input.siteId)!;
+        this.#insertDeployment(input, nextVersion.next_version);
+        const activityAt = latestTimestamp(
+          site.last_activity_at,
+          input.updatedAt,
+        );
+        const updatedAt = latestTimestamp(site.updated_at, input.updatedAt);
+        this.#activateDeploymentStatement.run(
+          input.deploymentId,
+          updatedAt,
+          input.siteId,
+        );
+        this.#writeActiveRetention(
+          input.siteId,
+          retentionPolicyFromRow(site),
+          activityAt,
+        );
+        this.#auditRepository.insertPreparedSuccess(
+          preparedAudit,
+          JSON.stringify({
+            ...preparedAudit.input.metadata,
+            version: nextVersion.next_version,
+          }),
+        );
+
+        return {
+          kind: "updated",
+          site: this.#requireDetail(input.siteId),
+        } as const;
+      });
     } catch (error: unknown) {
       if (isUniqueConstraint(error, DEPLOYMENT_VERSION_CONSTRAINT)) {
         throw new DeploymentVersionConflictError(input.siteId);
@@ -693,51 +699,49 @@ export class SqliteSiteRepository implements SiteRepository {
         "Rollback Audit metadata does not match the mutation",
       );
     }
-    return this.#database
-      .transaction(() => {
-        const site = this.#findMutationSite(siteId);
-        if (site === null) {
-          return { kind: "missing" } as const;
-        }
-        if (site.is_system === 1) {
-          return {
-            kind: "system",
-            activeDeploymentId: site.active_deployment_id,
-          } as const;
-        }
-        if (site.lifecycle_status === "expired") {
-          return { kind: "expired" } as const;
-        }
-        if (
-          this.#deploymentBelongsToSiteStatement.get(siteId, deploymentId) ===
-          undefined
-        ) {
-          return { kind: "missing" } as const;
-        }
+    return this.#immediate("rollbackDeployment", () => {
+      const site = this.#findMutationSite(siteId);
+      if (site === null) {
+        return { kind: "missing" } as const;
+      }
+      if (site.is_system === 1) {
+        return {
+          kind: "system",
+          activeDeploymentId: site.active_deployment_id,
+        } as const;
+      }
+      if (site.lifecycle_status === "expired") {
+        return { kind: "expired" } as const;
+      }
+      if (
+        this.#deploymentBelongsToSiteStatement.get(siteId, deploymentId) ===
+        undefined
+      ) {
+        return { kind: "missing" } as const;
+      }
 
-        const activityAt = latestTimestamp(site.last_activity_at, updatedAt);
-        const nextUpdatedAt = latestTimestamp(site.updated_at, updatedAt);
-        this.#activateDeploymentStatement.run(
-          deploymentId,
-          nextUpdatedAt,
-          siteId,
-        );
-        this.#writeActiveRetention(
-          siteId,
-          retentionPolicyFromRow(site),
-          activityAt,
-        );
-        this.#auditRepository.insertPreparedSuccess(
-          preparedAudit,
-          JSON.stringify({
-            ...preparedAudit.input.metadata,
-            expectedActiveDeploymentId: site.active_deployment_id,
-            actualActiveDeploymentId: deploymentId,
-          }),
-        );
-        return { kind: "updated", site: this.#requireDetail(siteId) } as const;
-      })
-      .immediate();
+      const activityAt = latestTimestamp(site.last_activity_at, updatedAt);
+      const nextUpdatedAt = latestTimestamp(site.updated_at, updatedAt);
+      this.#activateDeploymentStatement.run(
+        deploymentId,
+        nextUpdatedAt,
+        siteId,
+      );
+      this.#writeActiveRetention(
+        siteId,
+        retentionPolicyFromRow(site),
+        activityAt,
+      );
+      this.#auditRepository.insertPreparedSuccess(
+        preparedAudit,
+        JSON.stringify({
+          ...preparedAudit.input.metadata,
+          expectedActiveDeploymentId: site.active_deployment_id,
+          actualActiveDeploymentId: deploymentId,
+        }),
+      );
+      return { kind: "updated", site: this.#requireDetail(siteId) } as const;
+    });
   }
 
   public recordArtifactAccess(input: {
@@ -747,27 +751,25 @@ export class SqliteSiteRepository implements SiteRepository {
   }): boolean {
     const accessedAt = utcDateTimeSchema.parse(input.accessedAt);
 
-    return this.#database
-      .transaction(() => {
-        const site = this.#findMutationSite(input.siteId);
-        if (
-          site === null ||
-          site.lifecycle_status !== "active" ||
-          site.active_deployment_id !== input.expectedDeploymentId
-        ) {
-          return false;
-        }
+    return this.#immediate("recordArtifactAccess", () => {
+      const site = this.#findMutationSite(input.siteId);
+      if (
+        site === null ||
+        site.lifecycle_status !== "active" ||
+        site.active_deployment_id !== input.expectedDeploymentId
+      ) {
+        return false;
+      }
 
-        const activityAt = latestTimestamp(site.last_activity_at, accessedAt);
-        const policy = retentionPolicyFromRow(site);
-        const result = this.#touchRetentionStatement.run(
-          activityAt,
-          calculateExpiresAt(activityAt, policy),
-          input.siteId,
-        );
-        return result.changes === 1;
-      })
-      .immediate();
+      const activityAt = latestTimestamp(site.last_activity_at, accessedAt);
+      const policy = retentionPolicyFromRow(site);
+      const result = this.#touchRetentionStatement.run(
+        activityAt,
+        calculateExpiresAt(activityAt, policy),
+        input.siteId,
+      );
+      return result.changes === 1;
+    });
   }
 
   public updateRetention(
@@ -794,37 +796,35 @@ export class SqliteSiteRepository implements SiteRepository {
         "Retention Audit metadata does not match the mutation",
       );
     }
-    return this.#database
-      .transaction(() => {
-        const site = this.#findMutationSite(input.siteId);
-        if (site === null) {
-          return { kind: "missing" } as const;
-        }
-        if (site.is_system === 1) {
-          return {
-            kind: "system",
-            activeDeploymentId: site.active_deployment_id,
-          } as const;
-        }
-        if (site.lifecycle_status === "expired") {
-          return { kind: "expired" } as const;
-        }
-
-        const activityAt = latestTimestamp(
-          site.last_activity_at,
-          requestedActivityAt,
-        );
-        const updatedAt = latestTimestamp(site.updated_at, requestedActivityAt);
-        this.#updateSiteTimestampStatement.run(updatedAt, input.siteId);
-        this.#writeActiveRetention(input.siteId, policy, activityAt);
-        this.#auditRepository.insertPreparedSuccess(preparedAudit);
-
+    return this.#immediate("updateRetention", () => {
+      const site = this.#findMutationSite(input.siteId);
+      if (site === null) {
+        return { kind: "missing" } as const;
+      }
+      if (site.is_system === 1) {
         return {
-          kind: "updated",
-          site: this.#requireDetail(input.siteId),
+          kind: "system",
+          activeDeploymentId: site.active_deployment_id,
         } as const;
-      })
-      .immediate();
+      }
+      if (site.lifecycle_status === "expired") {
+        return { kind: "expired" } as const;
+      }
+
+      const activityAt = latestTimestamp(
+        site.last_activity_at,
+        requestedActivityAt,
+      );
+      const updatedAt = latestTimestamp(site.updated_at, requestedActivityAt);
+      this.#updateSiteTimestampStatement.run(updatedAt, input.siteId);
+      this.#writeActiveRetention(input.siteId, policy, activityAt);
+      this.#auditRepository.insertPreparedSuccess(preparedAudit);
+
+      return {
+        kind: "updated",
+        site: this.#requireDetail(input.siteId),
+      } as const;
+    });
   }
 
   public restore(
@@ -835,46 +835,44 @@ export class SqliteSiteRepository implements SiteRepository {
     const preparedAudit = this.#prepareAudit(audit, "site.restored", siteId);
     const requestedRestoreAt = utcDateTimeSchema.parse(restoredAt);
 
-    return this.#database
-      .transaction(() => {
-        const site = this.#findMutationSite(siteId);
-        if (site === null) {
-          return { kind: "missing" } as const;
-        }
-        if (site.is_system === 1) {
-          return {
-            kind: "system",
-            activeDeploymentId: site.active_deployment_id,
-          } as const;
-        }
-        if (site.lifecycle_status === "active") {
-          return { kind: "active" } as const;
-        }
-        if (site.purge_after <= requestedRestoreAt) {
-          return { kind: "graceElapsed" } as const;
-        }
-        const activityAt = latestTimestamp(
-          site.last_activity_at,
-          requestedRestoreAt,
-        );
-        const updatedAt = latestTimestamp(site.updated_at, requestedRestoreAt);
-        this.#updateSiteTimestampStatement.run(updatedAt, siteId);
-        this.#writeActiveRetention(
-          siteId,
-          retentionPolicyFromRow(site),
-          activityAt,
-        );
-        this.#auditRepository.insertPreparedSuccess(
-          preparedAudit,
-          JSON.stringify({
-            ...preparedAudit.input.metadata,
-            retentionDays: site.retention_days,
-          }),
-        );
+    return this.#immediate("restoreSite", () => {
+      const site = this.#findMutationSite(siteId);
+      if (site === null) {
+        return { kind: "missing" } as const;
+      }
+      if (site.is_system === 1) {
+        return {
+          kind: "system",
+          activeDeploymentId: site.active_deployment_id,
+        } as const;
+      }
+      if (site.lifecycle_status === "active") {
+        return { kind: "active" } as const;
+      }
+      if (site.purge_after <= requestedRestoreAt) {
+        return { kind: "graceElapsed" } as const;
+      }
+      const activityAt = latestTimestamp(
+        site.last_activity_at,
+        requestedRestoreAt,
+      );
+      const updatedAt = latestTimestamp(site.updated_at, requestedRestoreAt);
+      this.#updateSiteTimestampStatement.run(updatedAt, siteId);
+      this.#writeActiveRetention(
+        siteId,
+        retentionPolicyFromRow(site),
+        activityAt,
+      );
+      this.#auditRepository.insertPreparedSuccess(
+        preparedAudit,
+        JSON.stringify({
+          ...preparedAudit.input.metadata,
+          retentionDays: site.retention_days,
+        }),
+      );
 
-        return { kind: "restored", site: this.#requireDetail(siteId) } as const;
-      })
-      .immediate();
+      return { kind: "restored", site: this.#requireDetail(siteId) } as const;
+    });
   }
 
   public expireDueSites(input: {
@@ -902,24 +900,22 @@ export class SqliteSiteRepository implements SiteRepository {
       }),
     }));
 
-    return this.#database
-      .transaction(() => {
-        let changes = 0;
-        for (const candidate of prepared) {
-          const result = this.#expireDueSiteStatement.run(
-            validExpiredAt,
-            validPurgeAfter,
-            candidate.siteId,
-            validExpiredAt,
-          );
-          if (result.changes === 1) {
-            this.#auditRepository.insertPreparedSuccess(candidate.audit);
-            changes += 1;
-          }
+    return this.#immediate("expireDueSites", () => {
+      let changes = 0;
+      for (const candidate of prepared) {
+        const result = this.#expireDueSiteStatement.run(
+          validExpiredAt,
+          validPurgeAfter,
+          candidate.siteId,
+          validExpiredAt,
+        );
+        if (result.changes === 1) {
+          this.#auditRepository.insertPreparedSuccess(candidate.audit);
+          changes += 1;
         }
-        return changes;
-      })
-      .immediate();
+      }
+      return changes;
+    });
   }
 
   public listDueExpireCandidates(now: string): ReadonlyArray<{
@@ -960,42 +956,38 @@ export class SqliteSiteRepository implements SiteRepository {
     );
     const now = utcDateTimeSchema.parse(input.now);
 
-    return this.#database
-      .transaction(() => {
-        const candidate = this.#findDuePurgeCandidateStatement.get(
-          input.siteId,
-          expectedPurgeAfter,
-          now,
-        );
-        if (candidate === undefined) {
-          return false;
-        }
+    return this.#immediate("purgeSite", () => {
+      const candidate = this.#findDuePurgeCandidateStatement.get(
+        input.siteId,
+        expectedPurgeAfter,
+        now,
+      );
+      if (candidate === undefined) {
+        return false;
+      }
 
-        const deleted =
-          this.#deleteSiteStatement.run(candidate.site_id).changes === 1;
-        if (deleted) this.#auditRepository.insertPreparedSuccess(preparedAudit);
-        return deleted;
-      })
-      .immediate();
+      const deleted =
+        this.#deleteSiteStatement.run(candidate.site_id).changes === 1;
+      if (deleted) this.#auditRepository.insertPreparedSuccess(preparedAudit);
+      return deleted;
+    });
   }
 
   public delete(siteId: string, audit: AuditSuccessInput): DeleteSiteResult {
     const preparedAudit = this.#prepareAudit(audit, "site.deleted", siteId);
-    return this.#database
-      .transaction(() => {
-        const site = this.#findMutationSite(siteId);
-        if (site === null) {
-          return { kind: "missing" } as const;
-        }
-        if (site.is_system === 1) {
-          return { kind: "system", isSystem: true } as const;
-        }
+    return this.#immediate("deleteSite", () => {
+      const site = this.#findMutationSite(siteId);
+      if (site === null) {
+        return { kind: "missing" } as const;
+      }
+      if (site.is_system === 1) {
+        return { kind: "system", isSystem: true } as const;
+      }
 
-        this.#deleteSiteStatement.run(siteId);
-        this.#auditRepository.insertPreparedSuccess(preparedAudit);
-        return { kind: "deleted" } as const;
-      })
-      .immediate();
+      this.#deleteSiteStatement.run(siteId);
+      this.#auditRepository.insertPreparedSuccess(preparedAudit);
+      return { kind: "deleted" } as const;
+    });
   }
 
   public listReferencedDeploymentKeys(): ReadonlySet<string> {
@@ -1004,6 +996,28 @@ export class SqliteSiteRepository implements SiteRepository {
         .all()
         .map((row) => deploymentKey(row.site_id, row.deployment_id)),
     );
+  }
+
+  #immediate<T>(operation: import("../observability/metrics.js").SqliteOperation, work: () => T): T {
+    const startedAt = performance.now();
+    try {
+      const result = this.#database.transaction(work).immediate();
+      this.#metrics.sqliteTransactionCompleted({
+        operation,
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+        busy: false,
+      });
+      return result;
+    } catch (error: unknown) {
+      this.#metrics.sqliteTransactionCompleted({
+        operation,
+        outcome: "failed",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+        busy: isSqliteBusy(error),
+      });
+      throw error;
+    }
   }
 
   #findMutationSite(
@@ -1163,5 +1177,12 @@ function isUniqueConstraint(error: unknown, columnNames: string): boolean {
     error instanceof Database.SqliteError &&
     error.code === SQLITE_CONSTRAINT_UNIQUE &&
     error.message.includes(columnNames)
+  );
+}
+
+function isSqliteBusy(error: unknown): boolean {
+  return (
+    error instanceof Database.SqliteError &&
+    (error.code === "SQLITE_BUSY" || error.code === "SQLITE_LOCKED")
   );
 }

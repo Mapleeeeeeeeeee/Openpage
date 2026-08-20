@@ -34,6 +34,8 @@ describe("loadConfig", () => {
       defaultSiteRetentionDays: DEFAULT_SITE_RETENTION_DAYS,
       retentionSweepIntervalSeconds: 60,
       auditRetentionDays: 90,
+      metricsEnabled: false,
+      metricsPort: 9_464,
     });
   });
 
@@ -75,6 +77,30 @@ describe("loadConfig", () => {
       }
     },
   );
+
+  it.each(["TRUE", "1", "yes", "", " false "])(
+    "rejects non-canonical METRICS_ENABLED=%j",
+    (value) => {
+      expect(() => loadConfig({ METRICS_ENABLED: value })).toThrow(ZodError);
+    },
+  );
+
+  it("enables metrics only for the exact true value and validates listener port ownership", () => {
+    expect(loadConfig({ METRICS_ENABLED: "true" })).toMatchObject({
+      metricsEnabled: true,
+      metricsPort: 9_464,
+    });
+    expect(() =>
+      loadConfig({
+        METRICS_ENABLED: "true",
+        MANAGEMENT_PORT: "9464",
+      }),
+    ).toThrow(ZodError);
+    expect(
+      loadConfig({ METRICS_ENABLED: "false", MANAGEMENT_PORT: "9464" })
+        .metricsEnabled,
+    ).toBe(false);
+  });
 
   it.each([
     [String(MIN_SITE_RETENTION_DAYS), "1", MIN_SITE_RETENTION_DAYS, 1],

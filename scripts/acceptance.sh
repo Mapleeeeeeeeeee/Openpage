@@ -393,3 +393,4 @@ escaped_path="$(find "$temporary_directory" -name "$escape_filename" -print -qui
 [[ -z "$escaped_path" ]] || fail "unsafe ZIP left escaped file '$escaped_path'"
 
 echo "Acceptance passed: publishing lifecycle, retention policy/access, restore guard, nested asset, and unsafe ZIP"
+bash "$workspace_directory/scripts/observability-acceptance.sh"

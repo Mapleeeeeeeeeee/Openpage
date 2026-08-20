@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
+import { get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -13,6 +14,7 @@ import {
   type ArtifactControllerDependencies,
 } from "../../src/controllers/artifact-controller.js";
 import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
+import { ApplicationMetrics } from "../../src/observability/metrics.js";
 import {
   createRequestObserver,
   type RequestObserver,
@@ -228,6 +230,83 @@ describe("artifact server", () => {
     );
     expect(openStreamCalls).toBe(1);
     expect(accessRepository.lastActivityAt).toBe(FIRST_ACCESS_TIME);
+  });
+
+  it("counts body chunks actually emitted for GET, keeps HEAD at zero, and stops below size on abort", async () => {
+    const metrics = new ApplicationMetrics();
+    const chunk = Buffer.alloc(1_024, 7);
+    const size = chunk.length * 10;
+    let partialMode = false;
+    let releaseNextChunk!: () => void;
+    const nextChunkBarrier = new Promise<void>((resolve) => {
+      releaseNextChunk = resolve;
+    });
+    const reader: ArtifactReader = {
+      read: async () => ({
+        openStream: () =>
+          Readable.from(
+            (async function* () {
+              for (let index = 0; index < 10; index += 1) {
+                yield chunk;
+                if (partialMode && index === 0) await nextChunkBarrier;
+              }
+            })(),
+          ),
+        size,
+        mtimeMs: 0,
+        contentType: "text/html; charset=utf-8",
+        etag: '"counted-stream"',
+      }),
+    };
+    const observer = createRequestObserver({
+      logger: { write() {} },
+      contextStore: new AsyncOperationContextStore(),
+      operationForRequest: artifactOperationForRequest,
+      roots: { appRoot: process.cwd() },
+      plane: "artifact",
+      metrics,
+    });
+    const server = createServer(reader, {}, observer);
+    const address = await server.listen({ host: "127.0.0.1", port: 0 });
+
+    const complete = await fetch(new URL("/s/demo/file.html", address));
+    expect((await complete.arrayBuffer()).byteLength).toBe(size);
+    const afterGet = metricValue(
+      await metrics.registry.metrics(),
+      'page_artifact_bytes_served_total{method="GET"}',
+    );
+    expect(afterGet).toBe(size);
+
+    const head = await fetch(new URL("/s/demo/file.html", address), {
+      method: "HEAD",
+    });
+    expect(await head.text()).toBe("");
+    expect(
+      metricValue(
+        await metrics.registry.metrics(),
+        'page_artifact_bytes_served_total{method="GET"}',
+      ),
+    ).toBe(size);
+
+    partialMode = true;
+    let clientReceivedBytes = 0;
+    await new Promise<void>((resolve, reject) => {
+      const request = httpGet(new URL("/s/demo/file.html", address), (response) => {
+        response.once("data", (received: Buffer) => {
+          clientReceivedBytes += received.length;
+          response.destroy();
+          resolve();
+        });
+      });
+      request.once("error", reject);
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const afterAbort = metricValue(
+      await metrics.registry.metrics(),
+      'page_artifact_bytes_served_total{method="GET"}',
+    );
+    expect(afterAbort - size).toBe(clientReceivedBytes);
+    releaseNextChunk();
   });
 
   it("changes ETag when the active deployment changes even for identical file metadata", async () => {
@@ -571,6 +650,12 @@ describe("artifact server", () => {
     );
   }
 });
+
+function metricValue(exposition: string, series: string): number {
+  const line = exposition.split("\n").find((candidate) => candidate.startsWith(`${series} `));
+  if (line === undefined) throw new Error(`Missing metric series ${series}`);
+  return Number(line.slice(series.length + 1));
+}
 
 class TestAccessRepository {
   isActive = true;

@@ -39,6 +39,10 @@ import { z } from "zod";
 
 import { DomainError } from "../domain/errors.js";
 import type { RequestObserver } from "../observability/request-observer.js";
+import {
+  parseManagementHttpOperation,
+  type ManagementHttpOperation,
+} from "../observability/metrics.js";
 import type { PublishingService } from "../services/publishing-service.js";
 import type { SiteQueryService } from "../services/site-query-service.js";
 import type { AuditQueryService } from "../services/audit-query-service.js";
@@ -115,9 +119,11 @@ export async function registerSiteController(
   });
 }
 
-export function managementOperationForRequest(request: FastifyRequest): string {
+export function managementOperationForRequest(request: FastifyRequest): ManagementHttpOperation {
   const operationId = request.routeOptions.config.managementOperationId;
-  return typeof operationId === "string" ? operationId : "managementFrontend";
+  return typeof operationId === "string"
+    ? parseManagementHttpOperation(operationId)
+    : "managementFrontend";
 }
 
 async function registerManagementApiRoutes(

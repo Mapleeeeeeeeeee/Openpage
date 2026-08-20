@@ -18,10 +18,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createApplication,
   createApplicationResources,
+  isCloseDrivenStartupError,
   managementMultipartStagingDirectory,
   type ApplicationPaths,
 } from "./app.js";
-import { ApplicationStartupCancelledError } from "./application-lifecycle-error.js";
+import {
+  ApplicationLifecycleError,
+  ApplicationStartupCancelledError,
+} from "./application-lifecycle-error.js";
+import type { ProcessSamplerAdapters } from "./observability/process-sampler.js";
 import { loadConfig } from "./config.js";
 import type { ServiceClock } from "./domain/models.js";
 import type { SchedulerTimer } from "./services/retention-scheduler.js";
@@ -42,6 +47,18 @@ afterEach(async () => {
 });
 
 describe("runtime composition", () => {
+  it("does not allocate a registry, sampler, or metrics listener while metrics are disabled", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const application = await createApplication(fixture.config, fixture.paths);
+    try {
+      expect(application.applicationMetrics).toBeNull();
+      expect(application.processSampler).toBeNull();
+      expect(application.metricsServer).toBeNull();
+    } finally {
+      await application.close();
+    }
+  });
+
   it("stages management uploads outside the reconciled data directory", async () => {
     const fixture = await createFixture();
     const stagingDirectory = managementMultipartStagingDirectory();
@@ -653,7 +670,381 @@ describe("runtime composition", () => {
     }
   });
 
-  it("stops and awaits a periodic sweep before closing listeners and the database", async () => {
+  it("reverses all startup resources when the metrics listener port is occupied", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const occupiedListener = createTcpServer();
+    await new Promise<void>((resolve, reject) => {
+      occupiedListener.once("error", reject);
+      occupiedListener.listen(0, "127.0.0.1", resolve);
+    });
+    const occupiedAddress = occupiedListener.address();
+    if (occupiedAddress === null || typeof occupiedAddress === "string") {
+      throw new Error("Expected an occupied metrics listener");
+    }
+    const timer = new ManualSchedulerTimer();
+    const application = await createApplication(
+      {
+        ...fixture.config,
+        metricsEnabled: true,
+        metricsPort: occupiedAddress.port,
+      },
+      fixture.paths,
+      { retentionTimer: timer },
+    );
+    try {
+      await expect(application.start()).rejects.toMatchObject({
+        code: "EADDRINUSE",
+      });
+      expect(application.managementServer.server.listening).toBe(false);
+      expect(application.artifactServer.server.listening).toBe(false);
+      expect(timer.activeIntervals).toBe(0);
+      expect(application.database.open).toBe(false);
+      await expect(application.close()).resolves.toBeUndefined();
+      await expect(application.close()).resolves.toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        occupiedListener.close((error) =>
+          error === undefined ? resolve() : reject(error),
+        );
+      });
+    }
+  });
+
+  it("binds metrics before starting the sampler and reverses listeners when sampler start fails", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const metricsPort = await reservePort();
+    const samplerFailure = new Error("injected sampler start failure");
+    const adapters: ProcessSamplerAdapters = {
+      monotonicMicroseconds: () => 0,
+      cpuUsage: () => ({ user: 0, system: 0 }),
+      memoryUsage: () => ({ rss: 1, heapUsed: 1 }),
+      uptime: () => 0,
+      timer: { setInterval: () => 1, clearInterval() {} },
+      eventLoopDelay: {
+        enable: () => {
+          throw samplerFailure;
+        },
+        disable() {},
+        reset() {},
+        mean: 0,
+        percentile: () => 0,
+      },
+    };
+    const application = await createApplication(
+      { ...fixture.config, metricsEnabled: true, metricsPort },
+      fixture.paths,
+      { processSamplerAdapters: adapters },
+    );
+
+    await expect(application.start()).rejects.toBe(samplerFailure);
+    expect(application.managementServer.server.listening).toBe(false);
+    expect(application.artifactServer.server.listening).toBe(false);
+    expect(application.database.open).toBe(false);
+    const rebound = createTcpServer();
+    await new Promise<void>((resolve, reject) =>
+      rebound.listen(metricsPort, "127.0.0.1", resolve).once("error", reject),
+    );
+    await new Promise<void>((resolve, reject) =>
+      rebound.close((error) => (error === undefined ? resolve() : reject(error))),
+    );
+  });
+
+  it.each([
+    "audit scheduler",
+    "retention scheduler",
+    "artifact bind",
+    "management bind",
+    "metrics bind",
+  ] as const)(
+    "cancels with the typed error when close arrives during %s",
+    async (boundary) => {
+      const fixture = await createFixture({ useEphemeralPorts: true });
+      const metricsPort = await reservePort();
+      const application = await createApplication(
+        {
+          ...fixture.config,
+          metricsEnabled: true,
+          metricsPort,
+        },
+        fixture.paths,
+      );
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      let samplerStarts = 0;
+      const originalSamplerStart = application.processSampler!.start.bind(
+        application.processSampler,
+      );
+      application.processSampler!.start = () => {
+        samplerStarts += 1;
+        originalSamplerStart();
+      };
+      if (boundary === "audit scheduler") {
+        const original = application.auditCleanupScheduler.start.bind(
+          application.auditCleanupScheduler,
+        );
+        application.auditCleanupScheduler.start = async () => {
+          await original();
+          entered.resolve();
+          await release.promise;
+        };
+      } else if (boundary === "retention scheduler") {
+        const original = application.retentionScheduler.start.bind(
+          application.retentionScheduler,
+        );
+        application.retentionScheduler.start = async () => {
+          await original();
+          entered.resolve();
+          await release.promise;
+        };
+      } else if (boundary === "artifact bind") {
+        const original = application.artifactServer.listen.bind(
+          application.artifactServer,
+        );
+        application.artifactServer.listen = async (options) => {
+          const address = await original(options);
+          entered.resolve();
+          await release.promise;
+          return address;
+        };
+      } else if (boundary === "management bind") {
+        const original = application.managementServer.listen.bind(
+          application.managementServer,
+        );
+        application.managementServer.listen = async (options) => {
+          const address = await original(options);
+          entered.resolve();
+          await release.promise;
+          return address;
+        };
+      } else {
+        const original = application.metricsServer!.start.bind(
+          application.metricsServer,
+        );
+        application.metricsServer!.start = async () => {
+          await original();
+          entered.resolve();
+          await release.promise;
+        };
+      }
+
+      const starting = application.start();
+      await entered.promise;
+      const closing = application.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      release.resolve();
+      await expect(starting).rejects.toBeInstanceOf(
+        ApplicationStartupCancelledError,
+      );
+      await expect(closing).resolves.toBeUndefined();
+      expect(samplerStarts).toBe(0);
+      expect(application.managementServer.server.listening).toBe(false);
+      expect(application.artifactServer.server.listening).toBe(false);
+      expect(application.database.open).toBe(false);
+      const rebound = createTcpServer();
+      await new Promise<void>((resolve, reject) =>
+        rebound
+          .listen(metricsPort, "127.0.0.1", resolve)
+          .once("error", reject),
+      );
+      await new Promise<void>((resolve) => rebound.close(() => resolve()));
+    },
+  );
+
+  it("cancels with the typed error when close is requested during sampler start", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const application = await createApplication(
+      {
+        ...fixture.config,
+        metricsEnabled: true,
+        metricsPort: await reservePort(),
+      },
+      fixture.paths,
+    );
+    const original = application.processSampler!.start.bind(
+      application.processSampler,
+    );
+    let closing: Promise<void> | null = null;
+    application.processSampler!.start = () => {
+      original();
+      closing = application.close();
+    };
+
+    await expect(application.start()).rejects.toBeInstanceOf(
+      ApplicationStartupCancelledError,
+    );
+    if (closing === null) throw new Error("Expected close during sampler start");
+    await expect(closing).resolves.toBeUndefined();
+    expect(application.database.open).toBe(false);
+  });
+
+  it.each(["artifact", "management", "metrics"] as const)(
+    "maps only the known close-before-%s-bind failure to typed cancellation",
+    async (boundary) => {
+      const fixture = await createFixture({ useEphemeralPorts: true });
+      const metricsPort = await reservePort();
+      const application = await createApplication(
+        { ...fixture.config, metricsEnabled: true, metricsPort },
+        fixture.paths,
+      );
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      let samplerStarts = 0;
+      const samplerStart = application.processSampler!.start.bind(
+        application.processSampler,
+      );
+      application.processSampler!.start = () => {
+        samplerStarts += 1;
+        samplerStart();
+      };
+      if (boundary === "artifact") {
+        const original = application.artifactServer.listen.bind(
+          application.artifactServer,
+        );
+        application.artifactServer.listen = async (options) => {
+          entered.resolve();
+          await release.promise;
+          return await original(options);
+        };
+      } else if (boundary === "management") {
+        const original = application.managementServer.listen.bind(
+          application.managementServer,
+        );
+        application.managementServer.listen = async (options) => {
+          entered.resolve();
+          await release.promise;
+          return await original(options);
+        };
+      } else {
+        const original = application.metricsServer!.start.bind(
+          application.metricsServer,
+        );
+        application.metricsServer!.start = async () => {
+          entered.resolve();
+          await release.promise;
+          await original();
+        };
+      }
+
+      const starting = application.start();
+      await entered.promise;
+      const closing = application.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      release.resolve();
+      const error = await starting.catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(ApplicationStartupCancelledError);
+      if (boundary === "metrics") {
+        expect((error as ApplicationStartupCancelledError).cause).toMatchObject(
+          { name: "MetricsServerClosedError" },
+        );
+      }
+      await closing;
+      expect(samplerStarts).toBe(0);
+      expect(application.managementServer.server.listening).toBe(false);
+      expect(application.artifactServer.server.listening).toBe(false);
+      expect(application.database.open).toBe(false);
+      const rebound = createTcpServer();
+      await new Promise<void>((resolve, reject) =>
+        rebound.listen(metricsPort, "127.0.0.1", resolve).once("error", reject),
+      );
+      await new Promise<void>((resolve) => rebound.close(() => resolve()));
+    },
+  );
+
+  it("recognizes only typed or stable-code close-driven startup failures", () => {
+    expect(
+      isCloseDrivenStartupError(
+        Object.assign(new Error("fastify closed"), {
+          code: "FST_ERR_REOPENED_CLOSE_SERVER",
+        }),
+      ),
+    ).toBe(true);
+    expect(isCloseDrivenStartupError(new Error("Application was closed during startup"))).toBe(false);
+  });
+
+  it("collects every shutdown failure once for concurrent idempotent close calls", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const application = await createApplication(fixture.config, fixture.paths);
+    const managementFailure = new Error("management close failed");
+    const artifactFailure = new Error("artifact close failed");
+    application.managementServer.close = async () => {
+      throw managementFailure;
+    };
+    application.artifactServer.close = async () => {
+      throw artifactFailure;
+    };
+
+    const results = await Promise.allSettled([
+      application.close(),
+      application.close(),
+    ]);
+    for (const result of results) {
+      expect(result.status).toBe("rejected");
+      if (result.status === "rejected") {
+        expect(result.reason).toBeInstanceOf(ApplicationLifecycleError);
+        expect((result.reason as ApplicationLifecycleError).errors).toEqual([
+          managementFailure,
+          artifactFailure,
+        ]);
+      }
+    }
+    expect(application.database.open).toBe(false);
+  });
+
+  it("initiates all three listener closes before scheduler drain and keeps the database alive", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const application = await createApplication(
+      {
+        ...fixture.config,
+        metricsEnabled: true,
+        metricsPort: await reservePort(),
+      },
+      fixture.paths,
+    );
+    await application.start();
+    const invocations: string[] = [];
+    const originalManagementClose = application.managementServer.close.bind(
+      application.managementServer,
+    );
+    const originalArtifactClose = application.artifactServer.close.bind(
+      application.artifactServer,
+    );
+    const originalMetricsClose = application.metricsServer?.close.bind(
+      application.metricsServer,
+    );
+    if (originalMetricsClose === undefined) throw new Error("Expected metrics");
+    application.managementServer.close = async () => {
+      invocations.push("management");
+      await originalManagementClose();
+    };
+    application.artifactServer.close = async () => {
+      invocations.push("artifact");
+      await originalArtifactClose();
+    };
+    application.metricsServer!.close = async () => {
+      invocations.push("metrics");
+      await originalMetricsClose();
+    };
+    const releaseScheduler = deferred<void>();
+    const schedulerStopStarted = deferred<void>();
+    const originalRetentionStop = application.retentionScheduler.stop.bind(
+      application.retentionScheduler,
+    );
+    application.retentionScheduler.stop = async () => {
+      schedulerStopStarted.resolve();
+      await releaseScheduler.promise;
+      await originalRetentionStop();
+    };
+
+    const closing = application.close();
+    expect(invocations).toEqual(["management", "artifact", "metrics"]);
+    await schedulerStopStarted.promise;
+    expect(application.database.open).toBe(true);
+    releaseScheduler.resolve();
+    await closing;
+    expect(application.database.open).toBe(false);
+  });
+
+  it("stops accepting requests before awaiting a periodic sweep and closes the database last", async () => {
     const fixture = await createFixture({ useEphemeralPorts: true });
     const timer = new ManualSchedulerTimer();
     const periodicSweepStarted = deferred<void>();
@@ -688,13 +1079,11 @@ describe("runtime composition", () => {
     const closing = application.close().then(() => {
       closeFinished = true;
     });
-    await flushPromiseHandlers();
-
-    expect(timer.activeIntervals).toBe(0);
+    await vi.waitFor(() => expect(timer.activeIntervals).toBe(0));
     expect(closeFinished).toBe(false);
     expect(application.database.open).toBe(true);
-    expect(application.managementServer.server.listening).toBe(true);
-    expect(application.artifactServer.server.listening).toBe(true);
+    expect(application.managementServer.server.listening).toBe(false);
+    expect(application.artifactServer.server.listening).toBe(false);
 
     timer.fire();
     expect(sweepCount).toBe(2);
@@ -889,6 +1278,21 @@ function requiredArrayItem<T>(values: T[], index: number, label: string): T {
     throw new Error(`Expected ${label}`);
   }
   return value;
+}
+
+async function reservePort(): Promise<number> {
+  const server = createTcpServer();
+  await new Promise<void>((resolve, reject) =>
+    server.listen(0, "127.0.0.1", resolve).once("error", reject),
+  );
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("Expected a TCP port");
+  }
+  await new Promise<void>((resolve, reject) =>
+    server.close((error) => (error === undefined ? resolve() : reject(error))),
+  );
+  return address.port;
 }
 
 function deferred<T>(): {

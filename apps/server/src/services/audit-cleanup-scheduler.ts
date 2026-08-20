@@ -1,4 +1,9 @@
 import type { SqliteAuditRepository } from "../repositories/audit-repository.js";
+import { performance } from "node:perf_hooks";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../observability/metrics.js";
 
 export const AUDIT_CLEANUP_INTERVAL_MS = 30 * 60 * 1_000;
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -25,6 +30,7 @@ export type AuditCleanupSchedulerOptions = {
   timer?: AuditCleanupTimer;
   intervalMilliseconds?: number;
   logger?: AuditCleanupLogger;
+  metrics?: MetricsObserver;
 };
 
 const systemTimer: AuditCleanupTimer = {
@@ -46,6 +52,7 @@ export class AuditCleanupScheduler {
   readonly #timer: AuditCleanupTimer;
   readonly #intervalMilliseconds: number;
   readonly #logger: AuditCleanupLogger;
+  readonly #metrics: MetricsObserver;
   #started = false;
   #stopped = false;
   #queued = false;
@@ -61,6 +68,7 @@ export class AuditCleanupScheduler {
     this.#intervalMilliseconds =
       options.intervalMilliseconds ?? AUDIT_CLEANUP_INTERVAL_MS;
     this.#logger = options.logger ?? noOpLogger;
+    this.#metrics = options.metrics ?? NOOP_METRICS;
   }
 
   public async start(): Promise<void> {
@@ -102,6 +110,8 @@ export class AuditCleanupScheduler {
   }
 
   async #runSafely(): Promise<void> {
+    const startedAt = performance.now();
+    this.#metrics.auditCleanupRunStarted(this.#clock() / 1_000);
     try {
       const now = this.#clock();
       this.#repository.expireSnapshotLeases(now);
@@ -109,6 +119,7 @@ export class AuditCleanupScheduler {
         now - this.#retentionDays * DAY_MS,
         now,
       );
+      this.#metrics.auditCleanupPending(true);
       if (decision.kind === "waiting") {
         this.#scheduleExpiry(decision.nextExpiryAt);
         return;
@@ -116,11 +127,29 @@ export class AuditCleanupScheduler {
       this.#clearExpiry();
       const result = this.#repository.completeCleanup(this.#clock());
       if (result.kind === "waiting") {
+        this.#metrics.auditCleanupPending(true);
         this.#scheduleExpiry(result.nextExpiryAt);
       } else if (result.kind === "completed") {
+        this.#metrics.auditCleanupPending(false);
+        this.#metrics.auditCleanupCompleted({
+          outcome: "succeeded",
+          durationSeconds: (performance.now() - startedAt) / 1_000,
+          deletedCount: result.deletedCount,
+        });
+        this.#metrics.auditCleanupRunSucceeded(this.#clock() / 1_000);
         this.#logger.completed(result.deletedCount);
+      } else {
+        this.#metrics.auditCleanupPending(false);
+        this.#metrics.auditCleanupRunSucceeded(this.#clock() / 1_000);
       }
     } catch (error: unknown) {
+      this.#metrics.auditCleanupCompleted({
+        outcome: "failed",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+        deletedCount: 0,
+      });
+      this.#metrics.auditCleanupRunFailed();
+      this.#metrics.cleanupFailed("audit", "cleanup");
       this.#logger.failed(error);
     }
   }

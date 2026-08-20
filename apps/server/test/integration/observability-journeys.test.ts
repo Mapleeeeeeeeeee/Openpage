@@ -12,6 +12,7 @@ import {
 } from "../../src/controllers/site-controller.js";
 import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
 import { createRequestObserver } from "../../src/observability/request-observer.js";
+import { ApplicationMetrics } from "../../src/observability/metrics.js";
 import {
   createStructuredLogger,
   emptyMeasurements,
@@ -57,10 +58,12 @@ describe("observability journeys", () => {
       migrationsDirectory,
       migrationClock: () => new Date("2026-08-20T00:00:00.000Z"),
     });
-    const repository = new SqliteSiteRepository(database);
+    const metrics = new ApplicationMetrics();
+    const repository = new SqliteSiteRepository(database, metrics);
     const realStorage = new FilesystemArtifactStorage({
       dataDirectory,
       uploadPolicy: DEFAULT_UPLOAD_POLICY,
+      metrics,
     });
     const privacyMarkers = {
       filename: "private-filename.html",
@@ -86,6 +89,7 @@ describe("observability journeys", () => {
     const rootsForLog = { appRoot: process.cwd(), dataDirectory };
     const mutationCoordinator = new FilesystemDataMutationCoordinator(
       dataDirectory,
+      metrics,
     );
     const queryService = new SiteQueryService(
       repository,
@@ -120,6 +124,7 @@ describe("observability journeys", () => {
           });
         },
       },
+      metrics,
     });
     const retentionService = new SiteRetentionService({
       repository,
@@ -127,6 +132,7 @@ describe("observability journeys", () => {
       queryService,
       mutationCoordinator,
       logger: { warn: () => undefined, error: () => undefined },
+      metrics,
     });
     const server = Fastify({
       logger: false,
@@ -137,6 +143,7 @@ describe("observability journeys", () => {
       contextStore,
       operationForRequest: managementOperationForRequest,
       roots: rootsForLog,
+      metrics,
     });
     observer.register(server);
     await registerSiteController(server, {
@@ -206,6 +213,19 @@ describe("observability journeys", () => {
       expect(responseBody).not.toContain(marker);
       expect(JSON.stringify(events)).not.toContain(marker);
     }
+    const exposition = await metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_http_requests_total{plane="management",operation="createSite",method="POST",status_class="5xx",outcome="failed"} 1',
+    );
+    expect(exposition).toContain(
+      'page_publish_operations_total{source_kind="html",outcome="failed"} 1',
+    );
+    expect(exposition).toContain(
+      'page_storage_failures_total{operation="promote"} 1',
+    );
+    expect(exposition).not.toMatch(
+      /\b(site_id|slug|deployment_id|request_id|filename|url|error)=/u,
+    );
   });
 });
 

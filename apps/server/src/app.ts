@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 
 import proxy from "@fastify/http-proxy";
 import staticFiles from "@fastify/static";
@@ -37,7 +38,10 @@ import { FilesystemArtifactReader } from "./storage/artifact-reader.js";
 import { FilesystemArtifactStorage } from "./storage/artifact-storage.js";
 import type { UploadPolicy } from "./storage/upload-policy.js";
 import type { AppConfig } from "./config.js";
-import { ApplicationStartupCancelledError } from "./application-lifecycle-error.js";
+import {
+  ApplicationLifecycleError,
+  ApplicationStartupCancelledError,
+} from "./application-lifecycle-error.js";
 import {
   AsyncOperationContextStore,
   createSystemOperationContext,
@@ -60,6 +64,19 @@ import {
   type AuditCleanupTimer,
 } from "./services/audit-cleanup-scheduler.js";
 import { AuditQueryService } from "./services/audit-query-service.js";
+import {
+  ApplicationMetrics,
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "./observability/metrics.js";
+import {
+  ProcessSampler,
+  type ProcessSamplerAdapters,
+} from "./observability/process-sampler.js";
+import {
+  MetricsServer,
+  MetricsServerClosedError,
+} from "./observability/metrics-server.js";
 
 export type ApplicationPaths = {
   migrationsDirectory: string;
@@ -78,6 +95,7 @@ export type ApplicationResources = {
   mutationCoordinator: FilesystemDataMutationCoordinator;
   structuredLogger: StructuredLogger;
   operationContextStore: OperationContextStore;
+  metrics: MetricsObserver;
 };
 
 export type Application = ApplicationResources & {
@@ -87,6 +105,9 @@ export type Application = ApplicationResources & {
   retentionScheduler: RetentionScheduler;
   auditCleanupScheduler: AuditCleanupScheduler;
   auditQueryService: AuditQueryService;
+  applicationMetrics: ApplicationMetrics | null;
+  metricsServer: MetricsServer | null;
+  processSampler: ProcessSampler | null;
   start(): Promise<void>;
   close(): Promise<void>;
 };
@@ -99,6 +120,8 @@ export type ApplicationRuntimeAdapters = {
   operationContextStore?: OperationContextStore;
   auditCleanupTimer?: AuditCleanupTimer;
   auditCleanupIntervalMilliseconds?: number;
+  metrics?: MetricsObserver;
+  processSamplerAdapters?: ProcessSamplerAdapters;
 };
 
 const systemClock: ServiceClock = { now: () => new Date() };
@@ -108,7 +131,11 @@ export async function createApplicationResources(
   paths: Pick<ApplicationPaths, "migrationsDirectory">,
   adapters: Pick<
     ApplicationRuntimeAdapters,
-    "clock" | "retentionLogger" | "structuredLogger" | "operationContextStore"
+    | "clock"
+    | "retentionLogger"
+    | "structuredLogger"
+    | "operationContextStore"
+    | "metrics"
   > = {},
 ): Promise<ApplicationResources> {
   const clock = adapters.clock ?? systemClock;
@@ -117,6 +144,7 @@ export async function createApplicationResources(
     adapters.structuredLogger ?? createStructuredLogger();
   const operationContextStore =
     adapters.operationContextStore ?? new AsyncOperationContextStore();
+  const metrics = adapters.metrics ?? NOOP_METRICS;
   const roots = { appRoot, dataDirectory: config.dataDirectory };
   const operationalLogger = createOperationalLegacyLogger(
     structuredLogger,
@@ -133,30 +161,45 @@ export async function createApplicationResources(
   });
 
   try {
-    const repository = new SqliteSiteRepository(database);
-    const auditRepository = new SqliteAuditRepository(database);
+    const repository = new SqliteSiteRepository(database, metrics);
+    const auditRepository = new SqliteAuditRepository(database, metrics);
     const auditAttemptObserver = new AuditAttemptObserver(
       auditRepository,
       structuredLogger,
       roots,
+      metrics,
     );
     const storage = new FilesystemArtifactStorage({
       dataDirectory: config.dataDirectory,
       uploadPolicy: uploadPolicyFromConfig(config),
+      metrics,
     });
     const mutationCoordinator = new FilesystemDataMutationCoordinator(
       config.dataDirectory,
+      metrics,
     );
     await operationContextStore.run(
       createSystemOperationContext("reconcileStorage"),
       async () => {
+        const startedAt = performance.now();
         try {
           await mutationCoordinator.runExclusive(async () => {
             const referencedDeployments =
               repository.listReferencedDeploymentKeys();
             await storage.reconcile(referencedDeployments);
+          }, "reconcileStorage");
+          metrics.storageCompleted({
+            operation: "reconcile",
+            outcome: "succeeded",
+            durationSeconds: (performance.now() - startedAt) / 1_000,
           });
         } catch (error: unknown) {
+          metrics.storageCompleted({
+            operation: "reconcile",
+            outcome: "failed",
+            durationSeconds: (performance.now() - startedAt) / 1_000,
+          });
+          metrics.cleanupFailed("storage", "reconcile");
           writeOperationalFailure(
             structuredLogger,
             operationContextStore,
@@ -187,6 +230,7 @@ export async function createApplicationResources(
       logger: operationalLogger.publishing,
       operationObserver: operationalLogger.publishingOperations,
       operationContextStore,
+      metrics,
       auditAttemptObserver,
     });
     const retentionService = new SiteRetentionService({
@@ -198,6 +242,7 @@ export async function createApplicationResources(
       logger: retentionLogger,
       operationContextStore,
       auditAttemptObserver,
+      metrics,
     });
     return {
       database,
@@ -211,6 +256,7 @@ export async function createApplicationResources(
       mutationCoordinator,
       structuredLogger,
       operationContextStore,
+      metrics,
     };
   } catch (error: unknown) {
     database.close();
@@ -224,6 +270,10 @@ export async function createApplication(
   adapters: ApplicationRuntimeAdapters = {},
 ): Promise<Application> {
   const clock = adapters.clock ?? systemClock;
+  const applicationMetrics = config.metricsEnabled
+    ? new ApplicationMetrics()
+    : null;
+  const metrics = applicationMetrics ?? adapters.metrics ?? NOOP_METRICS;
   const retentionLogger = adapters.retentionLogger;
   const resources = await createApplicationResources(config, paths, {
     clock,
@@ -234,6 +284,7 @@ export async function createApplication(
     ...(adapters.operationContextStore === undefined
       ? {}
       : { operationContextStore: adapters.operationContextStore }),
+    metrics,
   });
   const roots = {
     appRoot: path.resolve(paths.migrationsDirectory, ".."),
@@ -244,12 +295,16 @@ export async function createApplication(
     contextStore: resources.operationContextStore,
     operationForRequest: managementOperationForRequest,
     roots,
+    plane: "management",
+    metrics,
   });
   const artifactObserver = createRequestObserver({
     logger: resources.structuredLogger,
     contextStore: resources.operationContextStore,
     operationForRequest: artifactOperationForRequest,
     roots,
+    plane: "artifact",
+    metrics,
   });
   const artifactReader = new FilesystemArtifactReader(config.dataDirectory);
   const artifactAccessService = new ArtifactAccessService({
@@ -285,6 +340,8 @@ export async function createApplication(
         roots,
       ).retention,
     operationContextStore: resources.operationContextStore,
+    metrics,
+    epochMilliseconds: () => clock.now().getTime(),
     ...(adapters.retentionTimer === undefined
       ? {}
       : { timer: adapters.retentionTimer }),
@@ -339,12 +396,25 @@ export async function createApplication(
         );
       },
     },
+    metrics,
   });
   const auditQueryService = new AuditQueryService(
     resources.auditRepository,
     auditCleanupScheduler,
     () => clock.now().getTime(),
   );
+  const processSampler =
+    applicationMetrics === null
+      ? null
+      : new ProcessSampler(applicationMetrics, {
+          ...(adapters.processSamplerAdapters === undefined
+            ? {}
+            : { adapters: adapters.processSamplerAdapters }),
+        });
+  const metricsServer =
+    applicationMetrics === null
+      ? null
+      : new MetricsServer(applicationMetrics.registry, config.metricsPort);
 
   try {
     await registerSiteController(managementServer, {
@@ -362,13 +432,29 @@ export async function createApplication(
     });
     await registerManagementFrontend(managementServer, config, paths);
   } catch (error: unknown) {
-    await retentionScheduler.stop();
-    await auditCleanupScheduler.stop();
-    await Promise.allSettled([
-      managementServer.close(),
-      artifactServer.close(),
-    ]);
-    resources.database.close();
+    const cleanupErrors: unknown[] = [];
+    for (const cleanup of [
+      () => managementServer.close(),
+      () => artifactServer.close(),
+      () => retentionScheduler.stop(),
+      () => auditCleanupScheduler.stop(),
+      () => processSampler?.stop(),
+      () => metricsServer?.close(),
+      () => resources.database.close(),
+    ]) {
+      try {
+        await cleanup();
+      } catch (cleanupError: unknown) {
+        cleanupErrors.push(cleanupError);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new ApplicationLifecycleError(
+        "startup-cleanup",
+        error,
+        cleanupErrors,
+      );
+    }
     throw error;
   }
 
@@ -384,19 +470,45 @@ export async function createApplication(
   let closePromise: Promise<void> | null = null;
   let hasStarted = false;
   let isClosed = false;
+  let closeRequested = false;
 
-  const closeListenersAndDatabase = async (): Promise<void> => {
-    const closeResults = await Promise.allSettled([
-      managementServer.close(),
-      artifactServer.close(),
-    ]);
-    closeDatabase();
-    const failedClose = closeResults.find(
-      (result): result is PromiseRejectedResult => result.status === "rejected",
-    );
-    if (failedClose !== undefined) {
-      throw failedClose.reason;
+  const collectAsync = async (
+    errors: unknown[],
+    operations: ReadonlyArray<() => void | Promise<void>>,
+  ): Promise<void> => {
+    for (const operation of operations) {
+      try {
+        await operation();
+      } catch (error: unknown) {
+        errors.push(error);
+      }
     }
+  };
+  const initiateCleanup = (
+    operation: () => void | Promise<void>,
+  ): Promise<unknown | null> => {
+    try {
+      return Promise.resolve(operation()).then(
+        () => null,
+        (error: unknown) => error,
+      );
+    } catch (error: unknown) {
+      return Promise.resolve(error);
+    }
+  };
+
+  const cleanupAfterStartupFailure = async (): Promise<unknown[]> => {
+    const errors: unknown[] = [];
+    await collectAsync(errors, [
+      () => processSampler?.stop(),
+      () => metricsServer?.close(),
+      () => managementServer.close(),
+      () => artifactServer.close(),
+      () => retentionScheduler.stop(),
+      () => auditCleanupScheduler.stop(),
+      () => closeDatabase(),
+    ]);
+    return errors;
   };
 
   const start = async (): Promise<void> => {
@@ -411,27 +523,67 @@ export async function createApplication(
     }
 
     const pendingStart = (async () => {
+      const assertStartupActive = (): void => {
+        if (isClosed) throw new ApplicationStartupCancelledError();
+      };
       try {
         await auditCleanupScheduler.start();
+        assertStartupActive();
         await retentionScheduler.start();
-        if (isClosed) {
-          throw new ApplicationStartupCancelledError();
-        }
+        assertStartupActive();
         await artifactServer.listen({
           host: config.artifactHost,
           port: config.artifactPort,
         });
+        assertStartupActive();
         await managementServer.listen({
           host: config.managementHost,
           port: config.managementPort,
         });
+        assertStartupActive();
+        await metricsServer?.start();
+        assertStartupActive();
+        processSampler?.start();
+        assertStartupActive();
         hasStarted = true;
       } catch (error: unknown) {
-        await retentionScheduler.stop();
-        await auditCleanupScheduler.stop();
-        await closeListenersAndDatabase().catch(() => undefined);
+        const primary =
+          closeRequested && isCloseDrivenStartupError(error)
+            ? error instanceof ApplicationStartupCancelledError
+              ? error
+              : new ApplicationStartupCancelledError({ cause: error })
+            : error;
+        if (closeRequested) {
+          const lateListenerErrors: unknown[] = [];
+          if (managementServer.server.listening) {
+            await collectAsync(lateListenerErrors, [
+              () => closeRawListener(managementServer),
+            ]);
+          }
+          if (artifactServer.server.listening) {
+            await collectAsync(lateListenerErrors, [
+              () => closeRawListener(artifactServer),
+            ]);
+          }
+          if (lateListenerErrors.length > 0) {
+            throw new ApplicationLifecycleError(
+              "startup-cleanup",
+              primary,
+              lateListenerErrors,
+            );
+          }
+          throw primary;
+        }
+        const cleanupErrors = await cleanupAfterStartupFailure();
         isClosed = true;
-        throw error;
+        if (cleanupErrors.length > 0) {
+          throw new ApplicationLifecycleError(
+            "startup-cleanup",
+            primary,
+            cleanupErrors,
+          );
+        }
+        throw primary;
       }
     })();
     startPromise = pendingStart;
@@ -450,13 +602,31 @@ export async function createApplication(
     }
 
     const pendingClose = (async () => {
+      closeRequested = true;
       isClosed = true;
+      const managementClose = initiateCleanup(() => managementServer.close());
+      const artifactClose = initiateCleanup(() => artifactServer.close());
+      const metricsClose = initiateCleanup(() => metricsServer?.close());
       if (startPromise !== null) {
         await startPromise.catch(() => undefined);
       }
-      await retentionScheduler.stop();
-      await auditCleanupScheduler.stop();
-      await closeListenersAndDatabase();
+      const errors: unknown[] = [];
+      const listenerErrors = await Promise.all([
+        managementClose,
+        artifactClose,
+      ]);
+      for (const error of listenerErrors) if (error !== null) errors.push(error);
+      await collectAsync(errors, [
+        () => retentionScheduler.stop(),
+        () => auditCleanupScheduler.stop(),
+        () => processSampler?.stop(),
+      ]);
+      const metricsError = await metricsClose;
+      if (metricsError !== null) errors.push(metricsError);
+      await collectAsync(errors, [() => closeDatabase()]);
+      if (errors.length > 0) {
+        throw new ApplicationLifecycleError("shutdown", null, errors);
+      }
     })();
     closePromise = pendingClose;
     return await pendingClose;
@@ -470,9 +640,36 @@ export async function createApplication(
     retentionScheduler,
     auditCleanupScheduler,
     auditQueryService,
+    applicationMetrics,
+    metricsServer,
+    processSampler,
     start,
     close,
   };
+}
+
+async function closeRawListener(server: FastifyInstance): Promise<void> {
+  if (!server.server.listening) return;
+  await new Promise<void>((resolve, reject) => {
+    server.server.close((error) =>
+      error === undefined ? resolve() : reject(error),
+    );
+  });
+}
+
+export function isCloseDrivenStartupError(error: unknown): boolean {
+  if (
+    error instanceof ApplicationStartupCancelledError ||
+    error instanceof MetricsServerClosedError
+  ) {
+    return true;
+  }
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error as Error & { code?: unknown }).code ===
+      "FST_ERR_REOPENED_CLOSE_SERVER"
+  );
 }
 
 export function managementMultipartStagingDirectory(): string {

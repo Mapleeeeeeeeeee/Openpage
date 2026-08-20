@@ -1,6 +1,7 @@
 import {
   errorCodeSchema,
   type AuditAttemptInput,
+  type AuditAction,
   type AuditIdentity,
   type ErrorCode,
 } from "@static-html-publishing/contracts";
@@ -12,13 +13,16 @@ import {
   sanitizeError,
   type StructuredLogger,
 } from "../observability/structured-logger.js";
-import type { AuditWriter } from "../repositories/audit-repository.js";
+import {
+  auditInsertFailureWasObserved,
+  type AuditWriter,
+} from "../repositories/audit-repository.js";
 
 export type AuditAttemptToken = object;
 
 export interface AuditWriteFailureObserver {
   auditWriteFailed(input: {
-    operation: string;
+    operation: AuditAction;
     outcome: "rejected" | "failed";
   }): void;
 }
@@ -41,10 +45,12 @@ export class AuditAttemptObserver {
     try {
       this.writer.insertAttempt(input);
     } catch (error: unknown) {
-      this.metrics.auditWriteFailed({
-        operation: input.action,
-        outcome: input.outcome,
-      });
+      if (!auditInsertFailureWasObserved(error)) {
+        this.metrics.auditWriteFailed({
+          operation: input.action,
+          outcome: input.outcome,
+        });
+      }
       this.logger.write({
         level: "error",
         component: "audit",

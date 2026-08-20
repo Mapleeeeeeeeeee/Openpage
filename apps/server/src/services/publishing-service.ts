@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 
 import {
   type AuditAttemptInput,
@@ -50,6 +51,10 @@ import {
   createAuditAttemptToken,
   type AuditAttemptObserver,
 } from "./audit-attempt-observer.js";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../observability/metrics.js";
 
 const systemClock: ServiceClock = { now: () => new Date() };
 const uuidGenerator: IdGenerator = { generate: randomUUID };
@@ -66,6 +71,7 @@ export type PublishingServiceOptions = {
   operationObserver?: PublishingOperationObserver;
   operationContextStore?: OperationContextStore;
   auditAttemptObserver?: Pick<AuditAttemptObserver, "recordOnce">;
+  metrics?: MetricsObserver;
 };
 
 export interface PublishingOperationObserver {
@@ -88,6 +94,7 @@ export class PublishingService {
   readonly #operationObserver: PublishingOperationObserver;
   readonly #operationContextStore: OperationContextStore | undefined;
   readonly #auditAttemptObserver: Pick<AuditAttemptObserver, "recordOnce">;
+  readonly #metrics: MetricsObserver;
 
   public constructor(options: PublishingServiceOptions) {
     this.#repository = options.repository;
@@ -112,20 +119,34 @@ export class PublishingService {
     this.#auditAttemptObserver = options.auditAttemptObserver ?? {
       recordOnce: () => undefined,
     };
+    this.#metrics = options.metrics ?? NOOP_METRICS;
   }
 
   public async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
     const identity = this.#auditIdentity(false);
     const token = createAuditAttemptToken();
     let allocatedSiteId: string | null = null;
+    const startedAt = performance.now();
     try {
-      return await this.#mutationCoordinator.runExclusive(
+      const result = await this.#mutationCoordinator.runExclusive(
         async () =>
           await this.#createSite(input, false, identity, (siteId) => {
             allocatedSiteId = siteId;
           }),
+        "createSite",
       );
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
+      return result;
     } catch (error: unknown) {
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: outcomeForMetric(error),
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
       this.#recordAttempt(
         token,
         {
@@ -146,14 +167,27 @@ export class PublishingService {
     const identity = this.#auditIdentity(true);
     const token = createAuditAttemptToken();
     let allocatedSiteId: string | null = null;
+    const startedAt = performance.now();
     try {
-      return await this.#mutationCoordinator.runExclusive(
+      const result = await this.#mutationCoordinator.runExclusive(
         async () =>
           await this.#createSite(input, true, identity, (siteId) => {
             allocatedSiteId = siteId;
           }),
+        "createSite",
       );
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
+      return result;
     } catch (error: unknown) {
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: outcomeForMetric(error),
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
       const attemptedSiteId = allocatedSiteId ?? randomUUID();
       this.#recordAttempt(
         token,
@@ -250,8 +284,9 @@ export class PublishingService {
       actualActiveDeploymentId: null as string | null,
       isSystem: false,
     };
+    const startedAt = performance.now();
     try {
-      return await this.#mutationCoordinator.runExclusive(
+      const result = await this.#mutationCoordinator.runExclusive(
         async () =>
           await this.#publishDeployment(
             siteId,
@@ -260,8 +295,20 @@ export class PublishingService {
             identity,
             attemptState,
           ),
+        "publishDeployment",
       );
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
+      return result;
     } catch (error: unknown) {
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: outcomeForMetric(error),
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
       this.#recordAttempt(
         token,
         {
@@ -294,8 +341,9 @@ export class PublishingService {
       actualActiveDeploymentId: null as string | null,
       isSystem: true,
     };
+    const startedAt = performance.now();
     try {
-      return await this.#mutationCoordinator.runExclusive(
+      const result = await this.#mutationCoordinator.runExclusive(
         async () =>
           await this.#publishDeployment(
             siteId,
@@ -308,8 +356,20 @@ export class PublishingService {
             identity,
             attemptState,
           ),
+        "publishDeployment",
       );
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
+      return result;
     } catch (error: unknown) {
+      this.#metrics.publishCompleted({
+        sourceKind: sourceKindFromFilename(input.upload.filename),
+        outcome: outcomeForMetric(error),
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
       this.#recordAttempt(
         token,
         {
@@ -473,7 +533,7 @@ export class PublishingService {
           throw new SiteNotFoundError(siteId);
         }
         throw new DeploymentNotFoundError(siteId, deploymentId);
-      });
+      }, "rollbackDeployment");
     } catch (error: unknown) {
       this.#recordAttempt(
         token,
@@ -518,15 +578,27 @@ export class PublishingService {
           throw new SystemSiteImmutableError(siteId);
         }
 
+        const removeStartedAt = performance.now();
         try {
           await this.#storage.removeSite(siteId);
+          this.#metrics.storageCompleted({
+            operation: "remove",
+            outcome: "succeeded",
+            durationSeconds: (performance.now() - removeStartedAt) / 1_000,
+          });
         } catch (error: unknown) {
+          this.#metrics.storageCompleted({
+            operation: "remove",
+            outcome: "failed",
+            durationSeconds: (performance.now() - removeStartedAt) / 1_000,
+          });
+          this.#metrics.cleanupFailed("storage", "cleanup");
           this.#logger.warn(
             `Site '${siteId}' metadata was deleted, but its artifact cleanup failed`,
             error,
           );
         }
-      });
+      }, "deleteSite");
     } catch (error: unknown) {
       this.#recordAttempt(
         token,
@@ -564,9 +636,21 @@ export class PublishingService {
   }
 
   async #prepareUpload(upload: UploadStream): Promise<PreparedDeployment> {
+    const startedAt = performance.now();
     try {
-      return await this.#storage.prepareUpload(upload);
+      const prepared = await this.#storage.prepareUpload(upload);
+      this.#metrics.storageCompleted({
+        operation: "prepare",
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
+      return prepared;
     } catch (error: unknown) {
+      this.#metrics.storageCompleted({
+        operation: "prepare",
+        outcome: outcomeForMetric(error),
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
       if (error instanceof ArtifactStorageError) {
         if (error.code === "LIMIT_EXCEEDED") {
           throw new LimitExceededError(error.message, error.details);
@@ -582,12 +666,29 @@ export class PublishingService {
     siteId: string,
     deploymentId: string,
   ): Promise<void> {
+    const startedAt = performance.now();
     try {
       await this.#storage.promote(prepared, siteId, deploymentId);
+      this.#metrics.storageCompleted({
+        operation: "promote",
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
     } catch (error: unknown) {
+      this.#metrics.storageCompleted({
+        operation: "promote",
+        outcome: "failed",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
       try {
         await this.#storage.discard(prepared.operationId);
       } catch (cleanupError: unknown) {
+        this.#metrics.storageCompleted({
+          operation: "remove",
+          outcome: "failed",
+          durationSeconds: 0,
+        });
+        this.#metrics.cleanupFailed("storage", "cleanup");
         this.#logger.warn(
           `Upload operation '${prepared.operationId}' cleanup failed after promotion failed`,
           cleanupError,
@@ -606,9 +707,21 @@ export class PublishingService {
     siteId: string,
     deploymentId: string,
   ): Promise<void> {
+    const startedAt = performance.now();
     try {
       await this.#storage.removeDeployment(siteId, deploymentId);
+      this.#metrics.storageCompleted({
+        operation: "remove",
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
     } catch (error: unknown) {
+      this.#metrics.storageCompleted({
+        operation: "remove",
+        outcome: "failed",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+      });
+      this.#metrics.cleanupFailed("storage", "compensation");
       this.#logger.warn(
         `Deployment '${siteId}/${deploymentId}' cleanup failed after metadata write failed`,
         error,
@@ -620,12 +733,21 @@ export class PublishingService {
     try {
       await this.#storage.discard(operationId);
     } catch (error: unknown) {
+      this.#metrics.cleanupFailed("storage", "cleanup");
       this.#logger.warn(
         `Upload operation '${operationId}' cleanup failed after publishing`,
         error,
       );
     }
   }
+}
+
+function sourceKindFromFilename(filename: string): "html" | "zip" {
+  return filename.toLowerCase().endsWith(".zip") ? "zip" : "html";
+}
+
+function outcomeForMetric(error: unknown): "rejected" | "failed" {
+  return auditOutcomeForError(error).outcome;
 }
 
 function normalizeLabel(label: string | undefined): string | null {

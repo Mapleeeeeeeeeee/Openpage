@@ -15,6 +15,7 @@ import {
   AuditCleanupScheduler,
   type AuditCleanupTimer,
 } from "./audit-cleanup-scheduler.js";
+import { ApplicationMetrics } from "../observability/metrics.js";
 
 const NOW = Date.parse("2026-08-21T00:00:00.000Z");
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
@@ -41,12 +42,14 @@ describe("AuditCleanupScheduler", () => {
     );
     expect(first.nextCursor).not.toBeNull();
     const timer = new ControlledTimer();
+    const metrics = new ApplicationMetrics();
     let now = NOW;
     const scheduler = new AuditCleanupScheduler({
       repository,
       retentionDays: 1,
       clock: () => now,
       timer,
+      metrics,
     });
 
     await scheduler.start();
@@ -55,6 +58,12 @@ describe("AuditCleanupScheduler", () => {
       cutoff_at: NOW - 86_400_000,
     });
     expect(eventCount(database)).toBe(2);
+    expect(await metrics.registry.metrics()).toContain(
+      "page_audit_cleanup_pending 1",
+    );
+    expect(await metrics.registry.metrics()).toContain(
+      `page_audit_cleanup_last_run_timestamp_seconds ${NOW / 1_000}`,
+    );
 
     now += AUDIT_SNAPSHOT_LEASE_MS;
     timer.fireTimeout();
@@ -64,6 +73,12 @@ describe("AuditCleanupScheduler", () => {
     expect(
       database.prepare("SELECT occurred_at FROM audit_events").all(),
     ).toEqual([{ occurred_at: NOW - 1 }]);
+    const exposition = await metrics.registry.metrics();
+    expect(exposition).toContain("page_audit_cleanup_pending 0");
+    expect(exposition).toContain("page_audit_cleanup_deleted_total 1");
+    expect(exposition).toContain(
+      `page_audit_cleanup_last_success_timestamp_seconds ${now / 1_000}`,
+    );
     await scheduler.stop();
   });
 
@@ -76,24 +91,41 @@ describe("AuditCleanupScheduler", () => {
     `);
     const timer = new ControlledTimer();
     const failures: unknown[] = [];
+    const metrics = new ApplicationMetrics();
     const scheduler = new AuditCleanupScheduler({
       repository,
       retentionDays: 1,
       clock: () => NOW,
       timer,
       logger: { completed() {}, failed: (error) => failures.push(error) },
+      metrics,
     });
 
     await scheduler.start();
     expect(eventCount(database)).toBe(1);
     expect(cleanupState(database).pending).toBe(1);
     expect(failures).toHaveLength(1);
+    expect(await metrics.registry.metrics()).toContain(
+      'page_cleanup_failures_total{component="audit",operation="cleanup"} 1',
+    );
+    expect(await metrics.registry.metrics()).toContain(
+      "page_audit_cleanup_consecutive_failures 1",
+    );
+    expect(await metrics.registry.metrics()).toContain(
+      "page_audit_cleanup_last_success_timestamp_seconds 0",
+    );
 
     database.exec("DROP TRIGGER reject_audit_cleanup");
     timer.fireInterval();
     await flushAsyncWork();
     expect(eventCount(database)).toBe(0);
     expect(cleanupState(database).pending).toBe(0);
+    expect(await metrics.registry.metrics()).toContain(
+      "page_audit_cleanup_consecutive_failures 0",
+    );
+    expect(await metrics.registry.metrics()).toContain(
+      `page_audit_cleanup_last_success_timestamp_seconds ${NOW / 1_000}`,
+    );
     await scheduler.stop();
   });
 

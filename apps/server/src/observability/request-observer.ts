@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import type { ServerResponse } from "node:http";
 
 import {
   errorCodeSchema,
@@ -25,14 +26,22 @@ import {
   type StatusClass,
   type StructuredLogger,
 } from "./structured-logger.js";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+  type MetricsHttpOperation,
+  type MetricsPlane,
+} from "./metrics.js";
 
 type RequestObservationState = {
   context: OperationContext;
+  metricsOperation: MetricsHttpOperation;
   startMilliseconds: number;
   completionWritten: boolean;
   error: unknown;
   errorCode: ErrorCode | null;
   classification: OperationalErrorClassification | null;
+  artifactResponseObserved: boolean;
 };
 
 export interface RequestObserver {
@@ -57,17 +66,22 @@ export interface RequestObserver {
     },
   ): void;
   contextFor(request: FastifyRequest): OperationContext | null;
+  observeArtifactBody(request: FastifyRequest, response: ServerResponse): void;
 }
 
 export function createRequestObserver(options: {
   logger: StructuredLogger;
   contextStore: OperationContextStore;
-  operationForRequest(request: FastifyRequest): string;
+  operationForRequest(request: FastifyRequest): MetricsHttpOperation;
   roots: { appRoot: string; dataDirectory?: string };
   nowMilliseconds?: () => number;
+  plane?: MetricsPlane;
+  metrics?: MetricsObserver;
 }): RequestObserver {
   const states = new WeakMap<FastifyRequest, RequestObservationState>();
   const nowMilliseconds = options.nowMilliseconds ?? (() => performance.now());
+  const plane = options.plane ?? "management";
+  const metrics = options.metrics ?? NOOP_METRICS;
 
   const completeOnce = (
     request: FastifyRequest,
@@ -92,6 +106,30 @@ export function createRequestObserver(options: {
         : effectiveStatus >= 400
           ? "rejected"
           : "succeeded";
+    const method = supportedMethod(request.method);
+    const status = statusCode === null ? null : statusClass(statusCode);
+    const metricStatus = status ?? "5xx";
+    const durationMilliseconds = Math.max(
+      0,
+      nowMilliseconds() - state.startMilliseconds,
+    );
+    if (method !== null) {
+      metrics.httpCompleted({
+        plane,
+        operation: state.metricsOperation,
+        method,
+        statusClass: metricStatus,
+        outcome,
+        durationSeconds: durationMilliseconds / 1_000,
+      });
+      if (plane === "artifact" && (method === "GET" || method === "HEAD")) {
+        metrics.artifactCompleted({
+          method,
+          outcome,
+          durationSeconds: durationMilliseconds / 1_000,
+        });
+      }
+    }
     options.logger.write({
       level: aborted ? "warn" : classification.level,
       component: classification.component,
@@ -102,10 +140,10 @@ export function createRequestObserver(options: {
       correlationId: state.context.correlationId,
       requestId: state.context.requestId,
       outcome,
-      durationMs: Math.max(0, nowMilliseconds() - state.startMilliseconds),
+      durationMs: durationMilliseconds,
       errorCode: state.errorCode,
-      statusClass: statusCode === null ? null : statusClass(statusCode),
-      method: supportedMethod(request.method),
+      statusClass: status,
+      method,
       siteId: null,
       deploymentId: null,
       error: sanitizeError(state.error, options.roots),
@@ -118,18 +156,25 @@ export function createRequestObserver(options: {
       server.addHook("onRequest", (request, reply, done) => {
         const requestId = String(request.id);
         reply.header("x-request-id", requestId);
+        const metricsOperation = options.operationForRequest(request);
         const context = createHttpOperationContext({
-          operation: options.operationForRequest(request),
+          operation: metricsOperation,
           requestId,
         });
         states.set(request, {
           context,
+          metricsOperation,
           startMilliseconds: nowMilliseconds(),
           completionWritten: false,
           error: null,
           errorCode: null,
           classification: null,
+          artifactResponseObserved: false,
         });
+        const method = supportedMethod(request.method);
+        if (method !== null) {
+          metrics.httpStarted({ plane, operation: metricsOperation, method });
+        }
         options.contextStore.run(context, done);
       });
       server.addHook("onError", async (request, _reply, error) => {
@@ -185,7 +230,93 @@ export function createRequestObserver(options: {
     contextFor(request) {
       return states.get(request)?.context ?? null;
     },
+    observeArtifactBody(request, response) {
+      const state = states.get(request);
+      if (state === undefined || state.artifactResponseObserved) return;
+      state.artifactResponseObserved = true;
+      observeFlushedResponseBody(response, (bytes) => {
+        metrics.artifactBytesServed("GET", bytes);
+      });
+    },
   };
+}
+
+type ResponseCallback = (error?: Error | null) => void;
+type ResponseChunk = string | Uint8Array;
+
+export interface ResponseBodyByteOutput {
+  write: ServerResponse["write"];
+  end: ServerResponse["end"];
+}
+
+export function observeFlushedResponseBody(
+  response: ResponseBodyByteOutput,
+  onFlushed: (bytes: number) => void,
+): void {
+  const write = response.write.bind(response) as (
+    chunk: ResponseChunk,
+    encoding?: BufferEncoding,
+    callback?: ResponseCallback,
+  ) => boolean;
+  const end = response.end.bind(response) as (
+    chunk?: ResponseChunk,
+    encoding?: BufferEncoding,
+    callback?: ResponseCallback,
+  ) => ServerResponse;
+
+  response.write = ((
+    chunk: ResponseChunk,
+    encodingOrCallback?: BufferEncoding | ResponseCallback,
+    callback?: ResponseCallback,
+  ): boolean => {
+    const encoding =
+      typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
+    const callerCallback =
+      typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+    const bytes = responseChunkBytes(chunk, encoding);
+    let callbackSettled = false;
+    return write(chunk, encoding, (error) => {
+      if (callbackSettled) return;
+      callbackSettled = true;
+      if (error == null) onFlushed(bytes);
+      callerCallback?.(error);
+    });
+  }) as ServerResponse["write"];
+
+  response.end = ((
+    chunkOrCallback?: ResponseChunk | ResponseCallback,
+    encodingOrCallback?: BufferEncoding | ResponseCallback,
+    callback?: ResponseCallback,
+  ): ServerResponse => {
+    const chunk =
+      typeof chunkOrCallback === "function" ? undefined : chunkOrCallback;
+    const encoding =
+      typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
+    const callerCallback =
+      typeof chunkOrCallback === "function"
+        ? chunkOrCallback
+        : typeof encodingOrCallback === "function"
+          ? encodingOrCallback
+          : callback;
+    if (chunk === undefined) return end(undefined, encoding, callerCallback);
+    const bytes = responseChunkBytes(chunk, encoding);
+    let callbackSettled = false;
+    return end(chunk, encoding, (error) => {
+      if (callbackSettled) return;
+      callbackSettled = true;
+      if (error == null) onFlushed(bytes);
+      callerCallback?.(error);
+    });
+  }) as ServerResponse["end"];
+}
+
+function responseChunkBytes(
+  chunk: ResponseChunk,
+  encoding: BufferEncoding | undefined,
+): number {
+  return typeof chunk === "string"
+    ? Buffer.byteLength(chunk, encoding)
+    : chunk.byteLength;
 }
 
 function supportedMethod(method: string): OperationalHttpMethod | null {

@@ -23,6 +23,10 @@ const positiveInteger = (
 
 const originRootPattern = /^https?:\/\/[^/?#@]+\/?$/iu;
 const whitespacePattern = /\s/u;
+const strictBoolean = z
+  .enum(["true", "false"])
+  .default("false")
+  .transform((value) => value === "true");
 
 const originRootUrl = (defaultValue: string) =>
   z
@@ -101,6 +105,8 @@ const environmentSchema = z
       86_400,
     ),
     AUDIT_RETENTION_DAYS: positiveInteger(90, 3_650),
+    METRICS_ENABLED: strictBoolean,
+    METRICS_PORT: positiveInteger(9_464, 65_535),
     WEB_DEV_SERVER_URL: originRootUrl("http://127.0.0.1:5173"),
   })
   .superRefine((environment, context) => {
@@ -109,6 +115,17 @@ const environmentSchema = z
         code: "custom",
         message: "Management and artifact ports must be different",
         path: ["ARTIFACT_PORT"],
+      });
+    }
+    if (
+      environment.METRICS_ENABLED &&
+      (environment.METRICS_PORT === environment.MANAGEMENT_PORT ||
+        environment.METRICS_PORT === environment.ARTIFACT_PORT)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Metrics port must differ from management and artifact ports",
+        path: ["METRICS_PORT"],
       });
     }
 
@@ -156,6 +173,8 @@ export type AppConfig = {
   defaultSiteRetentionDays: number;
   retentionSweepIntervalSeconds: number;
   auditRetentionDays: number;
+  metricsEnabled: boolean;
+  metricsPort: number;
   webDevelopmentServerUrl: string;
 };
 
@@ -185,6 +204,8 @@ export function loadConfig(
     defaultSiteRetentionDays: parsed.DEFAULT_SITE_RETENTION_DAYS,
     retentionSweepIntervalSeconds: parsed.RETENTION_SWEEP_INTERVAL_SECONDS,
     auditRetentionDays: parsed.AUDIT_RETENTION_DAYS,
+    metricsEnabled: parsed.METRICS_ENABLED,
+    metricsPort: parsed.METRICS_PORT,
     webDevelopmentServerUrl: stripTrailingSlash(parsed.WEB_DEV_SERVER_URL),
   };
 }

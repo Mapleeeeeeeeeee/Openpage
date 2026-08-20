@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 
 import {
   auditAttemptInputSchema,
@@ -14,8 +15,17 @@ import {
   type ErrorCode,
 } from "@static-html-publishing/contracts";
 import type Database from "better-sqlite3";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../observability/metrics.js";
 
 export const AUDIT_SNAPSHOT_LEASE_MS = 10 * 60 * 1_000;
+const observedAuditInsertFailures = new WeakSet<object>();
+
+export function auditInsertFailureWasObserved(error: unknown): boolean {
+  return typeof error === "object" && error !== null && observedAuditInsertFailures.has(error);
+}
 
 export type AuditCursorV1 = {
   v: 1;
@@ -81,9 +91,14 @@ type LeaseRow = {
 export class SqliteAuditRepository implements AuditWriter {
   readonly #database: Database.Database;
   readonly #insertStatement: Database.Statement;
+  readonly #metrics: MetricsObserver;
 
-  public constructor(database: Database.Database) {
+  public constructor(
+    database: Database.Database,
+    metrics: MetricsObserver = NOOP_METRICS,
+  ) {
     this.#database = database;
+    this.#metrics = metrics;
     this.#insertStatement = database.prepare(`
       INSERT INTO audit_events (
         id, occurred_at, request_id, correlation_id, actor_type, actor_id,
@@ -117,67 +132,65 @@ export class SqliteAuditRepository implements AuditWriter {
     input: Omit<AuditListFilter, "cursor">,
     now: number,
   ): AuditPage {
-    return this.#database
-      .transaction(() => {
-        this.#expireLeases(now);
-        if (this.#cleanupPending()) {
-          const nextExpiryAt = this.#latestExpiryAt();
-          throw new AuditQueryTemporarilyUnavailableError(
-            Math.max(1, (nextExpiryAt ?? now + 1_000) - now),
-          );
-        }
-        const upper = this.#findUpper(input);
-        const lease: LeaseRow = {
-          id: randomUUID(),
-          expires_at: now + AUDIT_SNAPSHOT_LEASE_MS,
-          upper_occurred_at: upper?.occurredAt ?? null,
-          upper_id: upper?.id ?? null,
-          upper_rowid: upper === null ? null : this.#findUpperRowid(input),
-          after_occurred_at: null,
-          after_id: null,
-          filter_since: input.since,
-          filter_action: input.action,
-          filter_resource_id: input.resourceId,
-          filter_outcome: input.outcome,
-          filter_limit: input.limit,
-        };
-        this.#database
-          .prepare(
-            `
+    return this.#immediate("auditSnapshotStart", () => {
+      this.#expireLeases(now);
+      if (this.#cleanupPending()) {
+        const nextExpiryAt = this.#latestExpiryAt();
+        throw new AuditQueryTemporarilyUnavailableError(
+          Math.max(1, (nextExpiryAt ?? now + 1_000) - now),
+        );
+      }
+      const upper = this.#findUpper(input);
+      const lease: LeaseRow = {
+        id: randomUUID(),
+        expires_at: now + AUDIT_SNAPSHOT_LEASE_MS,
+        upper_occurred_at: upper?.occurredAt ?? null,
+        upper_id: upper?.id ?? null,
+        upper_rowid: upper === null ? null : this.#findUpperRowid(input),
+        after_occurred_at: null,
+        after_id: null,
+        filter_since: input.since,
+        filter_action: input.action,
+        filter_resource_id: input.resourceId,
+        filter_outcome: input.outcome,
+        filter_limit: input.limit,
+      };
+      this.#database
+        .prepare(
+          `
         INSERT INTO audit_snapshot_leases (
           id, created_at, expires_at, upper_occurred_at, upper_id, upper_rowid,
           after_occurred_at, after_id,
           filter_since, filter_action, filter_resource_id, filter_outcome, filter_limit
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
-          )
-          .run(
-            lease.id,
-            now,
-            lease.expires_at,
-            lease.upper_occurred_at,
-            lease.upper_id,
-            lease.upper_rowid,
-            null,
-            null,
-            lease.filter_since,
-            lease.filter_action,
-            lease.filter_resource_id,
-            lease.filter_outcome,
-            lease.filter_limit,
-          );
-        const page = this.#readPage(lease, null);
-        if (page.nextCursor === null) {
-          this.#database
-            .prepare("DELETE FROM audit_snapshot_leases WHERE id = ?")
-            .run(lease.id);
-        } else {
-          const next = decodeTrustedCursor(page.nextCursor);
-          this.#setAfter(lease.id, next.after);
-        }
-        return page;
-      })
-      .immediate();
+        )
+        .run(
+          lease.id,
+          now,
+          lease.expires_at,
+          lease.upper_occurred_at,
+          lease.upper_id,
+          lease.upper_rowid,
+          null,
+          null,
+          lease.filter_since,
+          lease.filter_action,
+          lease.filter_resource_id,
+          lease.filter_outcome,
+          lease.filter_limit,
+        );
+      const page = this.#readPage(lease, null);
+      if (page.nextCursor === null) {
+        this.#database
+          .prepare("DELETE FROM audit_snapshot_leases WHERE id = ?")
+          .run(lease.id);
+      } else {
+        const next = decodeTrustedCursor(page.nextCursor);
+        this.#setAfter(lease.id, next.after);
+      }
+      return page;
+    });
   }
 
   public continueSnapshot(
@@ -185,146 +198,176 @@ export class SqliteAuditRepository implements AuditWriter {
     limit: number,
     now: number,
   ): AuditContinuationResult {
-    return this.#database
-      .transaction(() => {
-        const lease = this.#lease(cursor.leaseId);
-        if (lease === null || lease.expires_at <= now) {
-          if (lease !== null) {
-            this.#database
-              .prepare("DELETE FROM audit_snapshot_leases WHERE id = ?")
-              .run(cursor.leaseId);
-          }
-          return {
-            kind: "expired" as const,
-            cleanupReady: this.#cleanupReady(),
-            nextExpiryAt: this.#nextExpiryAt(),
-          };
+    return this.#immediate("auditSnapshotContinue", () => {
+      const lease = this.#lease(cursor.leaseId);
+      if (lease === null || lease.expires_at <= now) {
+        if (lease !== null) {
+          this.#database
+            .prepare("DELETE FROM audit_snapshot_leases WHERE id = ?")
+            .run(cursor.leaseId);
         }
-        if (
-          lease.filter_limit !== limit ||
-          lease.upper_occurred_at !== cursor.upper.occurredAt ||
-          lease.upper_id !== cursor.upper.id ||
-          lease.after_occurred_at !== cursor.after?.occurredAt ||
-          lease.after_id !== cursor.after?.id
-        ) {
-          throw new TypeError("Audit cursor does not match its snapshot lease");
-        }
-        const page = this.#readPage(lease, cursor.after);
-        if (page.nextCursor !== null) {
-          this.#setAfter(lease.id, decodeTrustedCursor(page.nextCursor).after);
-        }
-        return { kind: "page" as const, page };
-      })
-      .immediate();
+        return {
+          kind: "expired" as const,
+          cleanupReady: this.#cleanupReady(),
+          nextExpiryAt: this.#nextExpiryAt(),
+        };
+      }
+      if (
+        lease.filter_limit !== limit ||
+        lease.upper_occurred_at !== cursor.upper.occurredAt ||
+        lease.upper_id !== cursor.upper.id ||
+        lease.after_occurred_at !== cursor.after?.occurredAt ||
+        lease.after_id !== cursor.after?.id
+      ) {
+        throw new TypeError("Audit cursor does not match its snapshot lease");
+      }
+      const page = this.#readPage(lease, cursor.after);
+      if (page.nextCursor !== null) {
+        this.#setAfter(lease.id, decodeTrustedCursor(page.nextCursor).after);
+      }
+      return { kind: "page" as const, page };
+    });
   }
 
   public finishSnapshot(
     leaseId: string,
     now: number,
   ): { cleanupReady: boolean } {
-    return this.#database
-      .transaction(() => {
-        this.#database
-          .prepare("DELETE FROM audit_snapshot_leases WHERE id = ?")
-          .run(leaseId);
-        this.#expireLeases(now);
-        return { cleanupReady: this.#cleanupReady() };
-      })
-      .immediate();
+    return this.#immediate("auditSnapshotFinish", () => {
+      this.#database
+        .prepare("DELETE FROM audit_snapshot_leases WHERE id = ?")
+        .run(leaseId);
+      this.#expireLeases(now);
+      return { cleanupReady: this.#cleanupReady() };
+    });
   }
 
   public expireSnapshotLeases(now: number): {
     cleanupReady: boolean;
     nextExpiryAt: number | null;
   } {
-    return this.#database
-      .transaction(() => {
-        this.#expireLeases(now);
-        return {
-          cleanupReady: this.#cleanupReady(),
-          nextExpiryAt: this.#nextExpiryAt(),
-        };
-      })
-      .immediate();
+    return this.#immediate("auditLeaseExpiry", () => {
+      this.#expireLeases(now);
+      return {
+        cleanupReady: this.#cleanupReady(),
+        nextExpiryAt: this.#nextExpiryAt(),
+      };
+    });
   }
 
   public requestCleanup(cutoff: number, now: number): AuditCleanupDecision {
-    return this.#database
-      .transaction(() => {
-        this.#expireLeases(now);
-        const state = this.#database
-          .prepare(
-            "SELECT pending FROM audit_cleanup_state WHERE singleton_id = 1",
-          )
-          .get() as { pending: 0 | 1 };
-        if (state.pending === 0) {
-          this.#database
-            .prepare(
-              `
-          UPDATE audit_cleanup_state SET pending = 1, requested_at = ?, cutoff_at = ?
-          WHERE singleton_id = 1
-        `,
-            )
-            .run(now, cutoff);
-        }
-        const nextExpiryAt = this.#nextExpiryAt();
-        return nextExpiryAt === null
-          ? { kind: "ready" as const }
-          : { kind: "waiting" as const, nextExpiryAt };
-      })
-      .immediate();
-  }
-
-  public completeCleanup(now: number): AuditCleanupResult {
-    return this.#database
-      .transaction(() => {
-        this.#expireLeases(now);
-        const state = this.#database
-          .prepare(
-            "SELECT pending, cutoff_at FROM audit_cleanup_state WHERE singleton_id = 1",
-          )
-          .get() as { pending: 0 | 1; cutoff_at: number | null };
-        if (state.pending === 0 || state.cutoff_at === null)
-          return { kind: "idle" as const };
-        const nextExpiryAt = this.#nextExpiryAt();
-        if (nextExpiryAt !== null)
-          return { kind: "waiting" as const, nextExpiryAt };
-        const deletedCount = this.#database
-          .prepare("DELETE FROM audit_events WHERE occurred_at <= ?")
-          .run(state.cutoff_at).changes;
+    return this.#immediate("auditCleanupRequest", () => {
+      this.#expireLeases(now);
+      const state = this.#database
+        .prepare(
+          "SELECT pending FROM audit_cleanup_state WHERE singleton_id = 1",
+        )
+        .get() as { pending: 0 | 1 };
+      if (state.pending === 0) {
         this.#database
           .prepare(
             `
+          UPDATE audit_cleanup_state SET pending = 1, requested_at = ?, cutoff_at = ?
+          WHERE singleton_id = 1
+        `,
+          )
+          .run(now, cutoff);
+      }
+      const nextExpiryAt = this.#nextExpiryAt();
+      return nextExpiryAt === null
+        ? { kind: "ready" as const }
+        : { kind: "waiting" as const, nextExpiryAt };
+    });
+  }
+
+  public completeCleanup(now: number): AuditCleanupResult {
+    return this.#immediate("auditCleanup", () => {
+      this.#expireLeases(now);
+      const state = this.#database
+        .prepare(
+          "SELECT pending, cutoff_at FROM audit_cleanup_state WHERE singleton_id = 1",
+        )
+        .get() as { pending: 0 | 1; cutoff_at: number | null };
+      if (state.pending === 0 || state.cutoff_at === null)
+        return { kind: "idle" as const };
+      const nextExpiryAt = this.#nextExpiryAt();
+      if (nextExpiryAt !== null)
+        return { kind: "waiting" as const, nextExpiryAt };
+      const deletedCount = this.#database
+        .prepare("DELETE FROM audit_events WHERE occurred_at <= ?")
+        .run(state.cutoff_at).changes;
+      this.#database
+        .prepare(
+          `
         UPDATE audit_cleanup_state
         SET pending = 0, requested_at = NULL, cutoff_at = NULL
         WHERE singleton_id = 1
       `,
-          )
-          .run();
-        return {
-          kind: "completed" as const,
-          deletedCount,
-          cutoff: state.cutoff_at,
-        };
-      })
-      .immediate();
+        )
+        .run();
+      return {
+        kind: "completed" as const,
+        deletedCount,
+        cutoff: state.cutoff_at,
+      };
+    });
   }
 
   #insert(input: AuditInput, metadataJson: string): void {
-    this.#insertStatement.run(
-      randomUUID(),
-      input.occurredAt,
-      input.requestId,
-      input.correlationId,
-      input.actor.type,
-      input.actor.id,
-      input.action,
-      input.resourceType,
-      input.resourceId,
-      input.outcome,
-      input.errorCode,
-      metadataJson,
-    );
+    try {
+      this.#insertStatement.run(
+        randomUUID(),
+        input.occurredAt,
+        input.requestId,
+        input.correlationId,
+        input.actor.type,
+        input.actor.id,
+        input.action,
+        input.resourceType,
+        input.resourceId,
+        input.outcome,
+        input.errorCode,
+        metadataJson,
+      );
+      this.#metrics.auditWriteCompleted(input.action, input.outcome);
+    } catch (error: unknown) {
+      this.#metrics.auditWriteCompleted(input.action, "failed");
+      this.#metrics.auditWriteFailed({
+        operation: input.action,
+        outcome: input.outcome === "rejected" ? "rejected" : "failed",
+      });
+      if (typeof error === "object" && error !== null) {
+        observedAuditInsertFailures.add(error);
+      }
+      throw error;
+    }
+  }
+
+  #immediate<T>(operation: import("../observability/metrics.js").SqliteOperation, work: () => T): T {
+    const startedAt = performance.now();
+    try {
+      const result = this.#database.transaction(work).immediate();
+      this.#metrics.sqliteTransactionCompleted({
+        operation,
+        outcome: "succeeded",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+        busy: false,
+      });
+      return result;
+    } catch (error: unknown) {
+      const busy =
+        error instanceof Error &&
+        "code" in error &&
+        ((error as Error & { code?: unknown }).code === "SQLITE_BUSY" ||
+          (error as Error & { code?: unknown }).code === "SQLITE_LOCKED");
+      this.#metrics.sqliteTransactionCompleted({
+        operation,
+        outcome: "failed",
+        durationSeconds: (performance.now() - startedAt) / 1_000,
+        busy,
+      });
+      throw error;
+    }
   }
 
   #findUpper(

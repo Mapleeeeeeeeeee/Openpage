@@ -6,6 +6,10 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import type { SourceKind } from "@static-html-publishing/contracts";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../observability/metrics.js";
 
 import { DEFAULT_UPLOAD_POLICY, type UploadPolicy, validateUploadPolicy } from "./upload-policy.js";
 import { extractZip, ZipValidationError } from "./zip-extractor.js";
@@ -52,6 +56,7 @@ export type FilesystemArtifactStorageOptions = {
   dataDirectory: string;
   uploadPolicy?: UploadPolicy;
   generateOperationId?: () => string;
+  metrics?: MetricsObserver;
 };
 
 function assertUuid(value: string, fieldName: string): void {
@@ -120,6 +125,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
   readonly #trashDirectory: string;
   readonly #policy: UploadPolicy;
   readonly #generateOperationId: () => string;
+  readonly #metrics: MetricsObserver;
 
   constructor(options: FilesystemArtifactStorageOptions) {
     this.#artifactsDirectory = path.resolve(options.dataDirectory, "artifacts");
@@ -127,6 +133,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
     this.#trashDirectory = path.resolve(options.dataDirectory, "trash");
     this.#policy = options.uploadPolicy ?? DEFAULT_UPLOAD_POLICY;
     this.#generateOperationId = options.generateOperationId ?? randomUUID;
+    this.#metrics = options.metrics ?? NOOP_METRICS;
     validateUploadPolicy(this.#policy);
   }
 
@@ -142,6 +149,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
     await mkdir(operationDirectory, { recursive: false, mode: 0o700 });
     try {
       const uploadBytes = await writeUpload(input.stream, uploadPath, this.#policy.maxUploadBytes);
+      this.#metrics.publishUploadAccepted(sourceKind, uploadBytes);
       await mkdir(contentDirectory, { mode: 0o700 });
 
       if (sourceKind === "html") {

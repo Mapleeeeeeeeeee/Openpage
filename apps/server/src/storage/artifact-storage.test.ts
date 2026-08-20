@@ -24,6 +24,7 @@ import {
 import { FilesystemArtifactReader } from "./artifact-reader.js";
 import { DEFAULT_UPLOAD_POLICY, type UploadPolicy } from "./upload-policy.js";
 import { extractZip } from "./zip-extractor.js";
+import { ApplicationMetrics } from "../observability/metrics.js";
 
 type ZipEntryFixture = {
   name: string;
@@ -161,6 +162,26 @@ async function expectStorageError(
 }
 
 describe("FilesystemArtifactStorage", () => {
+  it("increments accepted upload bytes from the real streamed payload", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const metrics = new ApplicationMetrics();
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+      metrics,
+    });
+    const payload = Buffer.from("<h1>streamed bytes</h1>");
+
+    await storage.prepareUpload({
+      filename: "page.html",
+      stream: Readable.from([payload.subarray(0, 7), payload.subarray(7)]),
+    });
+
+    expect(await metrics.registry.metrics()).toContain(
+      `page_publish_upload_bytes_total{source_kind="html"} ${payload.length}`,
+    );
+  });
+
   it("prepares and promotes a single HTML file under UUID-only directories", async () => {
     const dataDirectory = await makeDataDirectory();
     const { storage, prepared } = await prepare(

@@ -15,6 +15,7 @@ import {
   type RetentionLogger,
   type SiteRetentionRepository,
 } from "./site-retention-service.js";
+import { ApplicationMetrics } from "../observability/metrics.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -86,6 +87,9 @@ describe("SiteRetentionService", () => {
       siteId: SITE_ID,
       restoredAt: NOW.toISOString(),
     });
+    expect(await context.metrics.registry.metrics()).toContain(
+      'page_retention_site_transitions_total{operation="restored",outcome="succeeded"} 1',
+    );
   });
 
   it.each(["missing", "graceElapsed"] as const)(
@@ -151,6 +155,13 @@ describe("SiteRetentionService", () => {
     expect(context.clockReads).toBe(1);
     expect(context.repository.metadataSiteIds).not.toContain(SITE_ID);
     expect(context.storageSiteIds).not.toContain(SITE_ID);
+    const exposition = await context.metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_retention_site_transitions_total{operation="expired",outcome="succeeded"} 2',
+    );
+    expect(exposition).toContain(
+      'page_retention_site_transitions_total{operation="purged",outcome="succeeded"} 1',
+    );
   });
 
   it("keeps a DB-first purge successful when artifact cleanup fails", async () => {
@@ -259,6 +270,7 @@ function createContext(
   }> = [];
   let storageError: unknown;
   let clockReads = 0;
+  const metrics = new ApplicationMetrics();
   const logger: RetentionLogger = {
     warn(context, message) {
       warnings.push({ context, message });
@@ -297,6 +309,7 @@ function createContext(
           },
         }),
     ...(options.useDefaultLogger ? {} : { logger }),
+    metrics,
   });
 
   return {
@@ -305,6 +318,7 @@ function createContext(
     service,
     storageSiteIds,
     warnings,
+    metrics,
     get clockReads() {
       return clockReads;
     },

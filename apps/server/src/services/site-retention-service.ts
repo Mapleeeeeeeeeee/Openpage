@@ -4,6 +4,7 @@ import type {
   RetentionPolicy,
   SiteDetailResponse,
 } from "@static-html-publishing/contracts";
+import { performance } from "node:perf_hooks";
 
 import {
   SiteExpiredError,
@@ -24,6 +25,10 @@ import {
   createAuditAttemptToken,
   type AuditAttemptObserver,
 } from "./audit-attempt-observer.js";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../observability/metrics.js";
 
 const systemClock: ServiceClock = { now: () => new Date() };
 
@@ -57,6 +62,7 @@ export type SiteRetentionServiceOptions = {
   logger?: RetentionLogger;
   operationContextStore?: OperationContextStore;
   auditAttemptObserver?: Pick<AuditAttemptObserver, "recordOnce">;
+  metrics?: MetricsObserver;
 };
 
 export type RetentionSweepResult = {
@@ -74,6 +80,7 @@ export class SiteRetentionService {
   readonly #logger: RetentionLogger;
   readonly #operationContextStore: OperationContextStore | undefined;
   readonly #auditAttemptObserver: Pick<AuditAttemptObserver, "recordOnce">;
+  readonly #metrics: MetricsObserver;
 
   public constructor(options: SiteRetentionServiceOptions) {
     this.#repository = options.repository;
@@ -86,6 +93,7 @@ export class SiteRetentionService {
     this.#auditAttemptObserver = options.auditAttemptObserver ?? {
       recordOnce: () => undefined,
     };
+    this.#metrics = options.metrics ?? NOOP_METRICS;
   }
 
   public async updatePolicy(
@@ -131,7 +139,7 @@ export class SiteRetentionService {
             attemptIsSystem = true;
             throw new SystemSiteImmutableError(siteId);
         }
-      });
+      }, "updateRetention");
     } catch (error: unknown) {
       this.#recordAttempt(
         token,
@@ -158,7 +166,7 @@ export class SiteRetentionService {
     const retentionDays = 1;
     let attemptIsSystem = false;
     try {
-      return await this.#mutationCoordinator.runExclusive(async () => {
+      const result = await this.#mutationCoordinator.runExclusive(async () => {
         const result = this.#repository.restore(
           siteId,
           occurredAt.toISOString(),
@@ -185,8 +193,14 @@ export class SiteRetentionService {
             attemptIsSystem = true;
             throw new SystemSiteImmutableError(siteId);
         }
-      });
+      }, "restoreSite");
+      this.#metrics.retentionTransition("restored", "succeeded");
+      return result;
     } catch (error: unknown) {
+      this.#metrics.retentionTransition(
+        "restored",
+        auditOutcomeForError(error).outcome,
+      );
       this.#recordAttempt(
         token,
         {
@@ -208,15 +222,24 @@ export class SiteRetentionService {
     const expireCandidates = this.#repository.listDueExpireCandidates(now);
     let expiredSites: number;
     try {
-      expiredSites = await this.#mutationCoordinator.runExclusive(async () =>
-        this.#repository.expireDueSites({
-          expiredAt: now,
-          purgeAfter,
-          audit: identity,
-        }),
+      expiredSites = await this.#mutationCoordinator.runExclusive(
+        async () =>
+          this.#repository.expireDueSites({
+            expiredAt: now,
+            purgeAfter,
+            audit: identity,
+          }),
+        "retentionSweep",
       );
+      for (let index = 0; index < expiredSites; index += 1) {
+        this.#metrics.retentionTransition("expired", "succeeded");
+      }
     } catch (error: unknown) {
       for (const candidate of expireCandidates) {
+        this.#metrics.retentionTransition(
+          "expired",
+          auditOutcomeForError(error).outcome,
+        );
         this.#recordAttempt(
           createAuditAttemptToken(),
           {
@@ -259,10 +282,22 @@ export class SiteRetentionService {
             return { deleted: false, cleanupFailed: false } as const;
           }
 
+          const removeStartedAt = performance.now();
           try {
             await this.#storage.removeSite(candidate.siteId);
+            this.#metrics.storageCompleted({
+              operation: "remove",
+              outcome: "succeeded",
+              durationSeconds: (performance.now() - removeStartedAt) / 1_000,
+            });
             return { deleted: true, cleanupFailed: false } as const;
           } catch (error: unknown) {
+            this.#metrics.storageCompleted({
+              operation: "remove",
+              outcome: "failed",
+              durationSeconds: (performance.now() - removeStartedAt) / 1_000,
+            });
+            this.#metrics.cleanupFailed("retention", "cleanup");
             this.#logger.warn(
               {
                 event: "retention_artifact_cleanup_failed",
@@ -274,8 +309,12 @@ export class SiteRetentionService {
             );
             return { deleted: true, cleanupFailed: true } as const;
           }
-        })
+        }, "retentionSweep")
         .catch((error: unknown) => {
+          this.#metrics.retentionTransition(
+            "purged",
+            auditOutcomeForError(error).outcome,
+          );
           this.#recordAttempt(
             createAuditAttemptToken(),
             {
@@ -291,6 +330,7 @@ export class SiteRetentionService {
 
       if (purgeResult.deleted) {
         purgedSites += 1;
+        this.#metrics.retentionTransition("purged", "succeeded");
       }
       if (purgeResult.cleanupFailed) {
         artifactCleanupFailures += 1;

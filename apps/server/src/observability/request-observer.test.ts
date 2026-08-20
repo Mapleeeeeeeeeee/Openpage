@@ -2,20 +2,63 @@ import Fastify, { LogController } from "fastify";
 import { describe, expect, it } from "vitest";
 
 import { AsyncOperationContextStore } from "./operation-context.js";
-import { createRequestObserver } from "./request-observer.js";
+import {
+  createRequestObserver,
+  observeFlushedResponseBody,
+  type ResponseBodyByteOutput,
+} from "./request-observer.js";
+import { ApplicationMetrics } from "./metrics.js";
 import type {
   OperationalEventInput,
   StructuredLogger,
 } from "./structured-logger.js";
 
 describe("request observer", () => {
+  it("counts response body bytes only once after a successful output callback", () => {
+    const callbacks: Array<(error?: Error | null) => void> = [];
+    const output = {
+      write: ((_chunk: unknown, encodingOrCallback?: unknown, callback?: unknown) => {
+        callbacks.push(
+          (typeof encodingOrCallback === "function"
+            ? encodingOrCallback
+            : callback) as (error?: Error | null) => void,
+        );
+        return true;
+      }) as ResponseBodyByteOutput["write"],
+      end: ((_chunk?: unknown, encodingOrCallback?: unknown, callback?: unknown) => {
+        callbacks.push(
+          (typeof encodingOrCallback === "function"
+            ? encodingOrCallback
+            : callback) as (error?: Error | null) => void,
+        );
+        return output;
+      }) as ResponseBodyByteOutput["end"],
+    } satisfies ResponseBodyByteOutput;
+    let bytes = 0;
+    observeFlushedResponseBody(output, (flushed) => {
+      bytes += flushed;
+    });
+
+    output.write(Buffer.from("abc"));
+    output.end("de");
+    expect(bytes).toBe(0);
+    callbacks[0]?.(null);
+    expect(bytes).toBe(3);
+    callbacks[0]?.(null);
+    expect(bytes).toBe(3);
+    callbacks[1]?.(new Error("socket aborted before flush"));
+    expect(bytes).toBe(3);
+    callbacks[1]?.(null);
+    expect(bytes).toBe(3);
+  });
+
   it("completes onError followed by onResponse once and abort followed by response once", async () => {
     const events: OperationalEventInput[] = [];
     const hooks = new Map<string, (...args: never[]) => unknown>();
     const observer = createRequestObserver({
       logger: { write: (event) => events.push(event) },
       contextStore: new AsyncOperationContextStore(),
-      operationForRequest: () => "deterministicOperation",
+      operationForRequest: () => "getHealth",
       roots: { appRoot: "/workspace" },
       nowMilliseconds: (() => {
         const values = [10, 25, 30, 50];
@@ -67,7 +110,7 @@ describe("request observer", () => {
     const observer = createRequestObserver({
       logger,
       contextStore,
-      operationForRequest: () => "testOperation",
+      operationForRequest: () => "getHealth",
       roots: { appRoot: process.cwd() },
       nowMilliseconds: (() => {
         let now = 0;
@@ -104,7 +147,7 @@ describe("request observer", () => {
     expect(success.headers["x-request-id"]).toBeTruthy();
     expect(success.headers["x-request-id"]).not.toBe("attacker");
     expect(failure.headers["x-request-id"]).toBeTruthy();
-    expect(success.json()).toEqual({ operation: "testOperation" });
+    expect(success.json()).toEqual({ operation: "getHealth" });
     expect(events).toHaveLength(3);
     expect(events.map((event) => event.requestId)).toEqual([
       success.headers["x-request-id"],
@@ -122,6 +165,39 @@ describe("request observer", () => {
       errorCode: "INTERNAL_ERROR",
     });
     expect(events[1]?.correlationId).toBe(events[2]?.correlationId);
+    await app.close();
+  });
+
+  it("exports an accepted request as in-flight until its response completes", async () => {
+    const metrics = new ApplicationMetrics();
+    const app = Fastify({ logger: false });
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const observer = createRequestObserver({
+      logger: { write() {} },
+      contextStore: new AsyncOperationContextStore(),
+      operationForRequest: () => "getHealth",
+      roots: { appRoot: process.cwd() },
+      metrics,
+    });
+    observer.register(app);
+    app.get("/barrier", async () => {
+      await barrier;
+      return { ok: true };
+    });
+
+    const responsePromise = app.inject({ method: "GET", url: "/barrier" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await metrics.registry.metrics()).toContain(
+      'page_http_requests_in_flight{plane="management",operation="getHealth",method="GET"} 1',
+    );
+    release();
+    expect((await responsePromise).statusCode).toBe(200);
+    expect(await metrics.registry.metrics()).toContain(
+      'page_http_requests_in_flight{plane="management",operation="getHealth",method="GET"} 0',
+    );
     await app.close();
   });
 });

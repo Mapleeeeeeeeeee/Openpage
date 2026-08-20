@@ -4,7 +4,11 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FilesystemDataMutationCoordinator } from "./data-mutation-coordinator.js";
+import {
+  FilesystemDataMutationCoordinator,
+  InProcessDataMutationCoordinator,
+} from "./data-mutation-coordinator.js";
+import { ApplicationMetrics } from "../observability/metrics.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -17,6 +21,67 @@ afterEach(async () => {
 });
 
 describe("FilesystemDataMutationCoordinator", () => {
+  it("reports production filesystem-lock queue depth and wait at the real lock boundary", async () => {
+    const dataDirectory = await createDataDirectory();
+    const metrics = new ApplicationMetrics();
+    let nowMilliseconds = 0;
+    const coordinator = new FilesystemDataMutationCoordinator(
+      dataDirectory,
+      metrics,
+      () => nowMilliseconds,
+    );
+    const firstEntered = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const first = coordinator.runExclusive(async () => {
+      firstEntered.resolve();
+      await releaseFirst.promise;
+    }, "createSite");
+    await firstEntered.promise;
+    expect(metricValue(await metrics.registry.metrics(), "page_mutation_queue_depth")).toBe(1);
+
+    nowMilliseconds = 10;
+    const second = coordinator.runExclusive(async () => undefined, "deleteSite");
+    expect(metricValue(await metrics.registry.metrics(), "page_mutation_queue_depth")).toBe(2);
+    nowMilliseconds = 20;
+    releaseFirst.resolve();
+    await Promise.all([first, second]);
+
+    const exposition = await metrics.registry.metrics();
+    expect(metricValue(exposition, "page_mutation_queue_depth")).toBe(0);
+    expect(exposition).toContain(
+      'page_mutation_wait_duration_seconds_count{operation="deleteSite"} 1',
+    );
+    expect(exposition).toContain(
+      'page_mutation_wait_duration_seconds_sum{operation="deleteSite"} 0.01',
+    );
+  });
+
+  it("moves queue depth through real barriers and records each acquisition wait", async () => {
+    const metrics = new ApplicationMetrics();
+    const coordinator = new InProcessDataMutationCoordinator(metrics);
+    const releaseFirst = deferred<void>();
+    const firstEntered = deferred<void>();
+    const first = coordinator.runExclusive(async () => {
+      firstEntered.resolve();
+      await releaseFirst.promise;
+    }, "createSite");
+    await firstEntered.promise;
+    expect(metricValue(await metrics.registry.metrics(), "page_mutation_queue_depth")).toBe(1);
+
+    const second = coordinator.runExclusive(async () => undefined, "deleteSite");
+    expect(metricValue(await metrics.registry.metrics(), "page_mutation_queue_depth")).toBe(2);
+    releaseFirst.resolve();
+    await Promise.all([first, second]);
+
+    const exposition = await metrics.registry.metrics();
+    expect(metricValue(exposition, "page_mutation_queue_depth")).toBe(0);
+    expect(exposition).toContain(
+      'page_mutation_wait_duration_seconds_count{operation="createSite"} 1',
+    );
+    expect(exposition).toContain(
+      'page_mutation_wait_duration_seconds_count{operation="deleteSite"} 1',
+    );
+  });
   it("serializes two coordinator instances for the same data directory", async () => {
     const dataDirectory = await createDataDirectory();
     const first = new FilesystemDataMutationCoordinator(dataDirectory);
@@ -78,6 +143,12 @@ async function createDataDirectory(): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "mutation-coordinator-"));
   temporaryDirectories.push(directory);
   return directory;
+}
+
+function metricValue(exposition: string, name: string): number {
+  const line = exposition.split("\n").find((candidate) => candidate.startsWith(`${name} `));
+  if (line === undefined) throw new Error(`Missing metric ${name}`);
+  return Number(line.slice(name.length + 1));
 }
 
 function deferred<T>(): {

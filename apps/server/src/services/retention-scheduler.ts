@@ -1,9 +1,14 @@
 import type { RetentionLogger } from "./site-retention-service.js";
+import { performance } from "node:perf_hooks";
 import {
   AsyncOperationContextStore,
   createSystemOperationContext,
   type OperationContextStore,
 } from "../observability/operation-context.js";
+import {
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../observability/metrics.js";
 
 export interface RetentionSweeper {
   sweep(): Promise<unknown>;
@@ -20,6 +25,8 @@ export type RetentionSchedulerOptions = {
   logger?: RetentionLogger;
   timer?: SchedulerTimer;
   operationContextStore?: OperationContextStore;
+  metrics?: MetricsObserver;
+  epochMilliseconds?: () => number;
 };
 
 const systemTimer: SchedulerTimer = {
@@ -39,6 +46,8 @@ export class RetentionScheduler {
   readonly #logger: RetentionLogger;
   readonly #timer: SchedulerTimer;
   readonly #operationContextStore: OperationContextStore;
+  readonly #metrics: MetricsObserver;
+  readonly #epochMilliseconds: () => number;
   #state: SchedulerState = "stopped";
   #timerHandle: unknown;
   #startPromise: Promise<void> | null = null;
@@ -62,6 +71,8 @@ export class RetentionScheduler {
     this.#timer = options.timer ?? systemTimer;
     this.#operationContextStore =
       options.operationContextStore ?? new AsyncOperationContextStore();
+    this.#metrics = options.metrics ?? NOOP_METRICS;
+    this.#epochMilliseconds = options.epochMilliseconds ?? Date.now;
   }
 
   /** Starts one startup sweep and then periodic sweeps. Repeated starts do not add timers. */
@@ -178,9 +189,21 @@ export class RetentionScheduler {
   #runSweep(failureMessage: string): Promise<void> {
     const context = createSystemOperationContext("retention.sweep");
     return this.#operationContextStore.run(context, async () => {
+      const startedAt = performance.now();
+      this.#metrics.retentionRunStarted(this.#epochMilliseconds() / 1_000);
       try {
         await this.#retentionService.sweep();
+        this.#metrics.retentionSweepCompleted(
+          "succeeded",
+          (performance.now() - startedAt) / 1_000,
+        );
+        this.#metrics.retentionRunSucceeded(this.#epochMilliseconds() / 1_000);
       } catch (error: unknown) {
+        this.#metrics.retentionSweepCompleted(
+          "failed",
+          (performance.now() - startedAt) / 1_000,
+        );
+        this.#metrics.retentionRunFailed();
         this.#logger.error(
           { event: "retention_sweep_failed", err: error },
           failureMessage,

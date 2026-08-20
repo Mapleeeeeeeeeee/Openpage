@@ -3,12 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openDatabase } from "../../src/repositories/database.js";
 import { SqliteAuditRepository } from "../../src/repositories/audit-repository.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
+import { ApplicationMetrics } from "../../src/observability/metrics.js";
+import {
+  AuditAttemptObserver,
+  createAuditAttemptToken,
+} from "../../src/services/audit-attempt-observer.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -80,9 +85,10 @@ describe("SqliteAuditRepository", () => {
     });
   });
 
-  it("rolls back site metadata when the success Audit insert fails", () => {
+  it("rolls back site metadata and counts a failed success Audit insert once", async () => {
     const { database } = createDatabase();
-    const repository = new SqliteSiteRepository(database);
+    const metrics = new ApplicationMetrics();
+    const repository = new SqliteSiteRepository(database, metrics);
     database.exec(`
       CREATE TRIGGER reject_site_created_audit
       BEFORE INSERT ON audit_events
@@ -104,6 +110,83 @@ describe("SqliteAuditRepository", () => {
     expect(
       database.prepare("SELECT COUNT(*) AS count FROM audit_events").get(),
     ).toEqual({ count: 0 });
+    const text = await metrics.registry.metrics();
+    expect(text).toContain(
+      'page_audit_writes_total{operation="site.created",outcome="failed"} 1',
+    );
+    expect(text).toContain(
+      'page_audit_write_failures_total{operation="site.created",outcome="failed"} 1',
+    );
+  });
+
+  it("counts a best-effort insert failure once across repository and observer", async () => {
+    const { database, directory } = createDatabase();
+    const metrics = new ApplicationMetrics();
+    const repository = new SqliteAuditRepository(database, metrics);
+    database.exec(`
+      CREATE TRIGGER reject_site_deleted_audit
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action = 'site.deleted'
+      BEGIN SELECT RAISE(ABORT, 'injected attempt failure'); END
+    `);
+    const observer = new AuditAttemptObserver(
+      repository,
+      { write() {} },
+      { appRoot: directory },
+      metrics,
+    );
+
+    observer.recordOnce(createAuditAttemptToken(), {
+      ...identity(),
+      action: "site.deleted",
+      outcome: "rejected",
+      errorCode: "SYSTEM_SITE_IMMUTABLE",
+      resourceType: "site",
+      resourceId: SITE_ID,
+      metadata: { siteId: SITE_ID, isSystem: true },
+    });
+
+    const text = await metrics.registry.metrics();
+    expect(text).toContain(
+      'page_audit_writes_total{operation="site.deleted",outcome="failed"} 1',
+    );
+    expect(text).toContain(
+      'page_audit_write_failures_total{operation="site.deleted",outcome="rejected"} 1',
+    );
+    expect(text.match(/page_audit_write_failures_total\{/gu)).toHaveLength(1);
+  });
+
+  it("records a real SQLite busy transaction against its fixed operation label", async () => {
+    const { database, directory } = createDatabase();
+    const competing = new Database(join(directory, "app.sqlite"));
+    competing.pragma("busy_timeout = 1");
+    const metrics = new ApplicationMetrics();
+    const repository = new SqliteAuditRepository(competing, metrics);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      expect(() =>
+        repository.startSnapshot(
+          {
+            since: null,
+            action: null,
+            resourceId: null,
+            outcome: null,
+            limit: 100,
+          },
+          OCCURRED_AT,
+        ),
+      ).toThrowError(expect.objectContaining({ code: "SQLITE_BUSY" }));
+    } finally {
+      database.exec("ROLLBACK");
+      competing.close();
+    }
+    const text = await metrics.registry.metrics();
+    expect(text).toContain(
+      'page_sqlite_busy_total{operation="auditSnapshotStart"} 1',
+    );
+    expect(text).toContain(
+      'page_sqlite_transaction_duration_seconds_count{operation="auditSnapshotStart",outcome="failed"} 1',
+    );
   });
 
   it("keeps Audit history after the audited site is deleted", () => {
