@@ -64,6 +64,38 @@ describe("renderer", () => {
     expect(stderr.value()).toBe("");
   });
 
+  it("renders a server request ID in human and JSON errors without changing local errors", () => {
+    const serverError = new CliError(
+      "SITE_NOT_FOUND",
+      "Missing",
+      { siteId: "site" },
+      {
+        requestId: "req-42",
+      },
+    );
+    const humanOut = outputBuffer();
+    const humanErr = outputBuffer();
+    createRenderer("human", humanOut.stream, humanErr.stream).renderError(
+      serverError,
+    );
+    expect(humanErr.value()).toBe(
+      "SITE_NOT_FOUND: Missing\nRequest ID: req-42\n",
+    );
+
+    const jsonOut = outputBuffer();
+    createRenderer("json", jsonOut.stream, outputBuffer().stream).renderError(
+      serverError,
+    );
+    expect(JSON.parse(jsonOut.value())).toEqual({
+      ok: false,
+      error: {
+        code: "SITE_NOT_FOUND",
+        message: "Missing",
+        details: { siteId: "site", requestId: "req-42" },
+      },
+    });
+  });
+
   it("rejects quiet success without an Artifact URL", () => {
     const stdout = outputBuffer();
     expect(() =>

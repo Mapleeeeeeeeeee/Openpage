@@ -43,20 +43,26 @@ export function createRenderer(
     },
     renderError(error) {
       if (mode === "json") {
+        const details =
+          error.requestId === null
+            ? error.details
+            : { ...error.details, requestId: error.requestId };
         stdout.write(
           `${JSON.stringify({
             ok: false,
             error: {
               code: error.code,
               message: error.message,
-              details: error.details,
+              details,
             },
           })}\n`,
         );
         return;
       }
 
-      stderr.write(`${error.code}: ${error.message}\n`);
+      stderr.write(
+        `${error.code}: ${error.message}\n${error.requestId === null ? "" : `Request ID: ${error.requestId}\n`}`,
+      );
     },
   };
 }

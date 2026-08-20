@@ -102,14 +102,16 @@ export function createCommandHandlers(
         const pageApi = api(input);
         const site =
           input.target === undefined
-            ? await pageApi.createSite({
-                artifact: prepared.file,
-                ...(input.name === undefined ? {} : { name: input.name }),
-                ...(input.label === undefined ? {} : { label: input.label }),
-                ...(input.retention === undefined
-                  ? {}
-                  : { retention: input.retention }),
-              })
+            ? (
+                await pageApi.createSite({
+                  artifact: prepared.file,
+                  ...(input.name === undefined ? {} : { name: input.name }),
+                  ...(input.label === undefined ? {} : { label: input.label }),
+                  ...(input.retention === undefined
+                    ? {}
+                    : { retention: input.retention }),
+                })
+              ).data
             : await deployToExisting(
                 pageApi,
                 { ...input, target: input.target },
@@ -129,17 +131,17 @@ export function createCommandHandlers(
     },
 
     async list(input) {
-      const sites = (await api(input).listSites()).sites;
+      const sites = (await api(input).listSites()).data.sites;
       return { data: { sites }, humanLines: formatSiteList(sites) };
     },
 
     async show(input) {
-      const site = await api(input).resolveSite(input.target);
+      const site = (await api(input).resolveSite(input.target)).data;
       return siteResult(site, formatSite(site));
     },
 
     async history(input) {
-      const site = await api(input).resolveSite(input.target);
+      const site = (await api(input).resolveSite(input.target)).data;
       return {
         data: {
           siteId: site.id,
@@ -152,9 +154,9 @@ export function createCommandHandlers(
 
     async rollback(input) {
       const pageApi = api(input);
-      const site = await pageApi.resolveSite(input.target);
+      const site = (await pageApi.resolveSite(input.target)).data;
       const deployment = deploymentByVersion(site, input.version);
-      const updated = await pageApi.rollback(site.id, deployment.id);
+      const updated = (await pageApi.rollback(site.id, deployment.id)).data;
       return siteResult(updated, [
         `Rolled back ${updated.id} to version ${input.version}`,
         `URL: ${updated.artifactUrl}`,
@@ -163,8 +165,9 @@ export function createCommandHandlers(
 
     async retention(input) {
       const pageApi = api(input);
-      const site = await pageApi.resolveSite(input.target);
-      const updated = await pageApi.updateRetention(site.id, input.retention);
+      const site = (await pageApi.resolveSite(input.target)).data;
+      const updated = (await pageApi.updateRetention(site.id, input.retention))
+        .data;
       return siteResult(updated, [
         `Retention updated for ${updated.id}`,
         `Retention: ${formatRetention(updated.retention)}`,
@@ -173,8 +176,8 @@ export function createCommandHandlers(
 
     async restore(input) {
       const pageApi = api(input);
-      const site = await pageApi.resolveSite(input.target);
-      const restored = await pageApi.restore(site.id);
+      const site = (await pageApi.resolveSite(input.target)).data;
+      const restored = (await pageApi.restore(site.id)).data;
       return siteResult(restored, [
         `Restored ${restored.id}`,
         `URL: ${restored.artifactUrl}`,
@@ -183,7 +186,7 @@ export function createCommandHandlers(
 
     async delete(input) {
       const pageApi = api(input);
-      const site = await pageApi.resolveSite(input.target);
+      const site = (await pageApi.resolveSite(input.target)).data;
       await pageApi.deleteSite(site.id);
       return {
         data: { deleted: true, siteId: site.id },
@@ -192,7 +195,7 @@ export function createCommandHandlers(
     },
 
     async resolveOpen(input) {
-      const site = await api(input).resolveSite(input.target);
+      const site = (await api(input).resolveSite(input.target)).data;
       return { artifactUrl: site.artifactUrl };
     },
   };
@@ -203,13 +206,15 @@ async function deployToExisting(
   input: DeployCommandInput & { target: SiteTarget },
   artifact: File,
 ): Promise<SiteDetailResponse> {
-  const site = await pageApi.resolveSite(input.target);
-  return pageApi.createDeployment(site.id, {
-    artifact,
-    expectedActiveDeploymentId: site.activeDeploymentId,
-    ...(input.label === undefined ? {} : { label: input.label }),
-    force: input.force,
-  });
+  const site = (await pageApi.resolveSite(input.target)).data;
+  return (
+    await pageApi.createDeployment(site.id, {
+      artifact,
+      expectedActiveDeploymentId: site.activeDeploymentId,
+      ...(input.label === undefined ? {} : { label: input.label }),
+      force: input.force,
+    })
+  ).data;
 }
 
 async function withPreparedArtifact<T>(

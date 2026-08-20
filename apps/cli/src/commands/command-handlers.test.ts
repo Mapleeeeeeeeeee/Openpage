@@ -113,7 +113,7 @@ describe("remote command handlers", () => {
     const prepared = preparedArtifact();
     const pageApi = fakePageApi();
     vi.mocked(pageApi.createDeployment).mockResolvedValue(
-      detail({ activeDeploymentId: SECOND_DEPLOYMENT_ID }),
+      apiResult(detail({ activeDeploymentId: SECOND_DEPLOYMENT_ID })),
     );
     const handlers = createCommandHandlers({
       artifactPreparer: preparer(prepared),
@@ -321,15 +321,17 @@ describe("remote command handlers", () => {
         index === 0 ? { ...deployment, label: "release\u009b31m" } : deployment,
       ),
     });
-    vi.mocked(pageApi.listSites).mockResolvedValue({
-      sites: [
-        {
-          ...summary(),
-          name: unsafeDetail.name,
-        },
-      ],
-    });
-    vi.mocked(pageApi.resolveSite).mockResolvedValue(unsafeDetail);
+    vi.mocked(pageApi.listSites).mockResolvedValue(
+      apiResult({
+        sites: [
+          {
+            ...summary(),
+            name: unsafeDetail.name,
+          },
+        ],
+      }),
+    );
+    vi.mocked(pageApi.resolveSite).mockResolvedValue(apiResult(unsafeDetail));
     const handlers = createCommandHandlers({ pageApiFactory: () => pageApi });
     const target = { kind: "site-id" as const, siteId: SITE_ID };
 
@@ -387,14 +389,16 @@ describe("remote command handlers", () => {
       activeDeploymentId: "550e8400-e29b-41d4-a716-446655440099",
     });
     vi.mocked(pageApi.resolveSite)
-      .mockResolvedValueOnce(missingActive)
-      .mockResolvedValueOnce({
-        ...detail(),
-        deployments: [
-          detail().deployments[0]!,
-          { ...detail().deployments[1]!, versionNumber: 1 },
-        ],
-      });
+      .mockResolvedValueOnce(apiResult(missingActive))
+      .mockResolvedValueOnce(
+        apiResult({
+          ...detail(),
+          deployments: [
+            detail().deployments[0]!,
+            { ...detail().deployments[1]!, versionNumber: 1 },
+          ],
+        }),
+      );
     const handlers = createCommandHandlers({ pageApiFactory: () => pageApi });
     const target = { kind: "site-id" as const, siteId: SITE_ID };
 
@@ -420,14 +424,16 @@ describe("remote command handlers", () => {
     const target = parseSiteTarget(URL);
     const forever: RetentionPolicy = { mode: "forever" };
     vi.mocked(pageApi.updateRetention).mockResolvedValue(
-      detail({
-        retention: forever,
-        lifecycle: {
-          status: "active",
-          lastActivityAt: "2026-08-19T00:01:00.000Z",
-          expiresAt: null,
-        },
-      }),
+      apiResult(
+        detail({
+          retention: forever,
+          lifecycle: {
+            status: "active",
+            lastActivityAt: "2026-08-19T00:01:00.000Z",
+            expiresAt: null,
+          },
+        }),
+      ),
     );
 
     const retention = await handlers.retention({
@@ -453,7 +459,7 @@ describe("remote command handlers", () => {
 
   it("reports an empty list without inventing a Site", async () => {
     const pageApi = fakePageApi();
-    vi.mocked(pageApi.listSites).mockResolvedValue({ sites: [] });
+    vi.mocked(pageApi.listSites).mockResolvedValue(apiResult({ sites: [] }));
     const handlers = createCommandHandlers({ pageApiFactory: () => pageApi });
 
     await expect(handlers.list(context())).resolves.toEqual({
@@ -514,17 +520,23 @@ async function consumeRequestBody(request: Request): Promise<string> {
 
 function fakePageApi(): PageApi {
   return {
-    listSites: vi.fn().mockResolvedValue({ sites: [summary()] }),
-    createSite: vi.fn().mockResolvedValue(detail()),
-    resolveSite: vi.fn().mockResolvedValue(detail()),
+    listSites: vi.fn().mockResolvedValue(apiResult({ sites: [summary()] })),
+    createSite: vi.fn().mockResolvedValue(apiResult(detail())),
+    resolveSite: vi.fn().mockResolvedValue(apiResult(detail())),
     createDeployment: vi
       .fn()
-      .mockResolvedValue(detail({ activeDeploymentId: SECOND_DEPLOYMENT_ID })),
-    rollback: vi.fn().mockResolvedValue(detail()),
-    updateRetention: vi.fn().mockResolvedValue(detail()),
-    restore: vi.fn().mockResolvedValue(detail()),
-    deleteSite: vi.fn().mockResolvedValue(undefined),
+      .mockResolvedValue(
+        apiResult(detail({ activeDeploymentId: SECOND_DEPLOYMENT_ID })),
+      ),
+    rollback: vi.fn().mockResolvedValue(apiResult(detail())),
+    updateRetention: vi.fn().mockResolvedValue(apiResult(detail())),
+    restore: vi.fn().mockResolvedValue(apiResult(detail())),
+    deleteSite: vi.fn().mockResolvedValue(apiResult(undefined)),
   };
+}
+
+function apiResult<T>(data: T): { data: T; requestId: string } {
+  return { data, requestId: "request-id" };
 }
 
 function summary() {
@@ -583,6 +595,9 @@ function detail(
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-request-id": "request-id",
+    },
   });
 }

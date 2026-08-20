@@ -1,4 +1,9 @@
 import type { RetentionLogger } from "./site-retention-service.js";
+import {
+  AsyncOperationContextStore,
+  createSystemOperationContext,
+  type OperationContextStore,
+} from "../observability/operation-context.js";
 
 export interface RetentionSweeper {
   sweep(): Promise<unknown>;
@@ -14,6 +19,7 @@ export type RetentionSchedulerOptions = {
   intervalMilliseconds: number;
   logger?: RetentionLogger;
   timer?: SchedulerTimer;
+  operationContextStore?: OperationContextStore;
 };
 
 const systemTimer: SchedulerTimer = {
@@ -32,6 +38,7 @@ export class RetentionScheduler {
   readonly #intervalMilliseconds: number;
   readonly #logger: RetentionLogger;
   readonly #timer: SchedulerTimer;
+  readonly #operationContextStore: OperationContextStore;
   #state: SchedulerState = "stopped";
   #timerHandle: unknown;
   #startPromise: Promise<void> | null = null;
@@ -53,6 +60,8 @@ export class RetentionScheduler {
     this.#intervalMilliseconds = options.intervalMilliseconds;
     this.#logger = options.logger ?? console;
     this.#timer = options.timer ?? systemTimer;
+    this.#operationContextStore =
+      options.operationContextStore ?? new AsyncOperationContextStore();
   }
 
   /** Starts one startup sweep and then periodic sweeps. Repeated starts do not add timers. */
@@ -120,7 +129,7 @@ export class RetentionScheduler {
 
   async #start(): Promise<void> {
     try {
-      await this.#retentionService.sweep();
+      await this.#runSweep("Startup retention sweep failed");
     } catch (error: unknown) {
       this.#state = "stopped";
       throw error;
@@ -154,12 +163,9 @@ export class RetentionScheduler {
 
     const tick = (async () => {
       try {
-        await this.#retentionService.sweep();
-      } catch (error: unknown) {
-        this.#logger.error(
-          { event: "retention_sweep_failed", err: error },
-          "Periodic retention sweep failed",
-        );
+        await this.#runSweep("Periodic retention sweep failed");
+      } catch {
+        /* the structured failure was written inside its operation context */
       }
     })().finally(() => {
       if (this.#inFlightTick === tick) {
@@ -167,5 +173,20 @@ export class RetentionScheduler {
       }
     });
     this.#inFlightTick = tick;
+  }
+
+  #runSweep(failureMessage: string): Promise<void> {
+    const context = createSystemOperationContext("retention.sweep");
+    return this.#operationContextStore.run(context, async () => {
+      try {
+        await this.#retentionService.sweep();
+      } catch (error: unknown) {
+        this.#logger.error(
+          { event: "retention_sweep_failed", err: error },
+          failureMessage,
+        );
+        throw error;
+      }
+    });
   }
 }

@@ -647,19 +647,22 @@ async function exerciseRetentionAndDelete(htmlPath) {
     "--api-url",
     managementOrigin,
   ]);
-  assert.deepEqual(expiredJson, {
-    status: 7,
-    signal: null,
-    stdout: `${JSON.stringify({
-      ok: false,
-      error: {
-        code: "SITE_EXPIRED",
-        message: `Site '${purged.id}' is expired`,
-        details: { siteId: purged.id },
+  assert.equal(expiredJson.status, 7);
+  assert.equal(expiredJson.signal, null);
+  assert.equal(expiredJson.stderr, "");
+  const expiredDocument = JSON.parse(expiredJson.stdout);
+  assert.deepEqual(expiredDocument, {
+    ok: false,
+    error: {
+      code: "SITE_EXPIRED",
+      message: `Site '${purged.id}' is expired`,
+      details: {
+        siteId: purged.id,
+        requestId: expiredDocument.error.details.requestId,
       },
-    })}\n`,
-    stderr: "",
+    },
   });
+  assert.match(expiredDocument.error.details.requestId, /^req-[0-9a-z]+$/u);
   const expectedExpiredError = `SITE_EXPIRED: Site '${purged.id}' is expired\n`;
   const expiredHuman = await runBuilt([
     "deploy",
@@ -670,12 +673,16 @@ async function exerciseRetentionAndDelete(htmlPath) {
     "--api-url",
     managementOrigin,
   ]);
-  assert.deepEqual(expiredHuman, {
-    status: 7,
-    signal: null,
-    stdout: "",
-    stderr: expectedExpiredError,
-  });
+  assert.equal(expiredHuman.status, 7);
+  assert.equal(expiredHuman.signal, null);
+  assert.equal(expiredHuman.stdout, "");
+  assert.match(
+    expiredHuman.stderr,
+    new RegExp(
+      `^${escapeRegex(expectedExpiredError)}Request ID: req-[0-9a-z]+\\n$`,
+      "u",
+    ),
+  );
   const expiredQuiet = await runBuilt([
     "deploy",
     htmlPath,
@@ -686,7 +693,16 @@ async function exerciseRetentionAndDelete(htmlPath) {
     "--api-url",
     managementOrigin,
   ]);
-  assert.deepEqual(expiredQuiet, expiredHuman);
+  assert.equal(expiredQuiet.status, 7);
+  assert.equal(expiredQuiet.signal, null);
+  assert.equal(expiredQuiet.stdout, "");
+  assert.match(
+    expiredQuiet.stderr,
+    new RegExp(
+      `^${escapeRegex(expectedExpiredError)}Request ID: req-[0-9a-z]+\\n$`,
+      "u",
+    ),
+  );
   assert.deepEqual(application.repository.findDetailById(purged.id), expired);
   assert.deepEqual(
     await readdir(
@@ -843,10 +859,9 @@ async function exerciseOpenModes(siteId, artifactUrl) {
     });
     assert.deepEqual(childSuccess, {
       exitCode: 0,
-      stdout:
-        argv.includes("--quiet")
-          ? `${artifactUrl}\n`
-          : `Opened ${artifactUrl}\n`,
+      stdout: argv.includes("--quiet")
+        ? `${artifactUrl}\n`
+        : `Opened ${artifactUrl}\n`,
       stderr: "",
       openedUrls: [],
     });
@@ -904,7 +919,10 @@ async function exerciseOpenModes(siteId, artifactUrl) {
       }
     }
 
-    const launcherLogPath = path.join(temporaryDirectory, "actual-launcher.log");
+    const launcherLogPath = path.join(
+      temporaryDirectory,
+      "actual-launcher.log",
+    );
     const jsonWithoutLaunch = await runBuilt(
       ["open", siteId, "--json", "--api-url", managementOrigin],
       {
@@ -1504,6 +1522,10 @@ function expectJsonError(result, exitCode, errorCode) {
   assert.equal(document.ok, false);
   assert.equal(document.error.code, errorCode);
   assert.equal(typeof document.error.details, "object");
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 async function startDelayedMutationProxy(targetOrigin) {

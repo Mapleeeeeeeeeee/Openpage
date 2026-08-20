@@ -30,11 +30,7 @@ import {
   type SiteListResponse,
 } from "@static-html-publishing/contracts";
 
-import {
-  CLI_ERROR_CODES,
-  CliError,
-  serverCliError,
-} from "../cli-error.js";
+import { CLI_ERROR_CODES, CliError, serverCliError } from "../cli-error.js";
 import type { SiteTarget } from "../targets/site-target.js";
 import type { CredentialProvider } from "./credential-provider.js";
 import {
@@ -62,21 +58,28 @@ export type CreateDeploymentInput = {
   force: boolean;
 };
 
+export type PageApiResult<T> = { data: T; requestId: string };
+
 export interface PageApi {
-  listSites(): Promise<SiteListResponse>;
-  createSite(input: CreateSiteInput): Promise<SiteDetailResponse>;
-  resolveSite(target: SiteTarget): Promise<SiteDetailResponse>;
+  listSites(): Promise<PageApiResult<SiteListResponse>>;
+  createSite(
+    input: CreateSiteInput,
+  ): Promise<PageApiResult<SiteDetailResponse>>;
+  resolveSite(target: SiteTarget): Promise<PageApiResult<SiteDetailResponse>>;
   createDeployment(
     siteId: string,
     input: CreateDeploymentInput,
-  ): Promise<SiteDetailResponse>;
-  rollback(siteId: string, deploymentId: string): Promise<SiteDetailResponse>;
+  ): Promise<PageApiResult<SiteDetailResponse>>;
+  rollback(
+    siteId: string,
+    deploymentId: string,
+  ): Promise<PageApiResult<SiteDetailResponse>>;
   updateRetention(
     siteId: string,
     retention: RetentionPolicy,
-  ): Promise<SiteDetailResponse>;
-  restore(siteId: string): Promise<SiteDetailResponse>;
-  deleteSite(siteId: string): Promise<void>;
+  ): Promise<PageApiResult<SiteDetailResponse>>;
+  restore(siteId: string): Promise<PageApiResult<SiteDetailResponse>>;
+  deleteSite(siteId: string): Promise<PageApiResult<void>>;
 }
 
 type ResponseSchema<T> = {
@@ -110,7 +113,7 @@ export class PageApiClient implements PageApi {
     this.#fetch = (options.fetchTransport ?? globalThis.fetch).bind(globalThis);
   }
 
-  async listSites(): Promise<SiteListResponse> {
+  async listSites(): Promise<PageApiResult<SiteListResponse>> {
     return this.#request(
       listSitesRoute,
       siteListResponseSchema,
@@ -119,7 +122,9 @@ export class PageApiClient implements PageApi {
     );
   }
 
-  async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
+  async createSite(
+    input: CreateSiteInput,
+  ): Promise<PageApiResult<SiteDetailResponse>> {
     const retentionFields =
       input.retention?.mode === "finite"
         ? { retentionDays: String(input.retention.days) }
@@ -144,39 +149,42 @@ export class PageApiClient implements PageApi {
     );
   }
 
-  async resolveSite(target: SiteTarget): Promise<SiteDetailResponse> {
+  async resolveSite(
+    target: SiteTarget,
+  ): Promise<PageApiResult<SiteDetailResponse>> {
     if (target.kind === "site-id") {
-      const site = await this.#request(
+      const result = await this.#request(
         getSiteRoute,
         siteDetailResponseSchema,
         MANAGEMENT_REQUEST_TIMEOUT_MS,
         (options, fetchTransport) =>
           generatedGetSite(target.siteId, options, fetchTransport),
       );
-      if (site.id !== target.siteId) {
+      if (result.data.id !== target.siteId) {
         throw malformedResponse(
           getSiteRoute.success.status,
           new Error("Site response does not identify the requested Site ID"),
+          result.requestId,
         );
       }
-      return site;
+      return result;
     }
 
-    const site = await this.#request(
+    const result = await this.#request(
       getSiteBySlugRoute,
       siteDetailResponseSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
       (options, fetchTransport) =>
         generatedGetSiteBySlug(target.slug, options, fetchTransport),
     );
-    assertCanonicalUrlTarget(site, target);
-    return site;
+    assertCanonicalUrlTarget(result.data, target, result.requestId);
+    return result;
   }
 
   async createDeployment(
     siteId: string,
     input: CreateDeploymentInput,
-  ): Promise<SiteDetailResponse> {
+  ): Promise<PageApiResult<SiteDetailResponse>> {
     return this.#request(
       createDeploymentRoute,
       siteDetailResponseSchema,
@@ -199,7 +207,7 @@ export class PageApiClient implements PageApi {
   async rollback(
     siteId: string,
     deploymentId: string,
-  ): Promise<SiteDetailResponse> {
+  ): Promise<PageApiResult<SiteDetailResponse>> {
     return this.#request(
       rollbackSiteRoute,
       siteDetailResponseSchema,
@@ -217,7 +225,7 @@ export class PageApiClient implements PageApi {
   async updateRetention(
     siteId: string,
     retention: RetentionPolicy,
-  ): Promise<SiteDetailResponse> {
+  ): Promise<PageApiResult<SiteDetailResponse>> {
     return this.#request(
       updateSiteRetentionRoute,
       siteDetailResponseSchema,
@@ -232,7 +240,7 @@ export class PageApiClient implements PageApi {
     );
   }
 
-  async restore(siteId: string): Promise<SiteDetailResponse> {
+  async restore(siteId: string): Promise<PageApiResult<SiteDetailResponse>> {
     return this.#request(
       restoreSiteRoute,
       siteDetailResponseSchema,
@@ -242,8 +250,8 @@ export class PageApiClient implements PageApi {
     );
   }
 
-  async deleteSite(siteId: string): Promise<void> {
-    await this.#request(
+  async deleteSite(siteId: string): Promise<PageApiResult<void>> {
+    return await this.#request(
       deleteSiteRoute,
       deleteSiteRoute.success.schema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
@@ -260,7 +268,7 @@ export class PageApiClient implements PageApi {
       options: RequestInit,
       fetchTransport: typeof globalThis.fetch,
     ) => Promise<GeneratedResponse>,
-  ): Promise<T> {
+  ): Promise<PageApiResult<T>> {
     return runWithTimeout(
       this.#signal,
       timeoutMs,
@@ -271,12 +279,17 @@ export class PageApiClient implements PageApi {
             ? undefined
             : { Authorization: `${credential.scheme} ${credential.token}` };
         let responseStatus = 0;
+        let requestId: string | null = null;
         const fetchTransport: typeof globalThis.fetch = async (input, init) => {
           try {
             const response = await this.#fetch(this.#url(input), init);
             responseStatus = response.status;
+            requestId = parseRequestId(response.headers, response.status);
             return response;
           } catch (error: unknown) {
+            if (error instanceof CliError) {
+              throw error;
+            }
             if (signal.aborted) {
               throw signal.reason;
             }
@@ -298,20 +311,34 @@ export class PageApiClient implements PageApi {
             throw error;
           }
           if (error instanceof SyntaxError) {
-            throw malformedResponse(responseStatus, error);
+            throw malformedResponse(responseStatus, error, requestId);
           }
           throw error;
         }
 
         if (response.status === contract.success.status) {
-          return parseResponse(response.status, response.data, schema);
+          return {
+            data: parseResponse(
+              response.status,
+              response.data,
+              schema,
+              requireCapturedRequestId(requestId, response.status),
+            ),
+            requestId: requireCapturedRequestId(requestId, response.status),
+          };
         }
         if (isDocumentedErrorStatus(contract, response.status)) {
-          throw parseServerError(contract, response.status, response.data);
+          throw parseServerError(
+            contract,
+            response.status,
+            response.data,
+            requireCapturedRequestId(requestId, response.status),
+          );
         }
         throw malformedResponse(
           response.status,
           new Error(`Unexpected HTTP ${response.status}`),
+          requireCapturedRequestId(requestId, response.status),
         );
       },
       { waitForOperationAfterAbort: true },
@@ -339,10 +366,11 @@ function parseResponse<T>(
   status: number,
   data: unknown,
   schema: ResponseSchema<T>,
+  requestId: string,
 ): T {
   const result = schema.safeParse(data);
   if (!result.success) {
-    throw malformedResponse(status, result.error);
+    throw malformedResponse(status, result.error, requestId);
   }
   return result.data;
 }
@@ -351,35 +379,68 @@ function parseServerError(
   contract: ManagementRouteContract,
   status: number,
   data: unknown,
+  requestId: string,
 ): CliError {
   const parsed = responseSchemaForStatus(contract, status).safeParse(data);
   if (!parsed.success) {
-    return malformedResponse(status, parsed.error);
+    return malformedResponse(status, parsed.error, requestId);
   }
   const response = parsed.data as ErrorResponse;
   if (errorStatusForRoute(contract, response.error.code) !== status) {
     return malformedResponse(
       status,
       new Error("Error code does not match the operation's HTTP status"),
+      requestId,
     );
   }
-  return serverError(response);
+  return serverError(response, requestId);
 }
 
-function serverError(response: ErrorResponse): CliError {
+function serverError(response: ErrorResponse, requestId: string): CliError {
   return serverCliError(
     response.error.code,
     response.error.message,
     response.error.details,
+    requestId,
   );
 }
 
-function malformedResponse(status: number, cause: unknown): CliError {
+function parseRequestId(headers: Headers, status: number): string {
+  const raw = headers.get("x-request-id");
+  const value = raw?.trim() ?? "";
+  if (
+    value.length === 0 ||
+    value.length > 128 ||
+    !/^[\x21-\x7e]+$/u.test(value)
+  ) {
+    throw malformedResponse(
+      status,
+      new Error("Missing or invalid X-Request-Id header"),
+    );
+  }
+  return value;
+}
+
+function requireCapturedRequestId(
+  requestId: string | null,
+  status: number,
+): string {
+  if (requestId === null) {
+    throw malformedResponse(status, new Error("Missing X-Request-Id header"));
+  }
+  return requestId;
+}
+
+function malformedResponse(
+  status: number,
+  cause: unknown,
+  requestId: string | null = null,
+): CliError {
   return new CliError(
     CLI_ERROR_CODES.MALFORMED_RESPONSE,
     "The Management API returned a response that does not match its contract.",
     { status },
-    { cause },
+    { cause, requestId },
   );
 }
 
@@ -395,11 +456,13 @@ function networkError(apiUrl: string, cause: unknown): CliError {
 function assertCanonicalUrlTarget(
   site: SiteDetailResponse,
   target: Extract<SiteTarget, { kind: "artifact-url" }>,
+  requestId: string,
 ): void {
   if (site.slug !== target.slug) {
     throw malformedResponse(
       getSiteBySlugRoute.success.status,
       new Error("Site response does not identify the requested slug"),
+      requestId,
     );
   }
   const artifactOrigin = new URL(site.artifactUrl).origin;

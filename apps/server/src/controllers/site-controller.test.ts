@@ -27,8 +27,11 @@ import {
 import { DEFAULT_UPLOAD_POLICY } from "../storage/upload-policy.js";
 import {
   registerSiteController,
+  managementOperationForRequest,
   type SiteControllerOptions,
 } from "./site-controller.js";
+import { AsyncOperationContextStore } from "../observability/operation-context.js";
+import { createRequestObserver } from "../observability/request-observer.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -100,7 +103,14 @@ function createServices(overrides: Partial<SiteControllerOptions> = {}) {
 
 async function createApp(options: SiteControllerOptions = createServices()) {
   const app = Fastify({ logger: false });
-  await registerSiteController(app, options);
+  const observer = createRequestObserver({
+    logger: { write: () => undefined },
+    contextStore: new AsyncOperationContextStore(),
+    operationForRequest: managementOperationForRequest,
+    roots: { appRoot: process.cwd() },
+  });
+  observer.register(app);
+  await registerSiteController(app, { ...options, requestObserver: observer });
   await app.ready();
   return app;
 }
@@ -172,6 +182,27 @@ async function sendRawHttpRequest(
 }
 
 describe("management API", () => {
+  it("returns a server-owned request ID on successful and rejected responses", async () => {
+    const app = await createApp();
+    const success = await app.inject({
+      method: "GET",
+      url: "/api/sites",
+      headers: { "x-request-id": "client-controlled" },
+    });
+    const rejected = await app.inject({
+      method: "GET",
+      url: "/api/sites/not-a-uuid",
+    });
+
+    expect(success.headers["x-request-id"]).toMatch(/^req-[0-9a-z]+$/u);
+    expect(success.headers["x-request-id"]).not.toBe("client-controlled");
+    expect(rejected.headers["x-request-id"]).toMatch(/^req-[0-9a-z]+$/u);
+    expect(rejected.headers["x-request-id"]).not.toBe(
+      success.headers["x-request-id"],
+    );
+    await app.close();
+  });
+
   it("leaves non-management route errors to Fastify's parent error boundary", async () => {
     const app = Fastify({ logger: false });
     await registerSiteController(app, createServices());
@@ -600,9 +631,7 @@ describe("management API", () => {
       });
     }
     expect(services.publishingService.createSite).not.toHaveBeenCalled();
-    expect(
-      services.publishingService.publishDeployment,
-    ).not.toHaveBeenCalled();
+    expect(services.publishingService.publishDeployment).not.toHaveBeenCalled();
     await app.close();
   });
 

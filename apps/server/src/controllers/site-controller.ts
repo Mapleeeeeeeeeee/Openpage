@@ -35,6 +35,7 @@ import {
 import { z } from "zod";
 
 import { DomainError } from "../domain/errors.js";
+import type { RequestObserver } from "../observability/request-observer.js";
 import type { PublishingService } from "../services/publishing-service.js";
 import type { SiteQueryService } from "../services/site-query-service.js";
 import type { SiteRetentionService } from "../services/site-retention-service.js";
@@ -66,6 +67,7 @@ export type SiteControllerOptions = {
   healthCheck: () => void | Promise<void>;
   maxUploadBytes: number;
   multipartStagingDirectory?: string;
+  requestObserver?: RequestObserver;
 };
 
 type StagedUpload = {
@@ -90,8 +92,16 @@ export async function registerSiteController(
   options: SiteControllerOptions,
 ): Promise<void> {
   await fastify.register(async (managementApi) => {
+    managementApi.addHook("onRequest", async (request, reply) => {
+      reply.header("x-request-id", String(request.id));
+    });
     await registerManagementApiRoutes(managementApi, options);
   });
+}
+
+export function managementOperationForRequest(request: FastifyRequest): string {
+  const operationId = request.routeOptions.config.managementOperationId;
+  return typeof operationId === "string" ? operationId : "managementFrontend";
 }
 
 async function registerManagementApiRoutes(
@@ -118,7 +128,13 @@ async function registerManagementApiRoutes(
     if (!hasManagementOperationId(request)) {
       throw error;
     }
-    await handleControllerError(error, request, reply, options.maxUploadBytes);
+    await handleControllerError(
+      error,
+      request,
+      reply,
+      options.maxUploadBytes,
+      options.requestObserver,
+    );
   });
 
   routes.route({
@@ -131,10 +147,12 @@ async function registerManagementApiRoutes(
         await options.healthCheck();
         return sendSuccess(reply, getHealthRoute, { status: "ok" });
       } catch (error: unknown) {
-        request.log.error(
-          { err: error, requestId: request.id },
-          "Management health check failed",
-        );
+        options.requestObserver?.noteError(request, {
+          error,
+          errorCode: "INTERNAL_ERROR",
+          statusCode: 503,
+          component: "database",
+        });
         return sendError(
           reply,
           getHealthRoute,
@@ -172,6 +190,7 @@ async function registerManagementApiRoutes(
         createSiteRoute.multipart.artifactField,
         options.multipartStagingDirectory,
         options.maxUploadBytes,
+        options.requestObserver,
       );
       try {
         const parsedFields = parseRequestInput(
@@ -206,7 +225,7 @@ async function registerManagementApiRoutes(
         );
         return sendSuccess(reply, createSiteRoute, response);
       } finally {
-        await removeStagedUpload(upload, request);
+        await removeStagedUpload(upload, request, options.requestObserver);
       }
     },
   });
@@ -261,6 +280,7 @@ async function registerManagementApiRoutes(
         createDeploymentRoute.multipart.artifactField,
         options.multipartStagingDirectory,
         options.maxUploadBytes,
+        options.requestObserver,
       );
       try {
         const parsedFields = parseRequestInput(
@@ -282,7 +302,7 @@ async function registerManagementApiRoutes(
         );
         return sendSuccess(reply, createDeploymentRoute, response);
       } finally {
-        await removeStagedUpload(upload, request);
+        await removeStagedUpload(upload, request, options.requestObserver);
       }
     },
   });
@@ -395,6 +415,7 @@ async function stageMultipartUpload(
   artifactField: string,
   stagingDirectory: string | undefined,
   maxUploadBytes: number,
+  requestObserver: RequestObserver | undefined,
 ): Promise<{ fields: Record<string, string>; upload: StagedUpload }> {
   const fields: Record<string, string> = {};
   const seenFields = new Set<string>();
@@ -446,7 +467,7 @@ async function stageMultipartUpload(
     }
   } catch (error: unknown) {
     if (upload !== undefined) {
-      await removeStagedUpload(upload, request);
+      await removeStagedUpload(upload, request, requestObserver);
     }
     throw mapMultipartError(error, maxUploadBytes);
   }
@@ -460,7 +481,7 @@ async function stageMultipartUpload(
 
   if (validationError !== undefined || upload === undefined) {
     if (upload !== undefined) {
-      await removeStagedUpload(upload, request);
+      await removeStagedUpload(upload, request, requestObserver);
     }
     throw (
       validationError ??
@@ -518,14 +539,18 @@ async function writeStagedUpload(
 async function removeStagedUpload(
   upload: StagedUpload,
   request: FastifyRequest,
+  requestObserver: RequestObserver | undefined,
 ): Promise<void> {
   try {
     await rm(upload.directory, { recursive: true, force: true });
   } catch (error: unknown) {
-    request.log.warn(
-      { err: error, requestId: request.id },
-      "Multipart staging cleanup failed",
-    );
+    requestObserver?.writeFailure(request, {
+      component: "storage",
+      event: "storage.cleanup.failed",
+      diagnostic: "CLEANUP_FAILED",
+      retryable: true,
+      error,
+    });
   }
 }
 
@@ -613,30 +638,48 @@ async function handleControllerError(
   request: FastifyRequest,
   reply: FastifyReply,
   maxUploadBytes: number,
+  requestObserver: RequestObserver | undefined,
 ): Promise<void> {
   const route = routeForRequest(request);
   if (error instanceof RequestInputError) {
+    requestObserver?.noteError(request, {
+      error,
+      errorCode: error.code,
+      statusCode:
+        error.code === "LIMIT_EXCEEDED"
+          ? 413
+          : error.code === "INVALID_ARTIFACT"
+            ? 422
+            : 400,
+    });
     await sendError(reply, route, error.code, error.message, error.details);
     return;
   }
   if (hasZodFastifySchemaValidationErrors(error)) {
-    await sendError(
-      reply,
-      route,
-      "INVALID_INPUT",
-      "Request input is invalid",
-    );
+    requestObserver?.noteError(request, {
+      error,
+      errorCode: "INVALID_INPUT",
+      statusCode: 400,
+    });
+    await sendError(reply, route, "INVALID_INPUT", "Request input is invalid");
     return;
   }
   if (error instanceof DomainError) {
-    if (errorStatusForRoute(route, error.code) !== undefined) {
+    const documentedStatus = errorStatusForRoute(route, error.code);
+    if (documentedStatus !== undefined) {
+      requestObserver?.noteError(request, {
+        error,
+        errorCode: error.code,
+        statusCode: documentedStatus,
+      });
       await sendError(reply, route, error.code, error.message, error.details);
       return;
     }
-    request.log.error(
-      { err: error, requestId: request.id, operationId: route.operationId },
-      "Management route returned an undocumented domain error",
-    );
+    requestObserver?.noteError(request, {
+      error,
+      errorCode: "INTERNAL_ERROR",
+      statusCode: 500,
+    });
     await sendError(reply, route, "INTERNAL_ERROR", "Internal server error");
     return;
   }
@@ -648,6 +691,7 @@ async function handleControllerError(
       request,
       reply,
       maxUploadBytes,
+      requestObserver,
     );
     return;
   }
@@ -658,14 +702,20 @@ async function handleControllerError(
       (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
       (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_MEDIA_TYPE")
   ) {
+    requestObserver?.noteError(request, {
+      error,
+      errorCode: "INVALID_INPUT",
+      statusCode: 400,
+    });
     await sendError(reply, route, "INVALID_INPUT", "Request input is invalid");
     return;
   }
 
-  request.log.error(
-    { err: error, requestId: request.id },
-    "Unexpected management API error",
-  );
+  requestObserver?.noteError(request, {
+    error,
+    errorCode: "INTERNAL_ERROR",
+    statusCode: 500,
+  });
   await sendError(reply, route, "INTERNAL_ERROR", "Internal server error");
 }
 

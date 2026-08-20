@@ -10,6 +10,10 @@ import type {
   RetentionLogger,
   RetentionSweepResult,
 } from "./site-retention-service.js";
+import {
+  AsyncOperationContextStore,
+  type OperationContext,
+} from "../observability/operation-context.js";
 
 const SWEEP_RESULT: RetentionSweepResult = {
   expiredSites: 0,
@@ -23,6 +27,89 @@ afterEach(() => {
 });
 
 describe("RetentionScheduler", () => {
+  it("shares one system operation context across successful startup and failed periodic sweeps", async () => {
+    const store = new AsyncOperationContextStore();
+    const timer = new FakeTimer();
+    const seenBySweep: OperationContext[] = [];
+    const seenByLogger: OperationContext[] = [];
+    const periodicLogged = deferred<void>();
+    let sweepNumber = 0;
+    const periodicError = new Error("periodic failure");
+    const scheduler = new RetentionScheduler({
+      retentionService: {
+        async sweep() {
+          seenBySweep.push(store.require());
+          sweepNumber += 1;
+          if (sweepNumber === 2) throw periodicError;
+        },
+      },
+      intervalMilliseconds: 60_000,
+      timer,
+      operationContextStore: store,
+      logger: {
+        warn: () => undefined,
+        error(context, message) {
+          seenByLogger.push(store.require());
+          expect(context).toEqual({
+            event: "retention_sweep_failed",
+            err: periodicError,
+          });
+          expect(message).toBe("Periodic retention sweep failed");
+          periodicLogged.resolve(undefined);
+        },
+      },
+    });
+
+    await scheduler.start();
+    timer.fire();
+    await periodicLogged.promise;
+
+    expect(seenBySweep).toHaveLength(2);
+    expect(seenByLogger).toHaveLength(1);
+    expect(seenBySweep[0]).toMatchObject({
+      operation: "retention.sweep",
+      requestId: null,
+      actor: { type: "system", id: null },
+    });
+    expect(seenBySweep[1]?.correlationId).not.toBe(
+      seenBySweep[0]?.correlationId,
+    );
+    expect(seenByLogger[0]).toBe(seenBySweep[1]);
+    await scheduler.stop();
+  });
+
+  it("logs startup failure inside the same retention operation context", async () => {
+    const store = new AsyncOperationContextStore();
+    const error = new Error("startup failure");
+    let sweepContext: OperationContext | null = null;
+    let logContext: OperationContext | null = null;
+    const scheduler = new RetentionScheduler({
+      retentionService: {
+        async sweep() {
+          sweepContext = store.require();
+          throw error;
+        },
+      },
+      intervalMilliseconds: 60_000,
+      operationContextStore: store,
+      logger: {
+        warn: () => undefined,
+        error(context, message) {
+          logContext = store.require();
+          expect(context).toEqual({
+            event: "retention_sweep_failed",
+            err: error,
+          });
+          expect(message).toBe("Startup retention sweep failed");
+        },
+      },
+    });
+
+    await expect(scheduler.start()).rejects.toBe(error);
+    expect(logContext).toBe(sweepContext);
+    expect(sweepContext).toMatchObject({ operation: "retention.sweep" });
+  });
+
   it("rejects startup and installs no timer when the startup sweep fails", async () => {
     const context = createContext();
     context.sweeper.queueFailure(new Error("database unavailable"));

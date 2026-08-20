@@ -1,19 +1,27 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import proxy from "@fastify/http-proxy";
 import staticFiles from "@fastify/static";
-import fastify, { type FastifyInstance } from "fastify";
+import fastify, { LogController, type FastifyInstance } from "fastify";
 import type Database from "better-sqlite3";
 
 import { buildArtifactServer } from "./controllers/artifact-controller.js";
-import { registerSiteController } from "./controllers/site-controller.js";
+import { artifactOperationForRequest } from "./controllers/artifact-controller.js";
+import {
+  managementOperationForRequest,
+  registerSiteController,
+} from "./controllers/site-controller.js";
 import type { ServiceClock } from "./domain/models.js";
 import { openDatabase } from "./repositories/database.js";
 import { SqliteSiteRepository } from "./repositories/site-repository.js";
 import { ArtifactAccessService } from "./services/artifact-access-service.js";
-import { PublishingService } from "./services/publishing-service.js";
+import {
+  PublishingService,
+  type PublishingOperationObserver,
+} from "./services/publishing-service.js";
 import { FilesystemDataMutationCoordinator } from "./services/data-mutation-coordinator.js";
 import {
   RetentionScheduler,
@@ -29,6 +37,22 @@ import { FilesystemArtifactStorage } from "./storage/artifact-storage.js";
 import type { UploadPolicy } from "./storage/upload-policy.js";
 import type { AppConfig } from "./config.js";
 import { ApplicationStartupCancelledError } from "./application-lifecycle-error.js";
+import {
+  AsyncOperationContextStore,
+  createSystemOperationContext,
+  type OperationContextStore,
+} from "./observability/operation-context.js";
+import { createRequestObserver } from "./observability/request-observer.js";
+import {
+  createStructuredLogger,
+  emptyMeasurements,
+  sanitizeError,
+  type StructuredLogger,
+  type Component,
+  type OperationalEventName,
+  type SafeDiagnosticCode,
+} from "./observability/structured-logger.js";
+import type { ServiceLogger } from "./domain/models.js";
 
 export type ApplicationPaths = {
   migrationsDirectory: string;
@@ -43,6 +67,8 @@ export type ApplicationResources = {
   publishingService: PublishingService;
   retentionService: SiteRetentionService;
   mutationCoordinator: FilesystemDataMutationCoordinator;
+  structuredLogger: StructuredLogger;
+  operationContextStore: OperationContextStore;
 };
 
 export type Application = ApplicationResources & {
@@ -58,18 +84,34 @@ export type ApplicationRuntimeAdapters = {
   clock?: ServiceClock;
   retentionTimer?: SchedulerTimer;
   retentionLogger?: RetentionLogger;
+  structuredLogger?: StructuredLogger;
+  operationContextStore?: OperationContextStore;
 };
 
 const systemClock: ServiceClock = { now: () => new Date() };
-const systemRetentionLogger: RetentionLogger = console;
 
 export async function createApplicationResources(
   config: AppConfig,
   paths: Pick<ApplicationPaths, "migrationsDirectory">,
-  adapters: Pick<ApplicationRuntimeAdapters, "clock" | "retentionLogger"> = {},
+  adapters: Pick<
+    ApplicationRuntimeAdapters,
+    "clock" | "retentionLogger" | "structuredLogger" | "operationContextStore"
+  > = {},
 ): Promise<ApplicationResources> {
   const clock = adapters.clock ?? systemClock;
-  const retentionLogger = adapters.retentionLogger ?? systemRetentionLogger;
+  const appRoot = path.resolve(paths.migrationsDirectory, "..");
+  const structuredLogger =
+    adapters.structuredLogger ?? createStructuredLogger();
+  const operationContextStore =
+    adapters.operationContextStore ?? new AsyncOperationContextStore();
+  const roots = { appRoot, dataDirectory: config.dataDirectory };
+  const operationalLogger = createOperationalLegacyLogger(
+    structuredLogger,
+    operationContextStore,
+    roots,
+  );
+  const retentionLogger =
+    adapters.retentionLogger ?? operationalLogger.retention;
   await assertAtomicStorageDirectories(config.dataDirectory);
   const database = openDatabase({
     databasePath: path.join(config.dataDirectory, "db", "app.sqlite"),
@@ -86,10 +128,32 @@ export async function createApplicationResources(
     const mutationCoordinator = new FilesystemDataMutationCoordinator(
       config.dataDirectory,
     );
-    await mutationCoordinator.runExclusive(async () => {
-      const referencedDeployments = repository.listReferencedDeploymentKeys();
-      await storage.reconcile(referencedDeployments);
-    });
+    await operationContextStore.run(
+      createSystemOperationContext("reconcileStorage"),
+      async () => {
+        try {
+          await mutationCoordinator.runExclusive(async () => {
+            const referencedDeployments =
+              repository.listReferencedDeploymentKeys();
+            await storage.reconcile(referencedDeployments);
+          });
+        } catch (error: unknown) {
+          writeOperationalFailure(
+            structuredLogger,
+            operationContextStore,
+            roots,
+            {
+              component: "storage",
+              event: "storage.reconcile.failed",
+              diagnostic: "RECONCILE_FAILED",
+              retryable: true,
+              error,
+            },
+          );
+          throw error;
+        }
+      },
+    );
     const queryService = new SiteQueryService(
       repository,
       config.artifactPublicBaseUrl,
@@ -101,6 +165,8 @@ export async function createApplicationResources(
       mutationCoordinator,
       clock,
       defaultSiteRetentionDays: config.defaultSiteRetentionDays,
+      logger: operationalLogger.publishing,
+      operationObserver: operationalLogger.publishingOperations,
     });
     const retentionService = new SiteRetentionService({
       repository,
@@ -118,6 +184,8 @@ export async function createApplicationResources(
       publishingService,
       retentionService,
       mutationCoordinator,
+      structuredLogger,
+      operationContextStore,
     };
   } catch (error: unknown) {
     database.close();
@@ -131,10 +199,32 @@ export async function createApplication(
   adapters: ApplicationRuntimeAdapters = {},
 ): Promise<Application> {
   const clock = adapters.clock ?? systemClock;
-  const retentionLogger = adapters.retentionLogger ?? systemRetentionLogger;
+  const retentionLogger = adapters.retentionLogger;
   const resources = await createApplicationResources(config, paths, {
     clock,
-    retentionLogger,
+    ...(retentionLogger === undefined ? {} : { retentionLogger }),
+    ...(adapters.structuredLogger === undefined
+      ? {}
+      : { structuredLogger: adapters.structuredLogger }),
+    ...(adapters.operationContextStore === undefined
+      ? {}
+      : { operationContextStore: adapters.operationContextStore }),
+  });
+  const roots = {
+    appRoot: path.resolve(paths.migrationsDirectory, ".."),
+    dataDirectory: config.dataDirectory,
+  };
+  const managementObserver = createRequestObserver({
+    logger: resources.structuredLogger,
+    contextStore: resources.operationContextStore,
+    operationForRequest: managementOperationForRequest,
+    roots,
+  });
+  const artifactObserver = createRequestObserver({
+    logger: resources.structuredLogger,
+    contextStore: resources.operationContextStore,
+    operationForRequest: artifactOperationForRequest,
+    roots,
   });
   const artifactReader = new FilesystemArtifactReader(config.dataDirectory);
   const artifactAccessService = new ArtifactAccessService({
@@ -144,13 +234,32 @@ export async function createApplication(
   });
   const artifactServer = buildArtifactServer({
     artifactAccessService,
+    requestObserver: artifactObserver,
   });
-  const managementServer = fastify();
-  registerManagementErrorBoundary(managementServer);
+  const managementServer = fastify({
+    logger: false,
+    logController: new LogController({ disableRequestLogging: true }),
+    routerOptions: {
+      onBadUrl: (_path, _request, response) => {
+        response.setHeader("X-Request-Id", randomUUID());
+        response.statusCode = 400;
+        response.end();
+      },
+    },
+  });
+  managementObserver.register(managementServer);
+  registerManagementErrorBoundary(managementServer, managementObserver);
   const retentionScheduler = new RetentionScheduler({
     retentionService: resources.retentionService,
     intervalMilliseconds: config.retentionSweepIntervalSeconds * 1_000,
-    logger: retentionLogger,
+    logger:
+      retentionLogger ??
+      createOperationalLegacyLogger(
+        resources.structuredLogger,
+        resources.operationContextStore,
+        roots,
+      ).retention,
+    operationContextStore: resources.operationContextStore,
     ...(adapters.retentionTimer === undefined
       ? {}
       : { timer: adapters.retentionTimer }),
@@ -166,6 +275,7 @@ export async function createApplication(
       },
       maxUploadBytes: config.maxUploadBytes,
       multipartStagingDirectory: managementMultipartStagingDirectory(),
+      requestObserver: managementObserver,
     });
     await registerManagementFrontend(managementServer, config, paths);
   } catch (error: unknown) {
@@ -282,12 +392,14 @@ export function managementMultipartStagingDirectory(): string {
 
 function registerManagementErrorBoundary(
   managementServer: FastifyInstance,
+  requestObserver: ReturnType<typeof createRequestObserver>,
 ): void {
   managementServer.setErrorHandler(async (error: unknown, request, reply) => {
-    request.log.error(
-      { err: error, requestId: request.id },
-      "Unexpected management server error",
-    );
+    requestObserver.noteError(request, {
+      error,
+      errorCode: "INTERNAL_ERROR",
+      statusCode: 500,
+    });
     await reply.code(500).send({ error: "Internal Server Error" });
   });
 }
@@ -343,4 +455,98 @@ async function assertAtomicStorageDirectories(
       "Temporary and artifact directories must use the same filesystem",
     );
   }
+}
+
+function createOperationalLegacyLogger(
+  logger: StructuredLogger,
+  contextStore: OperationContextStore,
+  roots: { appRoot: string; dataDirectory: string },
+): {
+  publishing: ServiceLogger;
+  publishingOperations: PublishingOperationObserver;
+  retention: RetentionLogger;
+} {
+  return {
+    publishing: {
+      warn(_message, error) {
+        writeOperationalFailure(logger, contextStore, roots, {
+          component: "storage",
+          event: "storage.cleanup.failed",
+          diagnostic: "CLEANUP_FAILED",
+          retryable: true,
+          error,
+        });
+      },
+    },
+    publishingOperations: {
+      deploymentPublishFailed(input) {
+        writeOperationalFailure(logger, contextStore, roots, {
+          component: "publishing",
+          event: "deployment.publish.failed",
+          diagnostic: "FILESYSTEM_OPERATION_FAILED",
+          retryable: false,
+          error: input.error,
+          siteId: input.siteId,
+          deploymentId: input.deploymentId,
+        });
+      },
+    },
+    retention: {
+      warn(context) {
+        writeOperationalFailure(logger, contextStore, roots, {
+          component: "storage",
+          event: "storage.cleanup.failed",
+          diagnostic: "CLEANUP_FAILED",
+          retryable: true,
+          error: context.err,
+        });
+      },
+      error(context) {
+        writeOperationalFailure(logger, contextStore, roots, {
+          component: "scheduler",
+          event: "scheduler.run.failed",
+          diagnostic: "UNEXPECTED_FAILURE",
+          retryable: true,
+          error: context.err,
+        });
+      },
+    },
+  };
+}
+
+function writeOperationalFailure(
+  logger: StructuredLogger,
+  contextStore: OperationContextStore,
+  roots: { appRoot: string; dataDirectory: string },
+  input: {
+    component: Component;
+    event: OperationalEventName;
+    diagnostic: SafeDiagnosticCode;
+    retryable: boolean;
+    error: unknown;
+    siteId?: string;
+    deploymentId?: string;
+  },
+): void {
+  const context =
+    contextStore.current() ?? createSystemOperationContext(input.event);
+  logger.write({
+    level: "error",
+    component: input.component,
+    event: input.event,
+    diagnostic: input.diagnostic,
+    retryable: input.retryable,
+    operation: context.operation,
+    correlationId: context.correlationId,
+    requestId: context.requestId,
+    outcome: "failed",
+    durationMs: null,
+    errorCode: "INTERNAL_ERROR",
+    statusClass: null,
+    method: null,
+    siteId: input.siteId ?? null,
+    deploymentId: input.deploymentId ?? null,
+    error: sanitizeError(input.error, roots),
+    measurements: emptyMeasurements(),
+  });
 }

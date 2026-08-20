@@ -90,12 +90,16 @@ export class CliError extends Error {
   readonly code: CliErrorCode;
   readonly details: CliErrorDetails;
   readonly exitCode: CliExitCode;
+  readonly requestId: string | null;
 
   constructor(
     code: CliErrorCode,
     message: string,
     details: CliErrorDetails = {},
-    options?: ErrorOptions & { exitCategory?: CliExitCategory },
+    options?: ErrorOptions & {
+      exitCategory?: CliExitCategory;
+      requestId?: string | null;
+    },
   ) {
     super(message, options);
     this.name = "CliError";
@@ -105,6 +109,7 @@ export class CliError extends Error {
         : CLI_EXIT_CODES[options.exitCategory];
     this.code = code;
     this.details = details;
+    this.requestId = options?.requestId ?? null;
   }
 }
 
@@ -112,8 +117,9 @@ export function serverCliError(
   code: ErrorCode,
   message: string,
   details: CliErrorDetails = {},
+  requestId: string,
 ): CliError {
-  return new CliError(code, message, details);
+  return new CliError(code, message, details, { requestId });
 }
 
 export function unexpectedCliError(error: unknown): CliError {

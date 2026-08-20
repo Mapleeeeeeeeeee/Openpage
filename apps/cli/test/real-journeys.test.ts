@@ -591,6 +591,7 @@ describe("page CLI real user journeys", () => {
           details: {
             expectedActiveDeploymentId: staleExpectedActiveDeploymentId,
             actualActiveDeploymentId: winner.activeDeploymentId,
+            requestId: expect.stringMatching(/^req-[0-9a-z]+$/u),
           },
         },
       });
@@ -787,6 +788,22 @@ describe("page CLI real user journeys", () => {
       harness.managementOrigin,
     ]);
     expectSingleJsonError(missing, 3, "SITE_NOT_FOUND");
+    const missingDocument = JSON.parse(missing.stdout) as {
+      error: { details: { requestId?: string } };
+    };
+    expect(missingDocument.error.details.requestId).toMatch(/^req-[0-9a-z]+$/u);
+
+    const missingHuman = await runBuilt([
+      "show",
+      "99999999-9999-4999-8999-999999999999",
+      "--api-url",
+      harness.managementOrigin,
+    ]);
+    expect(missingHuman.status).toBe(3);
+    expect(missingHuman.stdout).toBe("");
+    expect(missingHuman.stderr).toMatch(
+      /^SITE_NOT_FOUND: .+\nRequest ID: req-[0-9a-z]+\n$/u,
+    );
 
     const networkFailure = await runBuilt([
       "list",

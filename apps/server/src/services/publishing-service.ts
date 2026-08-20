@@ -54,7 +54,16 @@ export type PublishingServiceOptions = {
   logger?: ServiceLogger;
   mutationCoordinator?: DataMutationCoordinator;
   defaultSiteRetentionDays?: number;
+  operationObserver?: PublishingOperationObserver;
 };
+
+export interface PublishingOperationObserver {
+  deploymentPublishFailed(input: {
+    siteId: string;
+    deploymentId: string;
+    error: unknown;
+  }): void;
+}
 
 export class PublishingService {
   readonly #repository: SiteRepository;
@@ -65,6 +74,7 @@ export class PublishingService {
   readonly #logger: ServiceLogger;
   readonly #mutationCoordinator: DataMutationCoordinator;
   readonly #defaultRetentionPolicy: RetentionPolicy;
+  readonly #operationObserver: PublishingOperationObserver;
 
   public constructor(options: PublishingServiceOptions) {
     this.#repository = options.repository;
@@ -82,6 +92,9 @@ export class PublishingService {
       mode: "finite",
       days: options.defaultSiteRetentionDays ?? DEFAULT_SITE_RETENTION_DAYS,
     });
+    this.#operationObserver = options.operationObserver ?? {
+      deploymentPublishFailed: () => undefined,
+    };
   }
 
   public async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
@@ -319,6 +332,11 @@ export class PublishingService {
           cleanupError,
         );
       }
+      this.#operationObserver.deploymentPublishFailed({
+        siteId,
+        deploymentId,
+        error,
+      });
       throw error;
     }
   }

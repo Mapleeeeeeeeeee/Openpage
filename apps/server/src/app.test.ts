@@ -1,4 +1,11 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -19,6 +26,7 @@ import { loadConfig } from "./config.js";
 import type { ServiceClock } from "./domain/models.js";
 import type { SchedulerTimer } from "./services/retention-scheduler.js";
 import type { RetentionSweepResult } from "./services/site-retention-service.js";
+import type { OperationalEventInput } from "./observability/structured-logger.js";
 
 const temporaryDirectories: string[] = [];
 const migrationsDirectory = fileURLToPath(
@@ -27,9 +35,9 @@ const migrationsDirectory = fileURLToPath(
 
 afterEach(async () => {
   await Promise.all(
-    temporaryDirectories.splice(0).map((directory) =>
-      rm(directory, { recursive: true, force: true }),
-    ),
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
 
@@ -37,10 +45,15 @@ describe("runtime composition", () => {
   it("stages management uploads outside the reconciled data directory", async () => {
     const fixture = await createFixture();
     const stagingDirectory = managementMultipartStagingDirectory();
-    const relativePath = path.relative(fixture.config.dataDirectory, stagingDirectory);
+    const relativePath = path.relative(
+      fixture.config.dataDirectory,
+      stagingDirectory,
+    );
 
     expect(path.isAbsolute(stagingDirectory)).toBe(true);
-    expect(relativePath.startsWith("..") || path.isAbsolute(relativePath)).toBe(true);
+    expect(relativePath.startsWith("..") || path.isAbsolute(relativePath)).toBe(
+      true,
+    );
   });
 
   it("uses the application data coordinator for publishing mutations", async () => {
@@ -50,10 +63,12 @@ describe("runtime composition", () => {
     const releaseCoordinator = deferred<void>();
     let publishingFinished = false;
     try {
-      const heldMutation = application.mutationCoordinator.runExclusive(async () => {
-        coordinatorEntered.resolve();
-        await releaseCoordinator.promise;
-      });
+      const heldMutation = application.mutationCoordinator.runExclusive(
+        async () => {
+          coordinatorEntered.resolve();
+          await releaseCoordinator.promise;
+        },
+      );
       await coordinatorEntered.promise;
       const publishing = application.publishingService
         .createSite({
@@ -125,8 +140,14 @@ describe("runtime composition", () => {
         },
       });
 
-      const health = await application.managementServer.inject({ method: "GET", url: "/health" });
-      const dashboard = await application.managementServer.inject({ method: "GET", url: "/" });
+      const health = await application.managementServer.inject({
+        method: "GET",
+        url: "/health",
+      });
+      const dashboard = await application.managementServer.inject({
+        method: "GET",
+        url: "/",
+      });
       const detailRoute = await application.managementServer.inject({
         method: "GET",
         url: `/sites/${site.id}`,
@@ -145,17 +166,22 @@ describe("runtime composition", () => {
     }
   });
 
-  it("hides unexpected frontend errors while logging the full error and request id", async () => {
+  it("hides unexpected frontend errors while logging sanitized diagnostics and request IDs", async () => {
     const fixture = await createFixture();
-    const application = await createApplication(fixture.config, fixture.paths);
+    const events: OperationalEventInput[] = [];
+    const application = await createApplication(fixture.config, fixture.paths, {
+      structuredLogger: { write: (event) => events.push(event) },
+    });
     const sensitivePath = "/private/runtime/frontend-secret.txt";
     const frontendError = new Error(`Could not read ${sensitivePath}`);
-    const errorLog = vi.spyOn(application.managementServer.log, "error");
     const requestIds: string[] = [];
-    application.managementServer.get("/frontend-error-fixture", async (request) => {
-      requestIds.push(request.id);
-      throw frontendError;
-    });
+    application.managementServer.get(
+      "/frontend-error-fixture",
+      async (request) => {
+        requestIds.push(request.id);
+        throw frontendError;
+      },
+    );
 
     try {
       const responses = await Promise.all([
@@ -170,7 +196,11 @@ describe("runtime composition", () => {
       ]);
 
       expect(requestIds).toHaveLength(2);
-      const firstRequestId = requiredArrayItem(requestIds, 0, "first request id");
+      const firstRequestId = requiredArrayItem(
+        requestIds,
+        0,
+        "first request id",
+      );
       const secondRequestId = requiredArrayItem(
         requestIds,
         1,
@@ -186,17 +216,19 @@ describe("runtime composition", () => {
         expect(response.body).not.toContain(sensitivePath);
         expect(response.body).not.toContain(frontendError.message);
       }
-      expect(errorLog).toHaveBeenCalledTimes(2);
-      expect(errorLog).toHaveBeenNthCalledWith(
-        1,
-        { err: frontendError, requestId: firstRequestId },
-        "Unexpected management server error",
+      expect(events).toHaveLength(2);
+      expect(events.map((event) => event.requestId)).toEqual([
+        firstRequestId,
+        secondRequestId,
+      ]);
+      expect(events.every((event) => event.event === "request.completed")).toBe(
+        true,
       );
-      expect(errorLog).toHaveBeenNthCalledWith(
-        2,
-        { err: frontendError, requestId: secondRequestId },
-        "Unexpected management server error",
+      expect(events.every((event) => event.error?.frames !== undefined)).toBe(
+        true,
       );
+      expect(JSON.stringify(events)).not.toContain(sensitivePath);
+      expect(JSON.stringify(events)).not.toContain(frontendError.message);
     } finally {
       await application.close();
     }
@@ -218,8 +250,10 @@ describe("runtime composition", () => {
       nodeEnvironment: "development",
       webDevelopmentServerUrl: `http://127.0.0.1:${address.port}`,
     });
-    const application = await createApplication(fixture.config, fixture.paths);
-    const errorLog = vi.spyOn(application.managementServer.log, "error");
+    const events: OperationalEventInput[] = [];
+    const application = await createApplication(fixture.config, fixture.paths, {
+      structuredLogger: { write: (event) => events.push(event) },
+    });
     const requestIds: string[] = [];
     const proxyFailures: Array<{ error: Error; requestId: string }> = [];
     application.managementServer.addHook("onRequest", async (request) => {
@@ -245,7 +279,11 @@ describe("runtime composition", () => {
 
       expect(requestIds).toHaveLength(2);
       expect(proxyFailures).toHaveLength(2);
-      const firstRequestId = requiredArrayItem(requestIds, 0, "first request id");
+      const firstRequestId = requiredArrayItem(
+        requestIds,
+        0,
+        "first request id",
+      );
       const secondRequestId = requiredArrayItem(
         requestIds,
         1,
@@ -280,17 +318,16 @@ describe("runtime composition", () => {
           /UND_ERR_SOCKET|Undici Socket Error/iu,
         );
       }
-      expect(errorLog).toHaveBeenCalledTimes(2);
-      expect(errorLog).toHaveBeenNthCalledWith(
-        1,
-        { err: firstFailure.error, requestId: firstRequestId },
-        "Unexpected management server error",
+      expect(events).toHaveLength(2);
+      expect(events.map((event) => event.requestId)).toEqual([
+        firstRequestId,
+        secondRequestId,
+      ]);
+      expect(events.every((event) => event.outcome === "failed")).toBe(true);
+      expect(events.every((event) => event.error?.systemCode === null)).toBe(
+        true,
       );
-      expect(errorLog).toHaveBeenNthCalledWith(
-        2,
-        { err: secondFailure.error, requestId: secondRequestId },
-        "Unexpected management server error",
-      );
+      expect(JSON.stringify(events)).not.toContain("Undici Socket Error");
     } finally {
       await application.close();
       await new Promise<void>((resolve, reject) => {
@@ -548,15 +585,16 @@ describe("runtime composition", () => {
     const startupSweepStarted = deferred<void>();
     const releaseStartupSweep = deferred<void>();
     const application = await createApplication(fixture.config, fixture.paths);
-    application.retentionService.sweep = async (): Promise<RetentionSweepResult> => {
-      startupSweepStarted.resolve();
-      await releaseStartupSweep.promise;
-      return {
-        expiredSites: 0,
-        purgedSites: 0,
-        artifactCleanupFailures: 0,
+    application.retentionService.sweep =
+      async (): Promise<RetentionSweepResult> => {
+        startupSweepStarted.resolve();
+        await releaseStartupSweep.promise;
+        return {
+          expiredSites: 0,
+          purgedSites: 0,
+          artifactCleanupFailures: 0,
+        };
       };
-    };
 
     const starting = application.start();
     await startupSweepStarted.promise;
@@ -627,20 +665,21 @@ describe("runtime composition", () => {
       application.retentionService,
     );
     let sweepCount = 0;
-    application.retentionService.sweep = async (): Promise<RetentionSweepResult> => {
-      sweepCount += 1;
-      if (sweepCount === 1) {
-        return await originalSweep();
-      }
-      periodicSweepStarted.resolve();
-      await releasePeriodicSweep.promise;
-      application.database.prepare("SELECT 1").get();
-      return {
-        expiredSites: 0,
-        purgedSites: 0,
-        artifactCleanupFailures: 0,
+    application.retentionService.sweep =
+      async (): Promise<RetentionSweepResult> => {
+        sweepCount += 1;
+        if (sweepCount === 1) {
+          return await originalSweep();
+        }
+        periodicSweepStarted.resolve();
+        await releasePeriodicSweep.promise;
+        application.database.prepare("SELECT 1").get();
+        return {
+          expiredSites: 0,
+          purgedSites: 0,
+          artifactCleanupFailures: 0,
+        };
       };
-    };
 
     await application.start();
     timer.fire();
@@ -673,10 +712,14 @@ describe("runtime composition", () => {
   it("keeps the retention policy, lifecycle, metadata, and artifacts after restart", async () => {
     const fixture = await createFixture({ useEphemeralPorts: true });
     const clock = new MutableClock("2026-08-16T00:00:00.000Z");
-    const firstApplication = await createApplication(fixture.config, fixture.paths, {
-      clock,
-      retentionTimer: new ManualSchedulerTimer(),
-    });
+    const firstApplication = await createApplication(
+      fixture.config,
+      fixture.paths,
+      {
+        clock,
+        retentionTimer: new ManualSchedulerTimer(),
+      },
+    );
     await firstApplication.start();
     const site = await firstApplication.publishingService.createSite({
       name: "Persistent fixture",
@@ -686,10 +729,13 @@ describe("runtime composition", () => {
         stream: Readable.from("<h1>persistent marker</h1>"),
       },
     });
-    const retained = await firstApplication.retentionService.updatePolicy(site.id, {
-      mode: "finite",
-      days: 30,
-    });
+    const retained = await firstApplication.retentionService.updatePolicy(
+      site.id,
+      {
+        mode: "finite",
+        days: 30,
+      },
+    );
     await firstApplication.close();
 
     clock.set("2026-08-17T00:00:00.000Z");
@@ -728,12 +774,14 @@ describe("runtime composition", () => {
   });
 });
 
-async function createFixture(options: {
-  defaultSiteRetentionDays?: number;
-  useEphemeralPorts?: boolean;
-  nodeEnvironment?: "development" | "production" | "test";
-  webDevelopmentServerUrl?: string;
-} = {}): Promise<{
+async function createFixture(
+  options: {
+    defaultSiteRetentionDays?: number;
+    useEphemeralPorts?: boolean;
+    nodeEnvironment?: "development" | "production" | "test";
+    webDevelopmentServerUrl?: string;
+  } = {},
+): Promise<{
   config: ReturnType<typeof loadConfig>;
   paths: ApplicationPaths;
 }> {

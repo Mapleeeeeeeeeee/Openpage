@@ -25,7 +25,10 @@ describe("PageApiClient", () => {
       jsonResponse(detail()),
       jsonResponse(detail()),
       jsonResponse(detail()),
-      new Response(null, { status: 204 }),
+      new Response(null, {
+        status: 204,
+        headers: { "x-request-id": "request-id" },
+      }),
     ];
     const fetchTransport = vi.fn<FetchTransport>(async () => {
       const response = responses.shift();
@@ -257,7 +260,13 @@ describe("PageApiClient", () => {
   );
 
   it.each([
-    ["invalid JSON", new Response("not json", { status: 200 })],
+    [
+      "invalid JSON",
+      new Response("not json", {
+        status: 200,
+        headers: { "x-request-id": "request-id" },
+      }),
+    ],
     ["invalid success", jsonResponse({ id: "not-a-uuid" })],
     [
       "missing error details",
@@ -277,6 +286,31 @@ describe("PageApiClient", () => {
       exitCode: 7,
       code: "MALFORMED_RESPONSE",
       details: { status: response.status },
+      requestId: "request-id",
+    });
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", "   "],
+    ["non-visible ASCII", "request id"],
+    ["over 128 bytes", "r".repeat(129)],
+  ])("rejects a %s X-Request-Id response header", async (_name, requestId) => {
+    const headers = new Headers({ "content-type": "application/json" });
+    if (requestId !== undefined) headers.set("x-request-id", requestId);
+    const client = clientFor(
+      vi
+        .fn<FetchTransport>()
+        .mockResolvedValue(
+          new Response(JSON.stringify(detail()), { status: 200, headers }),
+        ),
+    );
+    await expect(
+      client.resolveSite({ kind: "site-id", siteId: SITE_ID }),
+    ).rejects.toMatchObject({
+      code: "MALFORMED_RESPONSE",
+      exitCode: 7,
+      requestId: null,
     });
   });
 
@@ -308,7 +342,7 @@ describe("PageApiClient", () => {
       client.resolveSite(
         parseSiteTarget("HTTPS://PAGES.EXAMPLE:443/s/my%2Dsite/"),
       ),
-    ).resolves.toEqual(response);
+    ).resolves.toEqual({ data: response, requestId: "request-id" });
   });
 
   it("rejects a canonical response whose slug differs from the target", async () => {
@@ -507,6 +541,9 @@ function detail(
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-request-id": "request-id",
+    },
   });
 }

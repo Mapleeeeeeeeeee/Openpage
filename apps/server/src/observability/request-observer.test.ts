@@ -1,0 +1,160 @@
+import Fastify, { LogController } from "fastify";
+import { describe, expect, it } from "vitest";
+
+import { AsyncOperationContextStore } from "./operation-context.js";
+import { createRequestObserver } from "./request-observer.js";
+import type {
+  OperationalEventInput,
+  StructuredLogger,
+} from "./structured-logger.js";
+
+describe("request observer", () => {
+  it("completes onError followed by onResponse once and abort followed by response once", async () => {
+    const events: OperationalEventInput[] = [];
+    const hooks = new Map<string, (...args: never[]) => unknown>();
+    const observer = createRequestObserver({
+      logger: { write: (event) => events.push(event) },
+      contextStore: new AsyncOperationContextStore(),
+      operationForRequest: () => "deterministicOperation",
+      roots: { appRoot: "/workspace" },
+      nowMilliseconds: (() => {
+        const values = [10, 25, 30, 50];
+        return () => values.shift() ?? 50;
+      })(),
+    });
+    observer.register({
+      addHook(name: string, hook: (...args: never[]) => unknown) {
+        hooks.set(name, hook);
+      },
+    } as never);
+    const first = fakeRequest("req-error");
+    const firstReply = fakeReply(500);
+    runOnRequest(hooks, first, firstReply);
+    await callHook(hooks, "onError", first, firstReply, new Error("private"));
+    await callHook(hooks, "onResponse", first, firstReply);
+    await callHook(hooks, "onResponse", first, firstReply);
+
+    const second = fakeRequest("req-abort");
+    const secondReply = fakeReply(200);
+    runOnRequest(hooks, second, secondReply);
+    await callHook(hooks, "onRequestAbort", second);
+    await callHook(hooks, "onResponse", second, secondReply);
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      event: "request.completed",
+      requestId: "req-error",
+      outcome: "failed",
+      error: { className: "Error" },
+    });
+    expect(events[1]).toMatchObject({
+      event: "request.aborted",
+      requestId: "req-abort",
+      outcome: "failed",
+      diagnostic: "REQUEST_ABORTED",
+    });
+    expect(events.map((event) => event.durationMs)).toEqual([15, 20]);
+  });
+
+  it("writes exactly one correlated completion for success and handled errors", async () => {
+    const events: OperationalEventInput[] = [];
+    const logger: StructuredLogger = { write: (event) => events.push(event) };
+    const contextStore = new AsyncOperationContextStore();
+    const app = Fastify({
+      logger: false,
+      logController: new LogController({ disableRequestLogging: true }),
+    });
+    const observer = createRequestObserver({
+      logger,
+      contextStore,
+      operationForRequest: () => "testOperation",
+      roots: { appRoot: process.cwd() },
+      nowMilliseconds: (() => {
+        let now = 0;
+        return () => ++now;
+      })(),
+    });
+    observer.register(app);
+    app.get("/ok", async () => ({
+      operation: contextStore.require().operation,
+    }));
+    app.get("/fail", async (request, reply) => {
+      const error = new Error("secret");
+      observer.writeFailure(request, {
+        component: "storage",
+        event: "storage.cleanup.failed",
+        diagnostic: "CLEANUP_FAILED",
+        retryable: true,
+        error,
+      });
+      observer.noteError(request, {
+        error,
+        errorCode: "INTERNAL_ERROR",
+        statusCode: 500,
+      });
+      return reply.code(500).send({ error: "hidden" });
+    });
+    await app.ready();
+    const success = await app.inject({
+      method: "GET",
+      url: "/ok",
+      headers: { "x-request-id": "attacker" },
+    });
+    const failure = await app.inject({ method: "GET", url: "/fail" });
+    expect(success.headers["x-request-id"]).toBeTruthy();
+    expect(success.headers["x-request-id"]).not.toBe("attacker");
+    expect(failure.headers["x-request-id"]).toBeTruthy();
+    expect(success.json()).toEqual({ operation: "testOperation" });
+    expect(events).toHaveLength(3);
+    expect(events.map((event) => event.requestId)).toEqual([
+      success.headers["x-request-id"],
+      failure.headers["x-request-id"],
+      failure.headers["x-request-id"],
+    ]);
+    expect(events[1]).toMatchObject({
+      component: "storage",
+      event: "storage.cleanup.failed",
+      retryable: true,
+    });
+    expect(events[2]).toMatchObject({
+      outcome: "failed",
+      level: "error",
+      errorCode: "INTERNAL_ERROR",
+    });
+    expect(events[1]?.correlationId).toBe(events[2]?.correlationId);
+    await app.close();
+  });
+});
+
+function fakeRequest(id: string) {
+  return { id, method: "GET" } as never;
+}
+
+function fakeReply(statusCode: number) {
+  return {
+    statusCode,
+    header() {
+      return this;
+    },
+  } as never;
+}
+
+function runOnRequest(
+  hooks: Map<string, (...args: never[]) => unknown>,
+  request: never,
+  reply: never,
+): void {
+  const hook = hooks.get("onRequest");
+  if (hook === undefined) throw new Error("Missing onRequest hook");
+  hook(request, reply, (() => undefined) as never);
+}
+
+async function callHook(
+  hooks: Map<string, (...args: never[]) => unknown>,
+  name: string,
+  ...args: never[]
+): Promise<void> {
+  const hook = hooks.get(name);
+  if (hook === undefined) throw new Error(`Missing ${name} hook`);
+  await hook(...args);
+}

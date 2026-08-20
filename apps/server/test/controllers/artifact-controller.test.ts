@@ -2,15 +2,22 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable, Writable } from "node:stream";
+import { Readable } from "node:stream";
 
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   buildArtifactServer,
+  artifactOperationForRequest,
   type ArtifactControllerDependencies,
 } from "../../src/controllers/artifact-controller.js";
+import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
+import {
+  createRequestObserver,
+  type RequestObserver,
+} from "../../src/observability/request-observer.js";
+import type { OperationalEventInput } from "../../src/observability/structured-logger.js";
 import type { ArtifactCandidate } from "../../src/repositories/site-repository.js";
 import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
 import {
@@ -60,6 +67,7 @@ describe("artifact server", () => {
     });
 
     expect(getResponse.statusCode).toBe(308);
+    expect(getResponse.headers["x-request-id"]).toMatch(/^req-[0-9a-z]+$/u);
     expect(getResponse.headers.location).toBe("/s/demo/");
     expect(getResponse.headers["content-type"]).toBe(
       "text/html; charset=utf-8",
@@ -75,6 +83,10 @@ describe("artifact server", () => {
     );
 
     expect(headResponse.statusCode).toBe(getResponse.statusCode);
+    expect(headResponse.headers["x-request-id"]).toMatch(/^req-[0-9a-z]+$/u);
+    expect(headResponse.headers["x-request-id"]).not.toBe(
+      getResponse.headers["x-request-id"],
+    );
     expect(headResponse.headers.location).toBe(getResponse.headers.location);
     expect(headResponse.headers["content-type"]).toBe(
       getResponse.headers["content-type"],
@@ -372,14 +384,8 @@ describe("artifact server", () => {
     ).toBeUndefined();
   });
 
-  it("logs unexpected reader errors with the request ID without exposing details to clients", async () => {
-    const logChunks: string[] = [];
-    const logStream = new Writable({
-      write(chunk, _encoding, callback) {
-        logChunks.push(String(chunk));
-        callback();
-      },
-    });
+  it("logs sanitized unexpected reader errors with the request ID without exposing details to clients", async () => {
+    const events: OperationalEventInput[] = [];
     const filesystemError = Object.assign(
       new Error(
         `EACCES: permission denied, open '${path.join(dataDirectory, "artifacts", SITE_ID, "secret.html")}'`,
@@ -391,9 +397,13 @@ describe("artifact server", () => {
         throw filesystemError;
       },
     };
-    const server = createServer(artifactReader, {
-      logger: { level: "error", stream: logStream },
+    const requestObserver = createRequestObserver({
+      logger: { write: (event) => events.push(event) },
+      contextStore: new AsyncOperationContextStore(),
+      operationForRequest: artifactOperationForRequest,
+      roots: { appRoot: process.cwd(), dataDirectory },
     });
+    const server = createServer(artifactReader, {}, requestObserver);
 
     const response = await server.inject({
       method: "GET",
@@ -405,11 +415,16 @@ describe("artifact server", () => {
     expect(response.body).not.toContain(filesystemError.message);
     expect(response.body).not.toContain(filesystemError.code);
     expect(response.body).not.toContain(dataDirectory);
-    const logs = logChunks.join("");
-    expect(logs).toContain(filesystemError.message);
-    expect(logs).toContain(filesystemError.code);
-    expect(logs).toContain(dataDirectory);
-    expect(logs).toContain('"requestId":"req-1"');
+    expect(response.headers["x-request-id"]).toBe("req-1");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      requestId: "req-1",
+      operation: "getArtifact",
+      outcome: "failed",
+      error: { systemCode: "EACCES" },
+    });
+    expect(JSON.stringify(events)).not.toContain(filesystemError.message);
+    expect(JSON.stringify(events)).not.toContain(dataDirectory);
   });
 
   it("applies the complete no-index policy to every artifact response boundary", async () => {
@@ -519,6 +534,7 @@ describe("artifact server", () => {
       dataDirectory,
     ),
     options: Parameters<typeof buildArtifactServer>[1] = {},
+    requestObserver?: RequestObserver,
   ): FastifyInstance {
     const artifactAccessService = new ArtifactAccessService({
       artifactReader,
@@ -527,6 +543,7 @@ describe("artifact server", () => {
     });
     const dependencies: ArtifactControllerDependencies = {
       artifactAccessService,
+      ...(requestObserver === undefined ? {} : { requestObserver }),
     };
     const server = buildArtifactServer(dependencies, options);
     servers.push(server);

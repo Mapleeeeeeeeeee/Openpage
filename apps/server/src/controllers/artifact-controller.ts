@@ -1,12 +1,15 @@
+import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 
 import fastify, {
+  LogController,
   type FastifyInstance,
   type FastifyReply,
   type FastifyRequest,
   type FastifyServerOptions,
 } from "fastify";
 import type { ArtifactAccessService } from "../services/artifact-access-service.js";
+import type { RequestObserver } from "../observability/request-observer.js";
 import type { ReadArtifact } from "../storage/artifact-reader.js";
 
 type ArtifactRouteParams = {
@@ -19,6 +22,7 @@ type ArtifactRequest = FastifyRequest<{
 
 export type ArtifactControllerDependencies = {
   artifactAccessService: Pick<ArtifactAccessService, "resolve">;
+  requestObserver?: RequestObserver;
 };
 
 const ARTIFACT_SECURITY_HEADERS = {
@@ -62,29 +66,44 @@ export function registerArtifactRoutes(
   });
 }
 
+export function artifactOperationForRequest(request: FastifyRequest): string {
+  const route = request.routeOptions.url;
+  if (route === "/robots.txt") return "getRobotsPolicy";
+  if (route === "/s/:slug") return "redirectArtifactRoot";
+  if (route === "/s/:slug/*") return "getArtifact";
+  return "artifactNotFound";
+}
+
 export function buildArtifactServer(
   dependencies: ArtifactControllerDependencies,
   options: FastifyServerOptions = {},
 ): FastifyInstance {
   const server = fastify({
+    logger: false,
+    logController: new LogController({ disableRequestLogging: true }),
     ...options,
     routerOptions: {
       ...options.routerOptions,
       onBadUrl: (_path, _request, response) => {
         setRawNoIndexHeader(response);
+        response.setHeader("X-Request-Id", randomUUID());
         response.statusCode = 400;
         response.end();
       },
     },
   });
-  server.addHook("onRequest", async (_request, reply) => {
+  dependencies.requestObserver?.register(server);
+  server.addHook("onRequest", async (request, reply) => {
+    reply.header("x-request-id", String(request.id));
     setNoIndexHeader(reply);
   });
   server.setErrorHandler(async (error: unknown, request, reply) => {
-    request.log.error(
-      { err: error, requestId: request.id },
-      "Unexpected artifact server error",
-    );
+    dependencies.requestObserver?.noteError(request, {
+      error,
+      errorCode: "INTERNAL_ERROR",
+      statusCode: 500,
+      component: "artifact",
+    });
     setNoIndexHeader(reply);
     await reply.code(500).send({ error: "Internal Server Error" });
   });
