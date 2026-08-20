@@ -30,7 +30,11 @@ import {
   type SiteListResponse,
 } from "@static-html-publishing/contracts";
 
-import { CliError } from "../cli-error.js";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  serverCliError,
+} from "../cli-error.js";
 import type { SiteTarget } from "../targets/site-target.js";
 import type { CredentialProvider } from "./credential-provider.js";
 import {
@@ -359,14 +363,11 @@ function parseServerError(
       new Error("Error code does not match the operation's HTTP status"),
     );
   }
-  return serverError(status, response);
+  return serverError(response);
 }
 
-function serverError(status: number, response: ErrorResponse): CliError {
-  const exitCode =
-    status === 404 ? 3 : response.error.code === "STALE_DEPLOYMENT" ? 4 : 7;
-  return new CliError(
-    exitCode,
+function serverError(response: ErrorResponse): CliError {
+  return serverCliError(
     response.error.code,
     response.error.message,
     response.error.details,
@@ -375,8 +376,7 @@ function serverError(status: number, response: ErrorResponse): CliError {
 
 function malformedResponse(status: number, cause: unknown): CliError {
   return new CliError(
-    7,
-    "MALFORMED_RESPONSE",
+    CLI_ERROR_CODES.MALFORMED_RESPONSE,
     "The Management API returned a response that does not match its contract.",
     { status },
     { cause },
@@ -385,7 +385,6 @@ function malformedResponse(status: number, cause: unknown): CliError {
 
 function networkError(apiUrl: string, cause: unknown): CliError {
   return new CliError(
-    6,
     "NETWORK_ERROR",
     "The Management API could not be reached.",
     { apiUrl },
@@ -406,8 +405,7 @@ function assertCanonicalUrlTarget(
   const artifactOrigin = new URL(site.artifactUrl).origin;
   if (artifactOrigin !== target.origin) {
     throw new CliError(
-      2,
-      "INVALID_SITE_TARGET",
+      CLI_ERROR_CODES.INVALID_SITE_TARGET,
       "The Artifact URL belongs to a different Artifact origin. Use a Site UUID or a current URL returned by page list or page show.",
       {
         targetOrigin: target.origin,

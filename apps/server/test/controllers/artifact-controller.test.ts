@@ -418,32 +418,59 @@ describe("artifact server", () => {
       throw new Error("forced artifact route failure");
     });
     const address = await server.listen({ host: "127.0.0.1", port: 0 });
-    const responses = await Promise.all([
-      fetch(new URL("/s/demo", address), { method: "GET", redirect: "manual" }),
-      fetch(new URL("/s/demo", address), {
+    const cases = [
+      { path: "/s/demo", method: "GET", expectedStatus: 308 },
+      { path: "/s/demo", method: "HEAD", expectedStatus: 308 },
+      { path: "/s/demo/", method: "GET", expectedStatus: 200 },
+      { path: "/s/demo/", method: "HEAD", expectedStatus: 200 },
+      {
+        path: "/s/demo/assets/logo.svg",
+        method: "GET",
+        expectedStatus: 200,
+      },
+      {
+        path: "/s/demo/assets/logo.svg",
         method: "HEAD",
-        redirect: "manual",
-      }),
-      fetch(new URL("/s/demo/", address), { method: "GET" }),
-      fetch(new URL("/s/demo/", address), { method: "HEAD" }),
-      fetch(new URL("/s/demo/assets/logo.svg", address), { method: "GET" }),
-      fetch(new URL("/s/demo/assets/logo.svg", address), { method: "HEAD" }),
-      fetch(new URL("/ordinary-404", address), { method: "GET" }),
-      fetch(new URL("/ordinary-404", address), { method: "HEAD" }),
-      fetch(new URL("/__test/throw", address), { method: "GET" }),
-    ]);
+        expectedStatus: 200,
+      },
+      { path: "/ordinary-404", method: "GET", expectedStatus: 404 },
+      { path: "/ordinary-404", method: "HEAD", expectedStatus: 404 },
+      { path: "/__test/throw", method: "GET", expectedStatus: 500 },
+    ] as const;
+    const results = await Promise.all(
+      cases.map(async (testCase) => ({
+        testCase,
+        response: await fetch(new URL(testCase.path, address), {
+          method: testCase.method,
+          redirect: "manual",
+        }),
+      })),
+    );
 
-    for (const response of responses) {
+    for (const { testCase, response } of results) {
+      expect(response.status, `${testCase.method} ${testCase.path}`).toBe(
+        testCase.expectedStatus,
+      );
       expect(response.headers.get("x-robots-tag")).toBe(EXPECTED_ROBOTS_POLICY);
     }
-    for (const response of [
-      responses[1],
-      responses[3],
-      responses[5],
-      responses[7],
-    ]) {
-      expect(await response?.text()).toBe("");
+    for (const { testCase, response } of results.filter(
+      ({ testCase }) => testCase.method === "HEAD",
+    )) {
+      expect(await response.text(), `${testCase.method} ${testCase.path}`).toBe(
+        "",
+      );
     }
+    const forcedFailure = results.find(
+      ({ testCase }) => testCase.path === "/__test/throw",
+    );
+    expect(forcedFailure).toBeDefined();
+    expect(forcedFailure?.response.status).toBe(500);
+    expect(forcedFailure?.response.headers.get("x-robots-tag")).toBe(
+      EXPECTED_ROBOTS_POLICY,
+    );
+    expect(await forcedFailure?.response.text()).toBe(
+      JSON.stringify({ error: "Internal Server Error" }),
+    );
 
     const malformed = await sendRawHttpRequest(
       address,

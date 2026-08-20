@@ -172,6 +172,51 @@ async function sendRawHttpRequest(
 }
 
 describe("management API", () => {
+  it("leaves non-management route errors to Fastify's parent error boundary", async () => {
+    const app = Fastify({ logger: false });
+    await registerSiteController(app, createServices());
+    app.get("/frontend-boom", async () => {
+      throw new Error("frontend route failed");
+    });
+    await app.ready();
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/frontend-boom",
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toMatchObject({
+      statusCode: 500,
+      error: "Internal Server Error",
+    });
+    expect(response.body).not.toContain(
+      "Management route is missing its operation ID",
+    );
+    expect(response.json()).not.toHaveProperty("error.code");
+    await app.close();
+  });
+
+  it("leaves unknown routes on Fastify's standard not-found boundary", async () => {
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/not-a-management-route",
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({
+      statusCode: 404,
+      error: "Not Found",
+    });
+    expect(response.body).not.toContain(
+      "Management route is missing its operation ID",
+    );
+    expect(response.json()).not.toHaveProperty("error.code");
+    await app.close();
+  });
+
   it("reports healthy only after the readiness check succeeds", async () => {
     const services = createServices();
     const app = await createApp(services);

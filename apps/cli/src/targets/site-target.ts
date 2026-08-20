@@ -1,6 +1,6 @@
 import { siteIdSchema, slugSchema } from "@static-html-publishing/contracts";
 
-import { CliError } from "../cli-error.js";
+import { CLI_ERROR_CODES, CliError } from "../cli-error.js";
 
 export type SiteTarget =
   | { kind: "site-id"; siteId: string }
@@ -66,8 +66,7 @@ export function parseSiteTarget(input: string): SiteTarget {
 
 function invalidTarget(input: string, cause?: unknown): CliError {
   return new CliError(
-    2,
-    "INVALID_SITE_TARGET",
+    CLI_ERROR_CODES.INVALID_SITE_TARGET,
     "Site target must be a UUID or an Artifact URL in the form /s/{slug}/.",
     { target: input },
     cause === undefined ? undefined : { cause },

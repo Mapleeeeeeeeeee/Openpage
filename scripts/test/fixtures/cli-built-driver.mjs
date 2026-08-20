@@ -50,7 +50,6 @@ const injectedBrowserLauncher = {
   async openArtifact(url) {
     if (payload.browserFailure === true) {
       throw new CliError(
-        8,
         "BROWSER_OPEN_FAILED",
         "The operating system did not accept the browser open request.",
       );
@@ -71,13 +70,12 @@ const browserLauncher =
           child.exitCode = payload.browserProcessExitCode;
           child.emit("close", payload.browserProcessExitCode);
         });
-        return child;
+        return { child, completion: "exit" };
       });
 const credentialProvider = {
   async getCredential() {
     if (payload.credentialFailure === "auth") {
       throw new CliError(
-        5,
         "AUTHENTICATION_REQUIRED",
         "Authentication is required.",
       );

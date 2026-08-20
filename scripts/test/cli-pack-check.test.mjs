@@ -4,12 +4,16 @@ import test from "node:test";
 import { expectedCliPackFiles, verifyCliPack } from "../cli-pack-check.mjs";
 
 const validPack = () => ({
+  sourcePackage: { version: "9.8.7-fixture" },
   manifest: {
     name: "@static-html-publishing/cli",
-    version: "0.1.0",
+    version: "9.8.7-fixture",
     files: expectedCliPackFiles.map((path) => ({ path })),
   },
-  packedPackage: { bin: { page: "./dist/main.js" } },
+  packedPackage: {
+    version: "9.8.7-fixture",
+    bin: { page: "./dist/main.js" },
+  },
   mainSource: "#!/usr/bin/env node\nexport {};\n",
   mainMode: 0o100755,
 });
@@ -41,6 +45,18 @@ test("CLI pack verifier rejects an incorrect bin mapping", () => {
 test("CLI pack verifier rejects a missing page bin mapping", () => {
   const pack = validPack();
   delete pack.packedPackage.bin.page;
+  assert.throws(() => verifyCliPack(pack));
+});
+
+test("CLI pack verifier rejects manifest version drift", () => {
+  const pack = validPack();
+  pack.manifest.version = "9.8.6-stale";
+  assert.throws(() => verifyCliPack(pack));
+});
+
+test("CLI pack verifier rejects packed package version drift", () => {
+  const pack = validPack();
+  pack.packedPackage.version = "9.8.6-stale";
   assert.throws(() => verifyCliPack(pack));
 });
 

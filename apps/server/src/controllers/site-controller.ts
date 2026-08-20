@@ -89,6 +89,15 @@ export async function registerSiteController(
   fastify: FastifyInstance,
   options: SiteControllerOptions,
 ): Promise<void> {
+  await fastify.register(async (managementApi) => {
+    await registerManagementApiRoutes(managementApi, options);
+  });
+}
+
+async function registerManagementApiRoutes(
+  fastify: FastifyInstance,
+  options: SiteControllerOptions,
+): Promise<void> {
   const routes = fastify.withTypeProvider<ZodTypeProvider>();
   await fastify.register(multipart, {
     attachFieldsToBody: false,
@@ -106,6 +115,9 @@ export async function registerSiteController(
   fastify.setSerializerCompiler(serializerCompiler);
 
   fastify.setErrorHandler(async (error: unknown, request, reply) => {
+    if (!hasManagementOperationId(request)) {
+      throw error;
+    }
     await handleControllerError(error, request, reply, options.maxUploadBytes);
   });
 
@@ -685,6 +697,10 @@ function routeForRequest(request: FastifyRequest): ManagementRouteContract {
     throw new TypeError(`Unknown management operation '${operationId}'`);
   }
   return contract;
+}
+
+function hasManagementOperationId(request: FastifyRequest): boolean {
+  return typeof request.routeOptions.config.managementOperationId === "string";
 }
 
 function sendSuccess(

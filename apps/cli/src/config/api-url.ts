@@ -65,7 +65,6 @@ export function resolveApiUrl(options: {
 
 function invalidApiUrl(input: string, cause?: unknown): CliError {
   return new CliError(
-    2,
     "INVALID_API_URL",
     "API URL must be an HTTP or HTTPS origin without credentials, path, query, or fragment.",
     { value: input },

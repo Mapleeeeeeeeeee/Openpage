@@ -197,14 +197,19 @@ describe("ConfigStore", () => {
       ]),
     );
 
-    const reader = spawnWorker(store.configDirectory, "read");
-    await expect(noMessageWithin(reader, 100)).resolves.toBe(true);
+    const reader = spawnWorker(store.configDirectory, "read-contended-paused");
+    await expect(nextMessage(reader, "contended")).resolves.toEqual({
+      type: "contended",
+    });
+    expect(reader.exitCode).toBeNull();
+    expect(reader.connected).toBe(true);
     const writerResult = nextMessage(writer, "result");
     const readerResult = nextMessage(reader, "result");
     writer.send?.("continue");
     await expect(writerResult).resolves.toMatchObject({
       value: { apiUrl: "https://new.example" },
     });
+    reader.send?.("continue");
     await expect(readerResult).resolves.toMatchObject({
       value: { apiUrl: "https://new.example" },
     });
@@ -220,8 +225,12 @@ describe("ConfigStore", () => {
       "https://new.example",
     );
     await nextMessage(writer, "paused");
-    const reader = spawnWorker(store.configDirectory, "read");
-    await expect(noMessageWithin(reader, 100)).resolves.toBe(true);
+    const reader = spawnWorker(store.configDirectory, "read-contended-paused");
+    await expect(nextMessage(reader, "contended")).resolves.toEqual({
+      type: "contended",
+    });
+    expect(reader.exitCode).toBeNull();
+    expect(reader.connected).toBe(true);
     expect(await transactionArtifacts(store.configDirectory)).toEqual(
       expect.arrayContaining([expect.stringMatching(/\.backup$/u)]),
     );
@@ -232,6 +241,7 @@ describe("ConfigStore", () => {
     await expect(writerError).resolves.toMatchObject({
       code: "CONFIG_IO_ERROR",
     });
+    reader.send?.("continue");
     await expect(readerResult).resolves.toMatchObject({
       value: { apiUrl: "https://old.example" },
     });
@@ -597,23 +607,6 @@ async function nextMessage(
     };
     child.on("message", onMessage);
     child.once("exit", onExit);
-  });
-}
-
-async function noMessageWithin(
-  child: ChildProcess,
-  milliseconds: number,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    const onMessage = (): void => {
-      clearTimeout(timeout);
-      resolve(false);
-    };
-    const timeout = setTimeout(() => {
-      child.off("message", onMessage);
-      resolve(true);
-    }, milliseconds);
-    child.once("message", onMessage);
   });
 }
 

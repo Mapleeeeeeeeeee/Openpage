@@ -53,6 +53,16 @@ describe("DefaultBrowserLauncher", () => {
     ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
   });
 
+  it("maps a synchronous adapter failure to an OS integration failure", async () => {
+    const launcher = new DefaultBrowserLauncher(() => {
+      throw new Error("no application");
+    });
+
+    await expect(
+      launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+    ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
+  });
+
   it("waits for an exit-mode launcher and reports a late nonzero exit", async () => {
     vi.useFakeTimers();
     const child = fakeChild("powershell.exe");
@@ -158,6 +168,10 @@ describe("DefaultBrowserLauncher", () => {
 
   it("reports a launcher error and removes observation listeners", async () => {
     const child = fakeChild("xdg-open");
+    child.kill.mockImplementation(() => {
+      setImmediate(() => closeFakeChild(child, 1));
+      return true;
+    });
     const launcher = new DefaultBrowserLauncher(async () => {
       setImmediate(() => child.emit("error", new Error("launcher failed")));
       return handle(child, "handoff");
@@ -337,6 +351,138 @@ describe("DefaultBrowserLauncher", () => {
 
     await expect(result).rejects.toBe(reason);
   });
+
+  it("does not acquire a launcher when cancellation already happened", async () => {
+    const controller = new AbortController();
+    const reason = new DOMException("Interrupted", "AbortError");
+    controller.abort(reason);
+    const openUrl = vi.fn(async () => undefined);
+
+    await expect(
+      new DefaultBrowserLauncher(openUrl).openArtifact(
+        ARTIFACT_URL,
+        controller.signal,
+      ),
+    ).rejects.toBe(reason);
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("kills and reaps a launcher handle that arrives after cancellation", async () => {
+    let resolveLauncher!: (launcher: ReturnType<typeof handle>) => void;
+    const pendingLauncher = new Promise<ReturnType<typeof handle>>(
+      (resolve) => {
+        resolveLauncher = resolve;
+      },
+    );
+    const controller = new AbortController();
+    const reason = new DOMException("Interrupted", "AbortError");
+    let markAdapterStarted!: () => void;
+    const adapterStarted = new Promise<void>((resolve) => {
+      markAdapterStarted = resolve;
+    });
+    const launcher = new DefaultBrowserLauncher(async () => {
+      markAdapterStarted();
+      return pendingLauncher;
+    });
+    const result = launcher.openArtifact(ARTIFACT_URL, controller.signal);
+
+    await adapterStarted;
+    controller.abort(reason);
+    await expect(result).rejects.toBe(reason);
+
+    const child = spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 60_000)"],
+      { stdio: "ignore" },
+    );
+    resolveLauncher(handle(child, "exit"));
+    await waitForChildToClose(child);
+
+    expect(() => process.kill(child.pid ?? 0, 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
+  });
+
+  it("kills and reaps a launcher when cancellation wins at handle handoff", async () => {
+    const controller = new AbortController();
+    const reason = new DOMException("Interrupted", "AbortError");
+    const child = spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 60_000)"],
+      { stdio: "ignore" },
+    );
+    const launcher = new DefaultBrowserLauncher(async () => {
+      controller.abort(reason);
+      return handle(child, "exit");
+    });
+
+    await expect(
+      launcher.openArtifact(ARTIFACT_URL, controller.signal),
+    ).rejects.toBe(reason);
+    await waitForChildToClose(child);
+    expect(() => process.kill(child.pid ?? 0, 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
+  });
+
+  it("waits for launcher close when cancellation races the handoff timer", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const reason = new DOMException("Interrupted", "AbortError");
+    const child = fakeChild("xdg-open");
+    child.kill.mockImplementation(() => {
+      setTimeout(() => closeFakeChild(child, 0), 50);
+      return true;
+    });
+    const launcher = new DefaultBrowserLauncher(
+      async () => handle(child, "handoff"),
+      { launchHandoffMs: 100 },
+    );
+    const result = launcher.openArtifact(ARTIFACT_URL, controller.signal);
+    let didFinish = false;
+    void result.catch(() => {
+      didFinish = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(99);
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(didFinish).toBe(false);
+    await vi.advanceTimersByTimeAsync(49);
+    await expect(result).rejects.toBe(reason);
+    expect(child.listenerCount("close")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
+  });
+
+  it("kills and reaps a launcher handle that arrives after acquisition timeout", async () => {
+    let resolveLauncher!: (launcher: ReturnType<typeof handle>) => void;
+    const pendingLauncher = new Promise<ReturnType<typeof handle>>(
+      (resolve) => {
+        resolveLauncher = resolve;
+      },
+    );
+    const launcher = new DefaultBrowserLauncher(async () => pendingLauncher, {
+      launchTimeoutMs: 20,
+    });
+
+    await expect(
+      launcher.openArtifact(ARTIFACT_URL, new AbortController().signal),
+    ).rejects.toMatchObject({ code: "BROWSER_OPEN_FAILED", exitCode: 8 });
+
+    const child = spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 60_000)"],
+      { stdio: "ignore" },
+    );
+    resolveLauncher(handle(child, "exit"));
+    await waitForChildToClose(child);
+
+    expect(() => process.kill(child.pid ?? 0, 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
+  });
 });
 
 describe("launcher completion classification", () => {
@@ -513,6 +659,13 @@ async function killAndWaitForChild(child: ChildProcess): Promise<void> {
       : new Promise<void>((resolve) => child.once("close", () => resolve()));
   child.kill("SIGKILL");
   await closed;
+}
+
+async function waitForChildToClose(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve) => child.once("close", () => resolve()));
 }
 
 async function waitForProcessToExit(pid: number): Promise<void> {

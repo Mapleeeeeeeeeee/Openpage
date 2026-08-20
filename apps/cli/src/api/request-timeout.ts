@@ -44,7 +44,6 @@ export async function runWithTimeout<T>(
     }
     if (timeoutController.signal.aborted && !parentSignal.aborted) {
       throw new CliError(
-        6,
         "REQUEST_TIMEOUT",
         `The operation did not complete within ${timeoutMs} ms.`,
         { timeoutMs },

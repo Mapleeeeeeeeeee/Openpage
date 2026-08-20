@@ -27,6 +27,7 @@ const expectedModuleBases = [
   "dist/config/config-store",
   "dist/main",
   "dist/output/renderer",
+  "dist/package-metadata",
   "dist/runtime/browser-launcher",
   "dist/runtime/signal-context",
   "dist/targets/site-target",
@@ -48,7 +49,8 @@ export function verifyCliPack(options) {
     "CLI package files must match the exact runtime allowlist",
   );
   assert.equal(options.manifest.name, "@static-html-publishing/cli");
-  assert.equal(options.manifest.version, "0.1.0");
+  assert.equal(options.manifest.version, options.sourcePackage.version);
+  assert.equal(options.packedPackage.version, options.sourcePackage.version);
   assert.deepEqual(options.packedPackage.bin, { page: "./dist/main.js" });
   assert.match(options.mainSource, /^#!\/usr\/bin\/env node\n/u);
   assert.notEqual(
@@ -80,15 +82,20 @@ export async function packAndVerifyCli() {
     );
     const packageDirectory = path.join(temporaryDirectory, "package");
     const mainPath = path.join(packageDirectory, "dist", "main.js");
-    const [packedPackage, mainSource, mainStats] = await Promise.all([
-      readFile(path.join(packageDirectory, "package.json"), "utf8").then(
-        JSON.parse,
-      ),
-      readFile(mainPath, "utf8"),
-      stat(mainPath),
-    ]);
+    const [sourcePackage, packedPackage, mainSource, mainStats] =
+      await Promise.all([
+        readFile(path.join(cliPackageDirectory, "package.json"), "utf8").then(
+          JSON.parse,
+        ),
+        readFile(path.join(packageDirectory, "package.json"), "utf8").then(
+          JSON.parse,
+        ),
+        readFile(mainPath, "utf8"),
+        stat(mainPath),
+      ]);
     verifyCliPack({
       manifest,
+      sourcePackage,
       packedPackage,
       mainSource,
       mainMode: mainStats.mode,

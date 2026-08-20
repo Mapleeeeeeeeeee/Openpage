@@ -1,11 +1,12 @@
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createApplication,
@@ -139,6 +140,222 @@ describe("runtime composition", () => {
       expect(dashboard.body).toContain("dashboard marker");
       expect(detailRoute.body).toContain("dashboard marker");
       expect(artifact.body).toContain("runtime marker");
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("hides unexpected frontend errors while logging the full error and request id", async () => {
+    const fixture = await createFixture();
+    const application = await createApplication(fixture.config, fixture.paths);
+    const sensitivePath = "/private/runtime/frontend-secret.txt";
+    const frontendError = new Error(`Could not read ${sensitivePath}`);
+    const errorLog = vi.spyOn(application.managementServer.log, "error");
+    const requestIds: string[] = [];
+    application.managementServer.get("/frontend-error-fixture", async (request) => {
+      requestIds.push(request.id);
+      throw frontendError;
+    });
+
+    try {
+      const responses = await Promise.all([
+        application.managementServer.inject({
+          method: "GET",
+          url: "/frontend-error-fixture",
+        }),
+        application.managementServer.inject({
+          method: "GET",
+          url: "/frontend-error-fixture",
+        }),
+      ]);
+
+      expect(requestIds).toHaveLength(2);
+      const firstRequestId = requiredArrayItem(requestIds, 0, "first request id");
+      const secondRequestId = requiredArrayItem(
+        requestIds,
+        1,
+        "second request id",
+      );
+      expect(firstRequestId).not.toBe("");
+      expect(secondRequestId).not.toBe("");
+      expect(secondRequestId).not.toBe(firstRequestId);
+      expect(frontendError.message).toBe(`Could not read ${sensitivePath}`);
+      for (const response of responses) {
+        expect(response.statusCode).toBe(500);
+        expect(response.json()).toEqual({ error: "Internal Server Error" });
+        expect(response.body).not.toContain(sensitivePath);
+        expect(response.body).not.toContain(frontendError.message);
+      }
+      expect(errorLog).toHaveBeenCalledTimes(2);
+      expect(errorLog).toHaveBeenNthCalledWith(
+        1,
+        { err: frontendError, requestId: firstRequestId },
+        "Unexpected management server error",
+      );
+      expect(errorLog).toHaveBeenNthCalledWith(
+        2,
+        { err: frontendError, requestId: secondRequestId },
+        "Unexpected management server error",
+      );
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("hides development proxy connection failures", async () => {
+    const upstream = createHttpServer((_request, response) => {
+      response.socket?.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", resolve);
+    });
+    const address = upstream.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected an active HTTP upstream listener");
+    }
+    const fixture = await createFixture({
+      nodeEnvironment: "development",
+      webDevelopmentServerUrl: `http://127.0.0.1:${address.port}`,
+    });
+    const application = await createApplication(fixture.config, fixture.paths);
+    const errorLog = vi.spyOn(application.managementServer.log, "error");
+    const requestIds: string[] = [];
+    const proxyFailures: Array<{ error: Error; requestId: string }> = [];
+    application.managementServer.addHook("onRequest", async (request) => {
+      requestIds.push(request.id);
+    });
+    application.managementServer.addHook(
+      "onError",
+      async (request, _reply, error) => {
+        proxyFailures.push({ error, requestId: request.id });
+      },
+    );
+
+    try {
+      const responses = [];
+      for (let requestNumber = 0; requestNumber < 2; requestNumber += 1) {
+        responses.push(
+          await application.managementServer.inject({
+            method: "GET",
+            url: "/",
+          }),
+        );
+      }
+
+      expect(requestIds).toHaveLength(2);
+      expect(proxyFailures).toHaveLength(2);
+      const firstRequestId = requiredArrayItem(requestIds, 0, "first request id");
+      const secondRequestId = requiredArrayItem(
+        requestIds,
+        1,
+        "second request id",
+      );
+      const firstFailure = requiredArrayItem(
+        proxyFailures,
+        0,
+        "first proxy failure",
+      );
+      const secondFailure = requiredArrayItem(
+        proxyFailures,
+        1,
+        "second proxy failure",
+      );
+      expect(firstRequestId).not.toBe("");
+      expect(secondRequestId).not.toBe("");
+      expect(secondRequestId).not.toBe(firstRequestId);
+      expect(firstFailure.requestId).toBe(firstRequestId);
+      expect(secondFailure.requestId).toBe(secondRequestId);
+      expect(firstFailure.error.message).toBe("Undici Socket Error");
+      expect(secondFailure.error.message).toBe("Undici Socket Error");
+      expect(Reflect.get(firstFailure.error, "code")).toBe("UND_ERR_SOCKET");
+      expect(Reflect.get(secondFailure.error, "code")).toBe("UND_ERR_SOCKET");
+      for (const response of responses) {
+        expect(response.statusCode).toBe(500);
+        expect(response.json()).toEqual({ error: "Internal Server Error" });
+        expect(response.body).not.toContain(
+          fixture.config.webDevelopmentServerUrl,
+        );
+        expect(response.body).not.toMatch(
+          /UND_ERR_SOCKET|Undici Socket Error/iu,
+        );
+      }
+      expect(errorLog).toHaveBeenCalledTimes(2);
+      expect(errorLog).toHaveBeenNthCalledWith(
+        1,
+        { err: firstFailure.error, requestId: firstRequestId },
+        "Unexpected management server error",
+      );
+      expect(errorLog).toHaveBeenNthCalledWith(
+        2,
+        { err: secondFailure.error, requestId: secondRequestId },
+        "Unexpected management server error",
+      );
+    } finally {
+      await application.close();
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => {
+          if (error === undefined) {
+            resolve();
+            return;
+          }
+          reject(error);
+        });
+      });
+    }
+  });
+
+  it("preserves management API validation, domain, and internal-error contracts", async () => {
+    const fixture = await createFixture();
+    const application = await createApplication(fixture.config, fixture.paths);
+    const missingSiteId = "00000000-0000-4000-8000-000000000000";
+
+    try {
+      const validationResponse = await application.managementServer.inject({
+        method: "PATCH",
+        url: `/api/sites/${missingSiteId}/retention`,
+        headers: { "content-type": "application/json" },
+        payload: { mode: "finite", days: 0 },
+      });
+      expect(validationResponse.statusCode).toBe(400);
+      expect(validationResponse.json()).toEqual({
+        error: {
+          code: "INVALID_INPUT",
+          message: "Request input is invalid",
+          details: {},
+        },
+      });
+
+      const domainResponse = await application.managementServer.inject({
+        method: "GET",
+        url: `/api/sites/${missingSiteId}`,
+      });
+      expect(domainResponse.statusCode).toBe(404);
+      expect(domainResponse.json()).toEqual({
+        error: {
+          code: "SITE_NOT_FOUND",
+          message: `Site '${missingSiteId}' was not found`,
+          details: { siteId: missingSiteId },
+        },
+      });
+
+      const sensitivePath = "/private/runtime/database-secret.sqlite";
+      application.queryService.listSites = () => {
+        throw new Error(`Could not read ${sensitivePath}`);
+      };
+      const internalResponse = await application.managementServer.inject({
+        method: "GET",
+        url: "/api/sites",
+      });
+      expect(internalResponse.statusCode).toBe(500);
+      expect(internalResponse.json()).toEqual({
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Internal server error",
+          details: {},
+        },
+      });
+      expect(internalResponse.body).not.toContain(sensitivePath);
     } finally {
       await application.close();
     }
@@ -357,7 +574,7 @@ describe("runtime composition", () => {
 
   it("cleans up the scheduler, first listener, and database when the second listener fails", async () => {
     const fixture = await createFixture({ useEphemeralPorts: true });
-    const occupiedListener = createServer();
+    const occupiedListener = createTcpServer();
     await new Promise<void>((resolve, reject) => {
       occupiedListener.once("error", reject);
       occupiedListener.listen(0, "127.0.0.1", resolve);
@@ -514,6 +731,8 @@ describe("runtime composition", () => {
 async function createFixture(options: {
   defaultSiteRetentionDays?: number;
   useEphemeralPorts?: boolean;
+  nodeEnvironment?: "development" | "production" | "test";
+  webDevelopmentServerUrl?: string;
 } = {}): Promise<{
   config: ReturnType<typeof loadConfig>;
   paths: ApplicationPaths;
@@ -529,8 +748,11 @@ async function createFixture(options: {
 
   const config = loadConfig(
     {
-      NODE_ENV: "production",
+      NODE_ENV: options.nodeEnvironment ?? "production",
       APP_DATA_DIR: path.join(root, "data"),
+      ...(options.webDevelopmentServerUrl === undefined
+        ? {}
+        : { WEB_DEV_SERVER_URL: options.webDevelopmentServerUrl }),
       ...(options.defaultSiteRetentionDays === undefined
         ? {}
         : {
@@ -611,6 +833,14 @@ function artifactListenerOrigin(server: {
 async function flushPromiseHandlers(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
+}
+
+function requiredArrayItem<T>(values: T[], index: number, label: string): T {
+  const value = values[index];
+  if (value === undefined) {
+    throw new Error(`Expected ${label}`);
+  }
+  return value;
 }
 
 function deferred<T>(): {

@@ -18,7 +18,7 @@ import {
   type ArtifactPreparer,
   type PreparedArtifact,
 } from "../artifacts/index.js";
-import { CliError } from "../cli-error.js";
+import { CLI_ERROR_CODES, CliError } from "../cli-error.js";
 import type { CommandSuccess } from "../output/renderer.js";
 import type { SiteTarget } from "../targets/site-target.js";
 
@@ -255,7 +255,6 @@ function deploymentByVersion(
   );
   if (matches.length === 0) {
     throw new CliError(
-      7,
       "DEPLOYMENT_VERSION_NOT_FOUND",
       `Version ${version} does not exist for Site ${site.id}.`,
       { siteId: site.id, version },
@@ -269,8 +268,7 @@ function deploymentByVersion(
 
 function malformedSite(siteId: string, reason: string): CliError {
   return new CliError(
-    7,
-    "MALFORMED_RESPONSE",
+    CLI_ERROR_CODES.MALFORMED_RESPONSE,
     "The Management API returned a response that does not match its contract.",
     { siteId, reason },
   );

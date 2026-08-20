@@ -4,10 +4,12 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  cp,
   readFile,
   rm,
   stat,
   symlink,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -83,9 +85,12 @@ describe("built page binary", () => {
 
       expect(help).toMatchObject({ status: 0, stderr: "" });
       expect(help.stdout).toContain("Usage: page [options] [command]");
+      const packageManifest = JSON.parse(
+        await readFile(path.join(packageDirectory, "package.json"), "utf8"),
+      ) as { version: string };
       expect(version).toMatchObject({
         status: 0,
-        stdout: "0.1.0\n",
+        stdout: `${packageManifest.version}\n`,
         stderr: "",
       });
       expect(command).toMatchObject({ status: 0, stderr: "" });
@@ -99,6 +104,40 @@ describe("built page binary", () => {
       });
     } finally {
       await chmod(builtMain, originalMode & 0o777);
+    }
+  });
+
+  it("reports a bumped version from an installed package fixture", async () => {
+    const fixtureRoot = await mkdtemp(
+      path.join(tmpdir(), "page-version-fixture-"),
+    );
+    try {
+      await cp(
+        path.join(packageDirectory, "dist"),
+        path.join(fixtureRoot, "dist"),
+        { recursive: true },
+      );
+      await symlink(
+        path.join(packageDirectory, "node_modules"),
+        path.join(fixtureRoot, "node_modules"),
+      );
+      await writeFile(
+        path.join(fixtureRoot, "package.json"),
+        `${JSON.stringify({ type: "module", version: "9.8.7-fixture" })}\n`,
+      );
+
+      const version = spawnSync(
+        process.execPath,
+        [path.join(fixtureRoot, "dist", "main.js"), "--version"],
+        { encoding: "utf8", env: process.env },
+      );
+      expect(version).toMatchObject({
+        status: 0,
+        stdout: "9.8.7-fixture\n",
+        stderr: "",
+      });
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
     }
   });
 

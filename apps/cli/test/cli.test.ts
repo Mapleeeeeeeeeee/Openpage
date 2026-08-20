@@ -386,12 +386,21 @@ describe("page output and error contracts", () => {
     });
   });
 
-  it.each([1, 2, 3, 4, 5, 6, 7, 8] as const)(
-    "preserves exit category %s from a typed CLI error",
-    async (exitCode) => {
+  it.each([
+    ["INTERRUPTED", 1],
+    ["USAGE_ERROR", 2],
+    ["SITE_NOT_FOUND", 3],
+    ["STALE_DEPLOYMENT", 4],
+    ["AUTHENTICATION_REQUIRED", 5],
+    ["NETWORK_ERROR", 6],
+    ["MALFORMED_RESPONSE", 7],
+    ["BROWSER_OPEN_FAILED", 8],
+  ] as const)(
+    "maps typed error %s to exit category %s",
+    async (code, exitCode) => {
       const commandHandlers = handlers();
       commandHandlers.list = vi.fn(async () => {
-        throw new CliError(exitCode, `ERROR_${exitCode}`, "Failed");
+        throw new CliError(code, "Failed");
       });
       const result = await run(["list", "--json"], {
         handlers: commandHandlers,
@@ -400,7 +409,7 @@ describe("page output and error contracts", () => {
       expect(JSON.parse(result.stdout)).toEqual({
         ok: false,
         error: {
-          code: `ERROR_${exitCode}`,
+          code,
           message: "Failed",
           details: {},
         },
@@ -426,7 +435,7 @@ describe("page output and error contracts", () => {
   it("keeps quiet failure stdout empty", async () => {
     const commandHandlers = handlers();
     commandHandlers.deploy = vi.fn(async () => {
-      throw new CliError(6, "NETWORK_ERROR", "Cannot connect");
+      throw new CliError("NETWORK_ERROR", "Cannot connect");
     });
     const result = await run(["deploy", "site.zip", "--quiet"], {
       handlers: commandHandlers,
@@ -482,7 +491,7 @@ describe("page open", () => {
     const result = await run(["open", SITE_ID, "--json"], {
       browserLauncher: {
         async openArtifact() {
-          throw new CliError(8, "BROWSER_OPEN_FAILED", "No browser");
+          throw new CliError("BROWSER_OPEN_FAILED", "No browser");
         },
       },
     });
@@ -491,7 +500,7 @@ describe("page open", () => {
     const human = await run(["open", SITE_ID], {
       browserLauncher: {
         async openArtifact() {
-          throw new CliError(8, "BROWSER_OPEN_FAILED", "No browser");
+          throw new CliError("BROWSER_OPEN_FAILED", "No browser");
         },
       },
     });

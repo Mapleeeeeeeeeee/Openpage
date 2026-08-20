@@ -8,10 +8,12 @@ if (configDirectory === undefined || operation === undefined) {
 const shouldPause = operation.includes("paused");
 const shouldFail = operation.endsWith("fail");
 const shouldFailHeartbeat = operation.includes("heartbeat-fail");
+const shouldPauseAfterContention = operation === "read-contended-paused";
 let isPaused = false;
+let hasObservedContention = false;
 const store = new ConfigStore({
   configDirectory,
-  ...(shouldPause
+  ...(shouldPause || shouldPauseAfterContention
     ? {
         hooks: {
           async beforeDirectorySync() {
@@ -34,6 +36,14 @@ const store = new ConfigStore({
               process.send?.({ type: "heartbeat" });
             }
           },
+          async afterLockContentionObserved() {
+            if (!shouldPauseAfterContention || hasObservedContention) {
+              return;
+            }
+            hasObservedContention = true;
+            process.send?.({ type: "contended" });
+            await new Promise((resolve) => process.once("message", resolve));
+          },
         },
       }
     : {}),
@@ -41,7 +51,7 @@ const store = new ConfigStore({
 
 try {
   const result =
-    operation === "read"
+    operation.startsWith("read")
       ? await store.read()
       : await store.setApiUrl(value ?? "");
   process.send?.({ type: "result", value: result });

@@ -152,7 +152,6 @@ describe("remote command handlers", () => {
     );
     const pageApi = fakePageApi();
     const serverError = new CliError(
-      4,
       "STALE_DEPLOYMENT",
       "Another client updated this Site.",
     );
@@ -177,7 +176,6 @@ describe("remote command handlers", () => {
     const prepared = preparedArtifact();
     const pageApi = fakePageApi();
     const targetError = new CliError(
-      2,
       "INVALID_SITE_TARGET",
       "The Artifact URL belongs to a different Artifact origin.",
     );
@@ -221,7 +219,6 @@ describe("remote command handlers", () => {
 
   it("does not create an API client when artifact preflight fails", async () => {
     const inputError = new CliError(
-      2,
       "ROOT_INDEX_REQUIRED",
       "index.html is required",
     );

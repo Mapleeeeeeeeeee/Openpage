@@ -11,6 +11,7 @@ describe("OpenAPI document", () => {
     const document = await buildOpenApiDocument();
 
     expect(document.openapi).toBe("3.1.0");
+    expect(countOperations(document)).toBe(10);
     expect(readOperation(document, "/api/sites", "get").operationId).toBe(
       "listSites",
     );
@@ -144,4 +145,24 @@ function readObject(value: unknown): Record<string, unknown> {
     throw new TypeError("Expected an object in the generated OpenAPI document");
   }
   return value as Record<string, unknown>;
+}
+
+function countOperations(document: OpenApiDocument): number {
+  const httpMethods = new Set([
+    "delete",
+    "get",
+    "head",
+    "options",
+    "patch",
+    "post",
+    "put",
+    "trace",
+  ]);
+  return Object.values(readObject(document.paths)).reduce(
+    (count, pathItem) =>
+      count +
+      Object.keys(readObject(pathItem)).filter((key) => httpMethods.has(key))
+        .length,
+    0,
+  );
 }

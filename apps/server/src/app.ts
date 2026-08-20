@@ -146,6 +146,7 @@ export async function createApplication(
     artifactAccessService,
   });
   const managementServer = fastify();
+  registerManagementErrorBoundary(managementServer);
   const retentionScheduler = new RetentionScheduler({
     retentionService: resources.retentionService,
     intervalMilliseconds: config.retentionSweepIntervalSeconds * 1_000,
@@ -277,6 +278,18 @@ export async function createApplication(
 
 export function managementMultipartStagingDirectory(): string {
   return path.join(tmpdir(), "static-html-publishing-uploads");
+}
+
+function registerManagementErrorBoundary(
+  managementServer: FastifyInstance,
+): void {
+  managementServer.setErrorHandler(async (error: unknown, request, reply) => {
+    request.log.error(
+      { err: error, requestId: request.id },
+      "Unexpected management server error",
+    );
+    await reply.code(500).send({ error: "Internal Server Error" });
+  });
 }
 
 async function registerManagementFrontend(

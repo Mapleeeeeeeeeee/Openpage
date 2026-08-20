@@ -53,6 +53,7 @@ export interface ConfigStoreHooks {
   beforeHeartbeat?(): void | Promise<void>;
   afterHeartbeat?(): void | Promise<void>;
   afterLockQuarantined?(lockPath: string): void | Promise<void>;
+  afterLockContentionObserved?(): void | Promise<void>;
 }
 
 type ConfigLockLease = {
@@ -210,7 +211,6 @@ export class ConfigStore {
       return configSchema.parse(JSON.parse(content));
     } catch (error: unknown) {
       throw new CliError(
-        2,
         "CONFIG_INVALID",
         `Config file is not valid: ${this.configPath}`,
         { path: this.configPath },
@@ -270,6 +270,7 @@ export class ConfigStore {
       if (await this.#removeStaleLock()) {
         continue;
       }
+      await this.#hooks.afterLockContentionObserved?.();
       if (Date.now() - startedAt >= this.#lockTimeoutMilliseconds) {
         throw new Error("Timed out waiting for another config operation.");
       }
@@ -609,7 +610,6 @@ function configIoError(operation: string, cause: unknown): CliError {
     return cause;
   }
   return new CliError(
-    2,
     "CONFIG_IO_ERROR",
     `Could not ${operation} the CLI config.`,
     {},

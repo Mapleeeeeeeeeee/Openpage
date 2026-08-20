@@ -9,6 +9,7 @@ import {
   type CredentialProvider,
 } from "./api/credential-provider.js";
 import { CliError, unexpectedCliError } from "./cli-error.js";
+import { CLI_VERSION } from "./package-metadata.js";
 import {
   type CommandHandlers,
   createCommandHandlers,
@@ -110,7 +111,7 @@ export async function runCli(
   const program = new Command()
     .name("page")
     .description("Deploy and manage static HTML Pages")
-    .version("0.1.0")
+    .version(CLI_VERSION)
     .option("--api-url <url>", "Management API origin")
     .option("--json", "write one machine-readable JSON document")
     .option("--quiet", "write only the canonical Artifact URL")
@@ -348,7 +349,7 @@ export async function runCli(
     const interruptedExitCode = signalContext.interruptedExitCode();
     if (interruptedExitCode !== null) {
       renderer.renderError(
-        new CliError(1, "INTERRUPTED", "The command was interrupted."),
+        new CliError("INTERRUPTED", "The command was interrupted."),
       );
       return interruptedExitCode;
     }
@@ -645,7 +646,7 @@ function preparseGlobalOptions(rawArgv: readonly string[]): PreparseResult {
 }
 
 function usageError(message: string): CliError {
-  return new CliError(2, "USAGE_ERROR", message);
+  return new CliError("USAGE_ERROR", message);
 }
 
 function commanderUsageError(error: CommanderError): CliError {

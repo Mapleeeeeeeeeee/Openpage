@@ -44,10 +44,10 @@ describe("renderer", () => {
       const stdout = outputBuffer();
       const stderr = outputBuffer();
       createRenderer(mode, stdout.stream, stderr.stream).renderError(
-        new CliError(2, "BAD_INPUT", "Bad input"),
+        new CliError("USAGE_ERROR", "Bad input"),
       );
       expect(stdout.value()).toBe("");
-      expect(stderr.value()).toBe("BAD_INPUT: Bad input\n");
+      expect(stderr.value()).toBe("USAGE_ERROR: Bad input\n");
     },
   );
 
@@ -55,7 +55,7 @@ describe("renderer", () => {
     const stdout = outputBuffer();
     const stderr = outputBuffer();
     createRenderer("json", stdout.stream, stderr.stream).renderError(
-      new CliError(3, "SITE_NOT_FOUND", "Missing"),
+      new CliError("SITE_NOT_FOUND", "Missing"),
     );
     expect(JSON.parse(stdout.value())).toEqual({
       ok: false,
@@ -67,9 +67,11 @@ describe("renderer", () => {
   it("rejects quiet success without an Artifact URL", () => {
     const stdout = outputBuffer();
     expect(() =>
-      createRenderer("quiet", stdout.stream, outputBuffer().stream).renderSuccess(
-        { data: {}, humanLines: [] },
-      ),
+      createRenderer(
+        "quiet",
+        stdout.stream,
+        outputBuffer().stream,
+      ).renderSuccess({ data: {}, humanLines: [] }),
     ).toThrow("Quiet output requires");
   });
 });

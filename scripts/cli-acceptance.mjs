@@ -152,6 +152,7 @@ async function exerciseBuiltCli() {
   );
   clock.advanceMilliseconds(1_000);
 
+  const foreverDeploymentAnchor = clock.now().toISOString();
   const forever = successfulJson(
     await runBuilt([
       "deploy",
@@ -163,6 +164,7 @@ async function exerciseBuiltCli() {
     ]),
   ).data.site;
   assert.deepEqual(forever.retention, { mode: "forever" });
+  assert.equal(forever.lifecycle.lastActivityAt, foreverDeploymentAnchor);
   assert.equal(forever.lifecycle.expiresAt, null);
   assert.equal(forever.deployments[0].sourceFilename, "site.zip");
   assert.deepEqual(Object.keys(forever.retention), ["mode"]);
@@ -564,6 +566,7 @@ async function exerciseRetentionAndDelete(htmlPath) {
   ).data.site;
   assert.equal(restored.lifecycle.status, "active");
 
+  const foreverRetentionAnchor = clock.now().toISOString();
   const foreverRetention = successfulJson(
     await runBuilt([
       "retention",
@@ -577,7 +580,7 @@ async function exerciseRetentionAndDelete(htmlPath) {
   assert.deepEqual(foreverRetention.retention, { mode: "forever" });
   assert.deepEqual(foreverRetention.lifecycle, {
     status: "active",
-    lastActivityAt: foreverRetention.lifecycle.lastActivityAt,
+    lastActivityAt: foreverRetentionAnchor,
     expiresAt: null,
   });
   const foreverShow = successfulJson(
@@ -591,6 +594,7 @@ async function exerciseRetentionAndDelete(htmlPath) {
   ).data.site;
   assert.deepEqual(foreverShow.retention, { mode: "forever" });
   assert.equal(foreverShow.lifecycle.expiresAt, null);
+  const finiteRetentionAnchor = clock.now().toISOString();
   const finite = successfulJson(
     await runBuilt([
       "retention",
@@ -603,6 +607,17 @@ async function exerciseRetentionAndDelete(htmlPath) {
     ]),
   ).data.site;
   assert.deepEqual(finite.retention, { mode: "finite", days: 2 });
+  assert.equal(finite.lifecycle.lastActivityAt, finiteRetentionAnchor);
+  assert.equal(
+    finite.lifecycle.expiresAt,
+    new Date(
+      Date.parse(finiteRetentionAnchor) + 2 * 24 * 60 * 60 * 1_000,
+    ).toISOString(),
+  );
+  assert.ok(
+    Date.parse(finite.lifecycle.expiresAt) >
+      Date.parse(finite.lifecycle.lastActivityAt),
+  );
 
   const purged = successfulJson(
     await runBuilt([
@@ -823,6 +838,19 @@ async function exerciseOpenModes(siteId, artifactUrl) {
     ["open", siteId, "--api-url", managementOrigin],
     ["open", siteId, "--quiet", "--api-url", managementOrigin],
   ]) {
+    const childSuccess = await runDriver(argv, {
+      browserProcessExitCode: 0,
+    });
+    assert.deepEqual(childSuccess, {
+      exitCode: 0,
+      stdout:
+        argv.includes("--quiet")
+          ? `${artifactUrl}\n`
+          : `Opened ${artifactUrl}\n`,
+      stderr: "",
+      openedUrls: [],
+    });
+
     const childFailure = await runDriver(argv, {
       browserProcessExitCode: 1,
     });
@@ -837,6 +865,24 @@ async function exerciseOpenModes(siteId, artifactUrl) {
 
   const actualLauncherEnvironment = await installBrowserLauncherCommandStub();
   if (actualLauncherEnvironment !== null) {
+    for (const mode of [[], ["--quiet"]]) {
+      const launcherSuccess = await runBuilt(
+        ["open", siteId, ...mode, "--api-url", managementOrigin],
+        {
+          ...actualLauncherEnvironment,
+          PAGE_TEST_BROWSER_EXIT_CODE: "0",
+        },
+      );
+      assert.deepEqual(launcherSuccess, {
+        status: 0,
+        signal: null,
+        stdout: mode.includes("--quiet")
+          ? `${artifactUrl}\n`
+          : `Opened ${artifactUrl}\n`,
+        stderr: "",
+      });
+    }
+
     const failureDelays = process.platform === "darwin" ? [0, 300] : [0];
     for (const delayMs of failureDelays) {
       for (const mode of [[], ["--quiet"]]) {

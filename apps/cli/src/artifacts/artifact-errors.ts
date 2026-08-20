@@ -1,12 +1,12 @@
-import { CliError } from "../cli-error.js";
+import { CliError, type ArtifactInputErrorCode } from "../cli-error.js";
 
 export function artifactInputError(
-  code: string,
+  code: ArtifactInputErrorCode,
   message: string,
   inputPath: string,
   cause?: unknown,
 ): CliError {
-  return new CliError(2, code, message, { path: inputPath }, { cause });
+  return new CliError(code, message, { path: inputPath }, { cause });
 }
 
 export function throwIfAborted(signal: AbortSignal): void {

@@ -4,7 +4,7 @@ import path from "node:path";
 import open from "open";
 import { canonicalArtifactUrlSchema } from "@static-html-publishing/contracts";
 
-import { CliError } from "../cli-error.js";
+import { CLI_ERROR_CODES, CliError } from "../cli-error.js";
 import {
   BROWSER_LAUNCH_TIMEOUT_MS,
   runWithTimeout,
@@ -49,21 +49,48 @@ export class DefaultBrowserLauncher implements BrowserLauncher {
     const parsedUrl = canonicalArtifactUrlSchema.safeParse(artifactUrl);
     if (!parsedUrl.success) {
       throw new CliError(
-        7,
-        "MALFORMED_RESPONSE",
+        CLI_ERROR_CODES.MALFORMED_RESPONSE,
         "The Management API returned a response that does not match its contract.",
         {},
         { cause: parsedUrl.error },
       );
     }
+    if (signal.aborted) {
+      throw signal.reason;
+    }
+    let acquiredLauncher: LauncherHandle | undefined;
+    let releaseLateLauncher = false;
+    const acquisition = Promise.resolve()
+      .then(() => {
+        if (releaseLateLauncher || signal.aborted) {
+          return undefined;
+        }
+        return this.#openUrl(parsedUrl.data);
+      })
+      .then((launcher) => {
+        if (launcher === undefined) {
+          return undefined;
+        }
+        if (releaseLateLauncher) {
+          void terminateAndReap(launcher.child).catch(() => undefined);
+          return undefined;
+        }
+        acquiredLauncher = launcher;
+        return launcher;
+      });
     try {
       const startedAt = Date.now();
       const launcher = await runWithTimeout(
         signal,
         this.#launchTimeoutMs,
-        async () => this.#openUrl(parsedUrl.data),
+        async () => acquisition,
       );
       if (launcher !== undefined) {
+        if (signal.aborted) {
+          releaseLateLauncher = true;
+          await terminateAndReap(launcher.child);
+          throw signal.reason;
+        }
         const elapsedMs = Date.now() - startedAt;
         const remainingMs = Math.max(1, this.#launchTimeoutMs - elapsedMs);
         await runWithTimeout(
@@ -84,9 +111,12 @@ export class DefaultBrowserLauncher implements BrowserLauncher {
         );
       }
     } catch (error) {
+      releaseLateLauncher = true;
+      if (acquiredLauncher !== undefined) {
+        await terminateAndReap(acquiredLauncher.child);
+      }
       if (error instanceof CliError && error.code === "REQUEST_TIMEOUT") {
         throw new CliError(
-          8,
           "BROWSER_OPEN_FAILED",
           "The operating system did not accept the browser open request.",
           {},
@@ -97,7 +127,6 @@ export class DefaultBrowserLauncher implements BrowserLauncher {
         throw error;
       }
       throw new CliError(
-        8,
         "BROWSER_OPEN_FAILED",
         "The operating system did not accept the browser open request.",
         {},
@@ -150,6 +179,10 @@ async function waitForLauncherHandoff(
   signal: AbortSignal,
   handoffMs: number,
 ): Promise<void> {
+  if (signal.aborted) {
+    await terminateAndReap(child);
+    throw signal.reason;
+  }
   if (child.exitCode !== null) {
     if (child.exitCode !== 0) {
       throw new Error(`Browser launcher exited with code ${child.exitCode}`);
@@ -170,6 +203,10 @@ async function waitForLauncherExit(
   child: ChildProcess,
   signal: AbortSignal,
 ): Promise<void> {
+  if (signal.aborted) {
+    await terminateAndReap(child);
+    throw signal.reason;
+  }
   if (child.exitCode !== null) {
     if (child.exitCode !== 0) {
       throw new Error(`Browser launcher exited with code ${child.exitCode}`);
@@ -186,6 +223,7 @@ async function waitForChild(
   registerCompletion?: (complete: () => void) => () => void,
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
+    let isSettled = false;
     let isAborting = false;
     let removeCompletion = (): void => undefined;
     const cleanup = (): void => {
@@ -195,6 +233,10 @@ async function waitForChild(
       signal.removeEventListener("abort", onAbort);
     };
     const finish = (operation: () => void): void => {
+      if (isSettled) {
+        return;
+      }
+      isSettled = true;
       cleanup();
       operation();
     };
@@ -214,6 +256,9 @@ async function waitForChild(
       );
     };
     const onAbort = (): void => {
+      if (isSettled) {
+        return;
+      }
       isAborting = true;
       try {
         if (!child.kill("SIGKILL")) {
@@ -231,7 +276,59 @@ async function waitForChild(
     child.once("error", onError);
     child.once("close", onClose);
     signal.addEventListener("abort", onAbort, { once: true });
-    removeCompletion =
-      registerCompletion?.(() => finish(resolve)) ?? removeCompletion;
+    const registeredCompletion = registerCompletion?.(() => {
+      if (!isAborting) {
+        finish(resolve);
+      }
+    });
+    if (isSettled) {
+      registeredCompletion?.();
+      return;
+    }
+    removeCompletion = registeredCompletion ?? removeCompletion;
+
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onClose(child.exitCode);
+    }
+  });
+}
+
+async function terminateAndReap(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    let isSettled = false;
+    const cleanup = (): void => {
+      child.off("error", onFinished);
+      child.off("close", onFinished);
+    };
+    const onFinished = (): void => {
+      if (isSettled) {
+        return;
+      }
+      isSettled = true;
+      cleanup();
+      resolve();
+    };
+
+    child.once("error", onFinished);
+    child.once("close", onFinished);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onFinished();
+      return;
+    }
+    try {
+      if (!child.kill("SIGKILL")) {
+        onFinished();
+      }
+    } catch {
+      onFinished();
+    }
   });
 }
