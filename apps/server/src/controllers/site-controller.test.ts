@@ -32,6 +32,7 @@ import {
 } from "./site-controller.js";
 import { AsyncOperationContextStore } from "../observability/operation-context.js";
 import { createRequestObserver } from "../observability/request-observer.js";
+import { AuditAttemptObserver } from "../services/audit-attempt-observer.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -182,6 +183,134 @@ async function sendRawHttpRequest(
 }
 
 describe("management API", () => {
+  it("records each controller-first mutation rejection once without starting a service", async () => {
+    const recordOnce = vi.fn();
+    const services = createServices({ auditAttemptObserver: { recordOnce } });
+    const app = await createApp(services);
+
+    const invalidCreate = await app.inject({
+      method: "POST",
+      url: "/api/sites",
+      ...multipartPayload([]),
+    });
+    const invalidPublishParameter = await app.inject({
+      method: "POST",
+      url: "/api/sites/not-a-uuid/deployments",
+      ...multipartPayload([
+        {
+          type: "file",
+          name: "artifact",
+          filename: "index.html",
+          value: "<p>x</p>",
+        },
+      ]),
+    });
+    const invalidRetentionBody = await app.inject({
+      method: "PATCH",
+      url: `/api/sites/${SITE_ID}/retention`,
+      headers: { "content-type": "application/json" },
+      payload: { mode: "finite", days: 0 },
+    });
+
+    expect([
+      invalidCreate.statusCode,
+      invalidPublishParameter.statusCode,
+      invalidRetentionBody.statusCode,
+    ]).toEqual([400, 400, 400]);
+    expect(recordOnce).toHaveBeenCalledTimes(3);
+    expect(recordOnce.mock.calls.map((call) => call[1])).toEqual([
+      expect.objectContaining({
+        action: "site.created",
+        resourceId: null,
+        outcome: "rejected",
+        errorCode: "INVALID_INPUT",
+      }),
+      expect.objectContaining({
+        action: "deployment.published",
+        resourceId: null,
+        outcome: "rejected",
+        errorCode: "INVALID_INPUT",
+      }),
+      expect.objectContaining({
+        action: "retention.changed",
+        resourceId: SITE_ID,
+        outcome: "rejected",
+        errorCode: "INVALID_INPUT",
+      }),
+    ]);
+    expect(services.publishingService.createSite).not.toHaveBeenCalled();
+    expect(services.publishingService.publishDeployment).not.toHaveBeenCalled();
+    expect(services.retentionService.updatePolicy).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it("preserves a controller rejection when best-effort Audit persistence fails", async () => {
+    const events: unknown[] = [];
+    const auditObserver = new AuditAttemptObserver(
+      {
+        insertAttempt: () => {
+          throw Object.assign(new Error("audit unavailable"), {
+            code: "SQLITE_BUSY",
+          });
+        },
+      },
+      { write: (event) => events.push(event) },
+      { appRoot: process.cwd() },
+    );
+    const app = await createApp(
+      createServices({ auditAttemptObserver: auditObserver }),
+    );
+
+    const response = await app.inject({
+      method: "PATCH",
+      url: `/api/sites/${SITE_ID}/retention`,
+      headers: { "content-type": "application/json" },
+      payload: { mode: "finite", days: 0 },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({
+      error: {
+        code: "INVALID_INPUT",
+        message: "Request input is invalid",
+        details: {},
+      },
+    });
+    expect(events).toEqual([
+      expect.objectContaining({
+        component: "audit",
+        event: "audit.write.failed",
+        errorCode: "INVALID_INPUT",
+      }),
+    ]);
+    await app.close();
+  });
+
+  it("does not write a controller Audit after a mutation service has started", async () => {
+    const recordOnce = vi.fn();
+    const services = createServices({
+      auditAttemptObserver: { recordOnce },
+      publishingService: {
+        ...createServices().publishingService,
+        rollback: vi.fn(async () => {
+          throw new SystemSiteImmutableError(SITE_ID);
+        }),
+      },
+    });
+    const app = await createApp(services);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/sites/${SITE_ID}/rollback`,
+      headers: { "content-type": "application/json" },
+      payload: { deploymentId: DEPLOYMENT_ID },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(recordOnce).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it("returns a server-owned request ID on successful and rejected responses", async () => {
     const app = await createApp();
     const success = await app.inject({

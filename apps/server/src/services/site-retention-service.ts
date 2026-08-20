@@ -1,4 +1,6 @@
 import type {
+  AuditAttemptInput,
+  AuditIdentity,
   RetentionPolicy,
   SiteDetailResponse,
 } from "@static-html-publishing/contracts";
@@ -15,6 +17,13 @@ import type { SiteRepository } from "../repositories/site-repository.js";
 import type { ArtifactStorage } from "../storage/artifact-storage.js";
 import type { DataMutationCoordinator } from "./data-mutation-coordinator.js";
 import type { SiteQueryService } from "./site-query-service.js";
+import type { OperationContextStore } from "../observability/operation-context.js";
+import {
+  auditIdentityFromContext,
+  auditOutcomeForError,
+  createAuditAttemptToken,
+  type AuditAttemptObserver,
+} from "./audit-attempt-observer.js";
 
 const systemClock: ServiceClock = { now: () => new Date() };
 
@@ -29,6 +38,8 @@ export type SiteRetentionRepository = Pick<
   SiteRepository,
   | "updateRetention"
   | "restore"
+  | "findDetailById"
+  | "listDueExpireCandidates"
   | "expireDueSites"
   | "listDuePurgeCandidates"
   | "deleteExpiredIfDue"
@@ -44,6 +55,8 @@ export type SiteRetentionServiceOptions = {
   mutationCoordinator: DataMutationCoordinator;
   clock?: ServiceClock;
   logger?: RetentionLogger;
+  operationContextStore?: OperationContextStore;
+  auditAttemptObserver?: Pick<AuditAttemptObserver, "recordOnce">;
 };
 
 export type RetentionSweepResult = {
@@ -59,6 +72,8 @@ export class SiteRetentionService {
   readonly #mutationCoordinator: DataMutationCoordinator;
   readonly #clock: ServiceClock;
   readonly #logger: RetentionLogger;
+  readonly #operationContextStore: OperationContextStore | undefined;
+  readonly #auditAttemptObserver: Pick<AuditAttemptObserver, "recordOnce">;
 
   public constructor(options: SiteRetentionServiceOptions) {
     this.#repository = options.repository;
@@ -67,71 +82,178 @@ export class SiteRetentionService {
     this.#mutationCoordinator = options.mutationCoordinator;
     this.#clock = options.clock ?? systemClock;
     this.#logger = options.logger ?? console;
+    this.#operationContextStore = options.operationContextStore;
+    this.#auditAttemptObserver = options.auditAttemptObserver ?? {
+      recordOnce: () => undefined,
+    };
   }
 
   public async updatePolicy(
     siteId: string,
     policy: RetentionPolicy,
   ): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(async () => {
-      const activityAt = this.#clock.now().toISOString();
-      const result = this.#repository.updateRetention({
-        siteId,
-        policy,
-        activityAt,
-      });
+    const occurredAt = this.#clock.now();
+    const identity = this.#auditIdentity(false, occurredAt);
+    const token = createAuditAttemptToken();
+    let attemptIsSystem = false;
+    try {
+      return await this.#mutationCoordinator.runExclusive(async () => {
+        const activityAt = occurredAt.toISOString();
+        const result = this.#repository.updateRetention(
+          {
+            siteId,
+            policy,
+            activityAt,
+          },
+          {
+            ...identity,
+            action: "retention.changed",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: {
+              siteId,
+              retentionDays: policy.mode === "finite" ? policy.days : null,
+              isSystem: false,
+            },
+          },
+        );
 
-      switch (result.kind) {
-        case "updated":
-          return this.#queryService.mapDetail(result.site);
-        case "missing":
-          throw new SiteNotFoundError(siteId);
-        case "expired":
-          throw new SiteExpiredError(siteId);
-        case "system":
-          throw new SystemSiteImmutableError(siteId);
-      }
-    });
+        switch (result.kind) {
+          case "updated":
+            return this.#queryService.mapDetail(result.site);
+          case "missing":
+            throw new SiteNotFoundError(siteId);
+          case "expired":
+            throw new SiteExpiredError(siteId);
+          case "system":
+            attemptIsSystem = true;
+            throw new SystemSiteImmutableError(siteId);
+        }
+      });
+    } catch (error: unknown) {
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "retention.changed",
+          resourceId: siteId,
+          metadata: {
+            siteId,
+            retentionDays: policy.mode === "finite" ? policy.days : null,
+            isSystem: attemptIsSystem,
+          },
+        },
+        error,
+      );
+      throw error;
+    }
   }
 
   public async restore(siteId: string): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(async () => {
-      const result = this.#repository.restore(
-        siteId,
-        this.#clock.now().toISOString(),
-      );
+    const occurredAt = this.#clock.now();
+    const identity = this.#auditIdentity(false, occurredAt);
+    const token = createAuditAttemptToken();
+    const retentionDays = 1;
+    let attemptIsSystem = false;
+    try {
+      return await this.#mutationCoordinator.runExclusive(async () => {
+        const result = this.#repository.restore(
+          siteId,
+          occurredAt.toISOString(),
+          {
+            ...identity,
+            action: "site.restored",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: { siteId, retentionDays, isSystem: false },
+          },
+        );
 
-      switch (result.kind) {
-        case "restored":
-          return this.#queryService.mapDetail(result.site);
-        case "missing":
-        case "graceElapsed":
-          throw new SiteNotFoundError(siteId);
-        case "active":
-          throw new SiteNotExpiredError(siteId);
-        case "system":
-          throw new SystemSiteImmutableError(siteId);
-      }
-    });
+        switch (result.kind) {
+          case "restored":
+            return this.#queryService.mapDetail(result.site);
+          case "missing":
+          case "graceElapsed":
+            throw new SiteNotFoundError(siteId);
+          case "active":
+            throw new SiteNotExpiredError(siteId);
+          case "system":
+            attemptIsSystem = true;
+            throw new SystemSiteImmutableError(siteId);
+        }
+      });
+    } catch (error: unknown) {
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "site.restored",
+          resourceId: siteId,
+          metadata: { siteId, isSystem: attemptIsSystem },
+        },
+        error,
+      );
+      throw error;
+    }
   }
 
   public async sweep(): Promise<RetentionSweepResult> {
     const now = this.#clock.now().toISOString();
     const purgeAfter = calculatePurgeAfter(now);
-    const expiredSites = await this.#mutationCoordinator.runExclusive(
-      async () => this.#repository.expireDueSites(now, purgeAfter),
-    );
+    const identity = this.#auditIdentity(true, new Date(now));
+    const expireCandidates = this.#repository.listDueExpireCandidates(now);
+    let expiredSites: number;
+    try {
+      expiredSites = await this.#mutationCoordinator.runExclusive(async () =>
+        this.#repository.expireDueSites({
+          expiredAt: now,
+          purgeAfter,
+          audit: identity,
+        }),
+      );
+    } catch (error: unknown) {
+      for (const candidate of expireCandidates) {
+        this.#recordAttempt(
+          createAuditAttemptToken(),
+          {
+            ...identity,
+            action: "site.expired",
+            resourceId: candidate.siteId,
+            metadata: {
+              siteId: candidate.siteId,
+              retentionDays: candidate.retentionDays,
+              isSystem: false,
+            },
+          },
+          error,
+        );
+      }
+      throw error;
+    }
     const candidates = this.#repository.listDuePurgeCandidates(now);
     let purgedSites = 0;
     let artifactCleanupFailures = 0;
 
     for (const candidate of candidates) {
-      const purgeResult = await this.#mutationCoordinator.runExclusive(
-        async () => {
+      const purgeResult = await this.#mutationCoordinator
+        .runExclusive(async () => {
           const deleted = this.#repository.deleteExpiredIfDue({
             siteId: candidate.siteId,
             expectedPurgeAfter: candidate.expectedPurgeAfter,
             now,
+            audit: {
+              ...identity,
+              action: "site.purged",
+              outcome: "succeeded",
+              errorCode: null,
+              resourceType: "site",
+              resourceId: candidate.siteId,
+              metadata: { siteId: candidate.siteId, isSystem: false },
+            },
           });
           if (!deleted) {
             return { deleted: false, cleanupFailed: false } as const;
@@ -152,8 +274,20 @@ export class SiteRetentionService {
             );
             return { deleted: true, cleanupFailed: true } as const;
           }
-        },
-      );
+        })
+        .catch((error: unknown) => {
+          this.#recordAttempt(
+            createAuditAttemptToken(),
+            {
+              ...identity,
+              action: "site.purged",
+              resourceId: candidate.siteId,
+              metadata: { siteId: candidate.siteId, isSystem: false },
+            },
+            error,
+          );
+          throw error;
+        });
 
       if (purgeResult.deleted) {
         purgedSites += 1;
@@ -164,5 +298,25 @@ export class SiteRetentionService {
     }
 
     return { expiredSites, purgedSites, artifactCleanupFailures };
+  }
+
+  #auditIdentity(isSystem: boolean, occurredAt: Date): AuditIdentity {
+    return auditIdentityFromContext({
+      contextStore: this.#operationContextStore,
+      occurredAt,
+      fallbackActor: isSystem ? "system" : "anonymous",
+    });
+  }
+
+  #recordAttempt(
+    token: object,
+    intent: Omit<AuditAttemptInput, "outcome" | "errorCode" | "resourceType">,
+    error: unknown,
+  ): void {
+    this.#auditAttemptObserver.recordOnce(token, {
+      ...intent,
+      ...auditOutcomeForError(error),
+      resourceType: "site",
+    } as AuditAttemptInput);
   }
 }

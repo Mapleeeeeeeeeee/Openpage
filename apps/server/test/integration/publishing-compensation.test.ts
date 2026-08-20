@@ -27,7 +27,7 @@ const migrationsDirectory = fileURLToPath(
 );
 
 describe("publishing compensation", () => {
-  it("removes a promoted deployment when its SQLite metadata transaction fails", async () => {
+  it("removes a promoted deployment when its transactional Audit insert fails", async () => {
     const rootDirectory = await mkdtemp(
       path.join(tmpdir(), "publishing-compensation-"),
     );
@@ -70,11 +70,11 @@ describe("publishing compensation", () => {
       ]);
 
       database.exec(`
-        CREATE TRIGGER fail_second_deployment_metadata
-        BEFORE INSERT ON deployments
-        WHEN NEW.site_id = '${siteId}' AND NEW.id = '${versionTwoId}'
+        CREATE TRIGGER fail_published_deployment_audit
+        BEFORE INSERT ON audit_events
+        WHEN NEW.action = 'deployment.published'
         BEGIN
-          SELECT RAISE(ABORT, 'forced v2 metadata failure');
+          SELECT RAISE(ABORT, 'forced publish audit failure');
         END
       `);
 
@@ -84,7 +84,7 @@ describe("publishing compensation", () => {
           expectedActiveDeploymentId: versionOne.activeDeploymentId,
           force: false,
         }),
-      ).rejects.toThrow("forced v2 metadata failure");
+      ).rejects.toThrow("forced publish audit failure");
 
       const persisted = repository.findDetailById(siteId);
       expect(persisted).not.toBeNull();

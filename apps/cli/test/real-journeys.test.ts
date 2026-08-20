@@ -485,10 +485,16 @@ describe("page CLI real user journeys", () => {
       harness.application.repository.findDetailById(created.id)?.deployments,
     ).toHaveLength(3);
 
-    harness.application.repository.expireDueSites(
-      "2100-01-01T00:00:00.000Z",
-      "2100-01-04T00:00:00.000Z",
-    );
+    harness.application.repository.expireDueSites({
+      expiredAt: "2100-01-01T00:00:00.000Z",
+      purgeAfter: "2100-01-04T00:00:00.000Z",
+      audit: {
+        occurredAt: Date.parse("2100-01-01T00:00:00.000Z"),
+        requestId: null,
+        correlationId: "00000000-0000-4000-8000-00000000a004",
+        actor: { type: "system", id: null },
+      },
+    });
     const beforeExpiredForce = harness.application.repository.findDetailById(
       created.id,
     );

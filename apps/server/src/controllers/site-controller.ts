@@ -20,7 +20,9 @@ import {
   restoreSiteRoute,
   rollbackSiteRoute,
   routeSchema,
+  siteIdSchema,
   updateSiteRetentionRoute,
+  type AuditAttemptInput,
   type ErrorCode,
   type ManagementRouteContract,
 } from "@static-html-publishing/contracts";
@@ -39,6 +41,10 @@ import type { RequestObserver } from "../observability/request-observer.js";
 import type { PublishingService } from "../services/publishing-service.js";
 import type { SiteQueryService } from "../services/site-query-service.js";
 import type { SiteRetentionService } from "../services/site-retention-service.js";
+import {
+  createAuditAttemptToken,
+  type AuditAttemptObserver,
+} from "../services/audit-attempt-observer.js";
 
 const MAX_MULTIPART_FIELDS = 10;
 const MAX_MULTIPART_FILES = 10;
@@ -68,6 +74,13 @@ export type SiteControllerOptions = {
   maxUploadBytes: number;
   multipartStagingDirectory?: string;
   requestObserver?: RequestObserver;
+  auditAttemptObserver?: Pick<AuditAttemptObserver, "recordOnce">;
+};
+
+type ControllerAuditState = {
+  token: object;
+  serviceStarted: boolean;
+  intent: Omit<AuditAttemptInput, "outcome" | "errorCode" | "resourceType">;
 };
 
 type StagedUpload = {
@@ -108,6 +121,7 @@ async function registerManagementApiRoutes(
   fastify: FastifyInstance,
   options: SiteControllerOptions,
 ): Promise<void> {
+  const auditStates = new WeakMap<FastifyRequest, ControllerAuditState>();
   const routes = fastify.withTypeProvider<ZodTypeProvider>();
   await fastify.register(multipart, {
     attachFieldsToBody: false,
@@ -124,6 +138,11 @@ async function registerManagementApiRoutes(
   fastify.setValidatorCompiler(validatorCompiler);
   fastify.setSerializerCompiler(serializerCompiler);
 
+  fastify.addHook("onRequest", async (request) => {
+    const state = controllerAuditStateForRequest(request, options);
+    if (state !== null) auditStates.set(request, state);
+  });
+
   fastify.setErrorHandler(async (error: unknown, request, reply) => {
     if (!hasManagementOperationId(request)) {
       throw error;
@@ -134,6 +153,22 @@ async function registerManagementApiRoutes(
       reply,
       options.maxUploadBytes,
       options.requestObserver,
+      (errorCode) => {
+        const state = auditStates.get(request);
+        if (
+          state === undefined ||
+          state.serviceStarted ||
+          options.auditAttemptObserver === undefined
+        ) {
+          return;
+        }
+        options.auditAttemptObserver.recordOnce(state.token, {
+          ...state.intent,
+          outcome: errorCode === "INTERNAL_ERROR" ? "failed" : "rejected",
+          errorCode,
+          resourceType: "site",
+        } as AuditAttemptInput);
+      },
     );
   });
 
@@ -197,32 +232,31 @@ async function registerManagementApiRoutes(
           createSiteRoute.multipart.fields,
           fields,
         );
-        const response = await withStagedReadStream(
-          upload,
-          async (stream) =>
-            await options.publishingService.createSite({
-              ...(parsedFields.name === undefined
+        const response = await withStagedReadStream(upload, async (stream) => {
+          markServiceStarted(auditStates, request);
+          return await options.publishingService.createSite({
+            ...(parsedFields.name === undefined
+              ? {}
+              : { name: parsedFields.name }),
+            ...(parsedFields.slug === undefined
+              ? {}
+              : { slug: parsedFields.slug }),
+            ...(parsedFields.label === undefined
+              ? {}
+              : { label: parsedFields.label }),
+            ...(parsedFields.forever === "true"
+              ? { retention: { mode: "forever" as const } }
+              : parsedFields.retentionDays === undefined
                 ? {}
-                : { name: parsedFields.name }),
-              ...(parsedFields.slug === undefined
-                ? {}
-                : { slug: parsedFields.slug }),
-              ...(parsedFields.label === undefined
-                ? {}
-                : { label: parsedFields.label }),
-              ...(parsedFields.forever === "true"
-                ? { retention: { mode: "forever" as const } }
-                : parsedFields.retentionDays === undefined
-                  ? {}
-                  : {
-                      retention: {
-                        mode: "finite" as const,
-                        days: Number(parsedFields.retentionDays),
-                      },
-                    }),
-              upload: { filename: upload.filename, stream },
-            }),
-        );
+                : {
+                    retention: {
+                      mode: "finite" as const,
+                      days: Number(parsedFields.retentionDays),
+                    },
+                  }),
+            upload: { filename: upload.filename, stream },
+          });
+        });
         return sendSuccess(reply, createSiteRoute, response);
       } finally {
         await removeStagedUpload(upload, request, options.requestObserver);
@@ -287,19 +321,17 @@ async function registerManagementApiRoutes(
           createDeploymentRoute.multipart.fields,
           fields,
         );
-        const response = await withStagedReadStream(
-          upload,
-          async (stream) =>
-            await options.publishingService.publishDeployment(siteId, {
-              upload: { filename: upload.filename, stream },
-              ...(parsedFields.label === undefined
-                ? {}
-                : { label: parsedFields.label }),
-              expectedActiveDeploymentId:
-                parsedFields.expectedActiveDeploymentId,
-              force: parsedFields.force === "true",
-            }),
-        );
+        const response = await withStagedReadStream(upload, async (stream) => {
+          markServiceStarted(auditStates, request);
+          return await options.publishingService.publishDeployment(siteId, {
+            upload: { filename: upload.filename, stream },
+            ...(parsedFields.label === undefined
+              ? {}
+              : { label: parsedFields.label }),
+            expectedActiveDeploymentId: parsedFields.expectedActiveDeploymentId,
+            force: parsedFields.force === "true",
+          });
+        });
         return sendSuccess(reply, createDeploymentRoute, response);
       } finally {
         await removeStagedUpload(upload, request, options.requestObserver);
@@ -321,6 +353,7 @@ async function registerManagementApiRoutes(
         rollbackSiteRoute.body,
         request.body,
       );
+      markServiceStarted(auditStates, request);
       const response = await options.publishingService.rollback(
         siteId,
         deploymentId,
@@ -344,6 +377,7 @@ async function registerManagementApiRoutes(
         updateSiteRetentionRoute.body,
         request.body,
       );
+      markServiceStarted(auditStates, request);
       const response = await options.retentionService.updatePolicy(
         siteId,
         policy,
@@ -363,6 +397,7 @@ async function registerManagementApiRoutes(
         restoreSiteRoute.params,
         request.params,
       );
+      markServiceStarted(auditStates, request);
       const response = await options.retentionService.restore(siteId);
       return sendSuccess(reply, restoreSiteRoute, response);
     },
@@ -378,6 +413,7 @@ async function registerManagementApiRoutes(
         deleteSiteRoute.params,
         request.params,
       );
+      markServiceStarted(auditStates, request);
       await options.publishingService.deleteSite(siteId);
       return sendSuccess(reply, deleteSiteRoute, undefined);
     },
@@ -639,9 +675,11 @@ async function handleControllerError(
   reply: FastifyReply,
   maxUploadBytes: number,
   requestObserver: RequestObserver | undefined,
+  recordAuditAttempt: (errorCode: ErrorCode) => void,
 ): Promise<void> {
   const route = routeForRequest(request);
   if (error instanceof RequestInputError) {
+    recordAuditAttempt(error.code);
     requestObserver?.noteError(request, {
       error,
       errorCode: error.code,
@@ -656,6 +694,7 @@ async function handleControllerError(
     return;
   }
   if (hasZodFastifySchemaValidationErrors(error)) {
+    recordAuditAttempt("INVALID_INPUT");
     requestObserver?.noteError(request, {
       error,
       errorCode: "INVALID_INPUT",
@@ -667,6 +706,7 @@ async function handleControllerError(
   if (error instanceof DomainError) {
     const documentedStatus = errorStatusForRoute(route, error.code);
     if (documentedStatus !== undefined) {
+      recordAuditAttempt(error.code);
       requestObserver?.noteError(request, {
         error,
         errorCode: error.code,
@@ -680,6 +720,7 @@ async function handleControllerError(
       errorCode: "INTERNAL_ERROR",
       statusCode: 500,
     });
+    recordAuditAttempt("INTERNAL_ERROR");
     await sendError(reply, route, "INTERNAL_ERROR", "Internal server error");
     return;
   }
@@ -692,6 +733,7 @@ async function handleControllerError(
       reply,
       maxUploadBytes,
       requestObserver,
+      recordAuditAttempt,
     );
     return;
   }
@@ -702,6 +744,7 @@ async function handleControllerError(
       (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
       (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_MEDIA_TYPE")
   ) {
+    recordAuditAttempt("INVALID_INPUT");
     requestObserver?.noteError(request, {
       error,
       errorCode: "INVALID_INPUT",
@@ -716,7 +759,100 @@ async function handleControllerError(
     errorCode: "INTERNAL_ERROR",
     statusCode: 500,
   });
+  recordAuditAttempt("INTERNAL_ERROR");
   await sendError(reply, route, "INTERNAL_ERROR", "Internal server error");
+}
+
+function markServiceStarted(
+  states: WeakMap<FastifyRequest, ControllerAuditState>,
+  request: FastifyRequest,
+): void {
+  const state = states.get(request);
+  if (state !== undefined) state.serviceStarted = true;
+}
+
+function controllerAuditStateForRequest(
+  request: FastifyRequest,
+  options: SiteControllerOptions,
+): ControllerAuditState | null {
+  const context = options.requestObserver?.contextFor?.(request) ?? null;
+  if (context === null) return null;
+  const siteId = siteIdFromRequest(request);
+  const identity = {
+    occurredAt: Date.now(),
+    requestId: context.requestId,
+    correlationId: context.correlationId,
+    actor: context.actor,
+  };
+  const operation = request.routeOptions.config.managementOperationId;
+  const intent =
+    operation === createSiteRoute.operationId
+      ? {
+          ...identity,
+          action: "site.created" as const,
+          resourceId: null,
+          metadata: { siteId: null, isSystem: false as const },
+        }
+      : operation === createDeploymentRoute.operationId
+        ? {
+            ...identity,
+            action: "deployment.published" as const,
+            resourceId: siteId,
+            metadata: {
+              siteId,
+              expectedActiveDeploymentId: null,
+              actualActiveDeploymentId: null,
+              isSystem: false,
+            },
+          }
+        : operation === rollbackSiteRoute.operationId
+          ? {
+              ...identity,
+              action: "deployment.rolled_back" as const,
+              resourceId: siteId,
+              metadata: {
+                siteId,
+                deploymentId: null,
+                expectedActiveDeploymentId: null,
+                actualActiveDeploymentId: null,
+                isSystem: false,
+              },
+            }
+          : operation === updateSiteRetentionRoute.operationId
+            ? {
+                ...identity,
+                action: "retention.changed" as const,
+                resourceId: siteId,
+                metadata: {
+                  siteId,
+                  retentionDays: null,
+                  isSystem: false,
+                },
+              }
+            : operation === restoreSiteRoute.operationId
+              ? {
+                  ...identity,
+                  action: "site.restored" as const,
+                  resourceId: siteId,
+                  metadata: { siteId, isSystem: false },
+                }
+              : operation === deleteSiteRoute.operationId
+                ? {
+                    ...identity,
+                    action: "site.deleted" as const,
+                    resourceId: siteId,
+                    metadata: { siteId, isSystem: false },
+                  }
+                : null;
+  return intent === null
+    ? null
+    : { token: createAuditAttemptToken(), serviceStarted: false, intent };
+}
+
+function siteIdFromRequest(request: FastifyRequest): string | null {
+  const params = request.params as { siteId?: unknown };
+  const parsed = siteIdSchema.safeParse(params.siteId);
+  return parsed.success ? parsed.data : null;
 }
 
 function streamingMultipartValidatorCompiler<SchemaCompiler>(

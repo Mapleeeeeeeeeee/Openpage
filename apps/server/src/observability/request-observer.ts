@@ -56,6 +56,7 @@ export interface RequestObserver {
       error: unknown;
     },
   ): void;
+  contextFor(request: FastifyRequest): OperationContext | null;
 }
 
 export function createRequestObserver(options: {
@@ -180,6 +181,9 @@ export function createRequestObserver(options: {
         error: sanitizeError(input.error, options.roots),
         measurements: emptyMeasurements(),
       });
+    },
+    contextFor(request) {
+      return states.get(request)?.context ?? null;
     },
   };
 }

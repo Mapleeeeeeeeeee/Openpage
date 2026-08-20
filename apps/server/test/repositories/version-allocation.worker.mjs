@@ -1,9 +1,5 @@
 import { workerData, parentPort } from "node:worker_threads";
-import {
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +19,9 @@ try {
   execFileSync(
     process.execPath,
     [
-      fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url)),
+      fileURLToPath(
+        new URL("../../node_modules/typescript/bin/tsc", import.meta.url),
+      ),
       "--ignoreConfig",
       "--module",
       "nodenext",
@@ -40,6 +38,7 @@ try {
       join(repositorySourceDirectory, "database.ts"),
       join(repositorySourceDirectory, "migrations.ts"),
       join(repositorySourceDirectory, "deployment-repository.ts"),
+      join(repositorySourceDirectory, "audit-repository.ts"),
       join(repositorySourceDirectory, "site-repository.ts"),
       join(repositorySourceDirectory, "../domain/site-retention.ts"),
     ],
@@ -50,7 +49,9 @@ try {
     new URL(`file://${join(compiledDirectory, "repositories/database.js")}`)
   );
   const { SqliteSiteRepository } = await import(
-    new URL(`file://${join(compiledDirectory, "repositories/site-repository.js")}`)
+    new URL(
+      `file://${join(compiledDirectory, "repositories/site-repository.js")}`,
+    )
   );
   const database = openDatabase({
     databasePath: workerData.databasePath,
@@ -58,6 +59,28 @@ try {
   });
   const repository = new SqliteSiteRepository(database);
   const control = new Int32Array(workerData.control);
+  const audit = () => ({
+    occurredAt: Date.parse(workerData.deployment.createdAt),
+    requestId: null,
+    correlationId: "00000000-0000-4000-8000-00000000a002",
+    actor: { type: "anonymous", id: null },
+    action: "deployment.published",
+    outcome: "succeeded",
+    errorCode: null,
+    resourceType: "site",
+    resourceId: workerData.deployment.siteId,
+    metadata: {
+      siteId: workerData.deployment.siteId,
+      deploymentId: workerData.deployment.deploymentId,
+      version:
+        (repository.findDetailById(workerData.deployment.siteId)?.deployments[0]
+          ?.versionNumber ?? 0) + 1,
+      expectedActiveDeploymentId:
+        workerData.deployment.expectedActiveDeploymentId,
+      actualActiveDeploymentId: workerData.deployment.deploymentId,
+      isSystem: false,
+    },
+  });
 
   try {
     database.pragma("busy_timeout = 25");
@@ -65,8 +88,10 @@ try {
     Atomics.wait(control, 0, 0);
 
     try {
-      repository.addAndActivateDeployment(workerData.deployment);
-      throw new Error("Expected the held write lock to reject the first allocation");
+      repository.addAndActivateDeployment(workerData.deployment, audit());
+      throw new Error(
+        "Expected the held write lock to reject the first allocation",
+      );
     } catch (error) {
       if (error?.code !== "SQLITE_BUSY") {
         throw error;
@@ -76,7 +101,7 @@ try {
 
     Atomics.wait(control, 0, 1);
     database.pragma("busy_timeout = 5000");
-    repository.addAndActivateDeployment(workerData.deployment);
+    repository.addAndActivateDeployment(workerData.deployment, audit());
     parentPort.postMessage({ type: "completed" });
   } finally {
     database.close();

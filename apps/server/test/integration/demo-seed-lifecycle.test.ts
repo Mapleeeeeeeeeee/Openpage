@@ -20,11 +20,16 @@ const migrationsDirectory = fileURLToPath(
 
 describe("Demo seed lifecycle", () => {
   it("creates once, skips unchanged bytes, updates changed bytes, and serves the active Demo", async () => {
-    const rootDirectory = await mkdtemp(path.join(tmpdir(), "demo-seed-lifecycle-"));
+    const rootDirectory = await mkdtemp(
+      path.join(tmpdir(), "demo-seed-lifecycle-"),
+    );
     const dataDirectory = path.join(rootDirectory, "data");
     const sourceDirectory = path.join(rootDirectory, "demo-source");
     const versionOnePath = path.join(rootDirectory, "demo-v1.zip");
-    const repeatedVersionOnePath = path.join(rootDirectory, "demo-v1-repeat.zip");
+    const repeatedVersionOnePath = path.join(
+      rootDirectory,
+      "demo-v1-repeat.zip",
+    );
     const versionTwoPath = path.join(rootDirectory, "demo-v2.zip");
     await mkdir(dataDirectory, { recursive: true });
     await cp(defaultDemoSourceDirectory, sourceDirectory, { recursive: true });
@@ -63,9 +68,7 @@ describe("Demo seed lifecycle", () => {
       });
       expect(
         resources.queryService.getSite(createdDemo.id).deployments,
-      ).toEqual([
-        expect.objectContaining({ label: "Initial deployment" }),
-      ]);
+      ).toEqual([expect.objectContaining({ label: "Initial deployment" })]);
 
       await expect(
         ensureDemoSite(resources, repeatedVersionOnePath),
@@ -116,6 +119,29 @@ describe("Demo seed lifecycle", () => {
         "<!-- integration-v2 -->",
       );
       expect(resources.queryService.getSite(createdDemo.id).slug).toBe("demo");
+      expect(
+        resources.database
+          .prepare(
+            `SELECT action, actor_type, outcome, resource_id
+             FROM audit_events
+             WHERE resource_id = ?
+             ORDER BY occurred_at, rowid`,
+          )
+          .all(createdDemo.id),
+      ).toEqual([
+        {
+          action: "system_demo.seeded",
+          actor_type: "system",
+          outcome: "succeeded",
+          resource_id: createdDemo.id,
+        },
+        {
+          action: "system_demo.updated",
+          actor_type: "system",
+          outcome: "succeeded",
+          resource_id: createdDemo.id,
+        },
+      ]);
     } finally {
       resources.database.close();
       await rm(rootDirectory, { recursive: true, force: true });

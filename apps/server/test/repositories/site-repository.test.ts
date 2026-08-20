@@ -12,6 +12,8 @@ import { Worker } from "node:worker_threads";
 
 import type Database from "better-sqlite3";
 import {
+  type AuditIdentity,
+  type AuditSuccessInput,
   siteDetailResponseSchema,
   siteListResponseSchema,
 } from "@static-html-publishing/contracts";
@@ -57,7 +59,13 @@ describe("database bootstrap", () => {
       testDatabase.database
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all(),
-    ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+    ).toEqual([
+      { version: 1 },
+      { version: 2 },
+      { version: 3 },
+      { version: 4 },
+      { version: 5 },
+    ]);
     expect(testDatabase.database.pragma("foreign_keys", { simple: true })).toBe(
       1,
     );
@@ -78,13 +86,19 @@ describe("database bootstrap", () => {
       migrationsDirectory,
     });
     testDatabase.database = reopenedDatabase;
-    testDatabase.repository = new SqliteSiteRepository(reopenedDatabase);
+    testDatabase.repository = createAuditedRepository(reopenedDatabase);
 
     expect(
       reopenedDatabase
         .prepare("SELECT version FROM schema_migrations ORDER BY version")
         .all(),
-    ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+    ).toEqual([
+      { version: 1 },
+      { version: 2 },
+      { version: 3 },
+      { version: 4 },
+      { version: 5 },
+    ]);
   });
 
   it("defers the initial active-deployment foreign key until transaction commit", () => {
@@ -142,17 +156,19 @@ describe("database bootstrap", () => {
              VALUES (?, ?, ?, ?, ?, ?)`,
           )
           .run(
-            "site-other",
+            "00000000-0000-4000-8000-000000000007",
             "Other",
             "other",
-            "deployment-1",
+            "00000000-0000-4000-8000-000000000101",
             createdAt,
             createdAt,
           );
       })();
     }).toThrow(/FOREIGN KEY constraint failed/);
 
-    expect(repository.findDetailById("site-other")).toBeNull();
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000007"),
+    ).toBeNull();
   });
 
   it.each([
@@ -228,7 +244,16 @@ describe("database bootstrap", () => {
            file_count, total_bytes, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run("orphan", "missing-site", 1, "html", "index.html", 1, 1, createdAt);
+      .run(
+        "orphan",
+        "00000000-0000-4000-8000-000000000005",
+        1,
+        "html",
+        "index.html",
+        1,
+        1,
+        createdAt,
+      );
     testDatabase.database.close();
 
     expect(() => openDatabase({ databasePath, migrationsDirectory })).toThrow(
@@ -365,11 +390,15 @@ describe("database bootstrap", () => {
       join(migrationsDirectory, "004-deployment-label.sql"),
       join(legacyMigrations, "004-deployment-label.sql"),
     );
+    copyFileSync(
+      join(migrationsDirectory, "005-audit-events.sql"),
+      join(legacyMigrations, "005-audit-events.sql"),
+    );
     const migratedDatabase = openDatabase({
       databasePath,
       migrationsDirectory: legacyMigrations,
     });
-    const migratedRepository = new SqliteSiteRepository(migratedDatabase);
+    const migratedRepository = createAuditedRepository(migratedDatabase);
 
     expect(
       migratedDatabase
@@ -403,19 +432,19 @@ describe("database bootstrap", () => {
     repository.createWithInitialDeployment(initialSite());
 
     const invalidMutations = [
-      "UPDATE site_retention SET retention_days = 0 WHERE site_id = 'site-1'",
-      "UPDATE site_retention SET retention_days = 366 WHERE site_id = 'site-1'",
-      "UPDATE site_retention SET retention_days = NULL WHERE site_id = 'site-1'",
+      "UPDATE site_retention SET retention_days = 0 WHERE site_id = '00000000-0000-4000-8000-000000000001'",
+      "UPDATE site_retention SET retention_days = 366 WHERE site_id = '00000000-0000-4000-8000-000000000001'",
+      "UPDATE site_retention SET retention_days = NULL WHERE site_id = '00000000-0000-4000-8000-000000000001'",
       `UPDATE site_retention
        SET lifecycle_status = 'expired',
            expired_at = '2026-08-28T03:00:00.000Z',
            purge_after = NULL
-       WHERE site_id = 'site-1'`,
+       WHERE site_id = '00000000-0000-4000-8000-000000000001'`,
       `UPDATE site_retention
        SET lifecycle_status = 'expired',
            expired_at = '2026-08-28T03:00:00.000Z',
            purge_after = '2026-08-28T03:00:00.000Z'
-       WHERE site_id = 'site-1'`,
+       WHERE site_id = '00000000-0000-4000-8000-000000000001'`,
     ];
     for (const sql of invalidMutations) {
       expect(() => database.exec(sql)).toThrow(/CHECK constraint failed/);
@@ -464,20 +493,27 @@ describe("database bootstrap", () => {
     expect(
       database
         .prepare("SELECT label FROM deployments WHERE id = ?")
-        .get("deployment-1"),
+        .get("00000000-0000-4000-8000-000000000101"),
     ).toEqual({ label: null });
     for (const invalidLabel of ["", "   ", "x".repeat(121)]) {
       expect(() =>
         repository.addAndActivateDeployment({
           ...nextDeployment(
-            `deployment-invalid-label-${invalidLabel.length}`,
+            invalidLabel.length === 0
+              ? "00000000-0000-4000-8000-000000000220"
+              : invalidLabel.length === 3
+                ? "00000000-0000-4000-8000-000000000221"
+                : "00000000-0000-4000-8000-000000000222",
             "2026-08-14T04:00:00.000Z",
           ),
           label: invalidLabel,
         }),
       ).toThrow(/CHECK constraint failed/);
     }
-    expect(repository.findDetailById("site-1")?.deployments).toHaveLength(1);
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001")
+        ?.deployments,
+    ).toHaveLength(1);
   });
 });
 
@@ -488,11 +524,11 @@ describe("SqliteSiteRepository", () => {
     const detail = repository.createWithInitialDeployment(initialSite());
 
     expect(detail).toEqual({
-      id: "site-1",
+      id: "00000000-0000-4000-8000-000000000001",
       name: "Quarterly Report",
       slug: "quarterly-report",
       isSystem: false,
-      activeDeploymentId: "deployment-1",
+      activeDeploymentId: "00000000-0000-4000-8000-000000000101",
       createdAt,
       updatedAt: createdAt,
       retention: { mode: "finite", days: 14 },
@@ -503,8 +539,8 @@ describe("SqliteSiteRepository", () => {
       },
       deployments: [
         {
-          id: "deployment-1",
-          siteId: "site-1",
+          id: "00000000-0000-4000-8000-000000000101",
+          siteId: "00000000-0000-4000-8000-000000000001",
           versionNumber: 1,
           label: "Initial deployment",
           sourceKind: "html",
@@ -518,11 +554,11 @@ describe("SqliteSiteRepository", () => {
     });
     expect(repository.list()).toEqual([
       {
-        id: "site-1",
+        id: "00000000-0000-4000-8000-000000000001",
         name: "Quarterly Report",
         slug: "quarterly-report",
         isSystem: false,
-        activeDeploymentId: "deployment-1",
+        activeDeploymentId: "00000000-0000-4000-8000-000000000101",
         createdAt,
         updatedAt: createdAt,
         retention: { mode: "finite", days: 14 },
@@ -533,14 +569,20 @@ describe("SqliteSiteRepository", () => {
         },
       },
     ]);
-    expect(repository.exists("site-1")).toBe(true);
-    expect(repository.exists("missing-site")).toBe(false);
+    expect(repository.exists("00000000-0000-4000-8000-000000000001")).toBe(
+      true,
+    );
+    expect(repository.exists("00000000-0000-4000-8000-000000000005")).toBe(
+      false,
+    );
     expect(repository.findArtifactCandidateBySlug("quarterly-report")).toEqual({
-      siteId: "site-1",
-      activeDeploymentId: "deployment-1",
+      siteId: "00000000-0000-4000-8000-000000000001",
+      activeDeploymentId: "00000000-0000-4000-8000-000000000101",
     });
     expect(repository.listReferencedDeploymentKeys()).toEqual(
-      new Set(["site-1/deployment-1"]),
+      new Set([
+        "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000101",
+      ]),
     );
   });
 
@@ -587,7 +629,7 @@ describe("SqliteSiteRepository", () => {
 
   it("persists the explicit initial retention policy", () => {
     const testDatabase = createTestDatabase();
-    const repository = new SqliteSiteRepository(testDatabase.database);
+    const repository = createAuditedRepository(testDatabase.database);
 
     const detail = repository.createWithInitialDeployment({
       ...initialSite(),
@@ -632,18 +674,20 @@ describe("SqliteSiteRepository", () => {
     repository.createWithInitialDeployment(initialSite());
 
     expect(repository.findArtifactCandidateBySlug("QUARTERLY-REPORT")).toEqual({
-      siteId: "site-1",
-      activeDeploymentId: "deployment-1",
+      siteId: "00000000-0000-4000-8000-000000000001",
+      activeDeploymentId: "00000000-0000-4000-8000-000000000101",
     });
     expect(() =>
       repository.createWithInitialDeployment({
         ...initialSite(),
-        siteId: "site-2",
-        deploymentId: "deployment-2",
+        siteId: "00000000-0000-4000-8000-000000000002",
+        deploymentId: "00000000-0000-4000-8000-000000000102",
         slug: "quarterly-report",
       }),
     ).toThrow(SlugConflictError);
-    expect(repository.findDetailById("site-2")).toBeNull();
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000002"),
+    ).toBeNull();
   });
 
   it("rolls back site creation when deployment metadata violates a constraint", () => {
@@ -656,7 +700,9 @@ describe("SqliteSiteRepository", () => {
       }),
     ).toThrow(/CHECK constraint failed/);
 
-    expect(repository.findDetailById("site-1")).toBeNull();
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).toBeNull();
     expect(
       database.prepare("SELECT COUNT(*) AS count FROM site_retention").get(),
     ).toEqual({ count: 0 });
@@ -667,7 +713,10 @@ describe("SqliteSiteRepository", () => {
     repository.createWithInitialDeployment(initialSite());
 
     const result = repository.addAndActivateDeployment(
-      nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T04:00:00.000Z",
+      ),
     );
     expect(result.kind).toBe("updated");
     if (result.kind !== "updated") {
@@ -675,7 +724,9 @@ describe("SqliteSiteRepository", () => {
     }
     const detail = result.site;
 
-    expect(detail.activeDeploymentId).toBe("deployment-2");
+    expect(detail.activeDeploymentId).toBe(
+      "00000000-0000-4000-8000-000000000102",
+    );
     expect(detail.updatedAt).toBe("2026-08-14T04:00:00.000Z");
     expect(
       detail.deployments.map((deployment) => deployment.versionNumber),
@@ -692,32 +743,42 @@ describe("SqliteSiteRepository", () => {
   it("rejects a stale deployment before allocating a version or touching retention", () => {
     const { repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
-    const before = repository.findDetailById("site-1");
+    const before = repository.findDetailById(
+      "00000000-0000-4000-8000-000000000001",
+    );
 
     const stale = repository.addAndActivateDeployment({
-      ...nextDeployment("deployment-stale", "2026-08-14T05:00:00.000Z"),
-      expectedActiveDeploymentId: "deployment-obsolete",
+      ...nextDeployment(
+        "00000000-0000-4000-8000-000000000209",
+        "2026-08-14T05:00:00.000Z",
+      ),
+      expectedActiveDeploymentId: "00000000-0000-4000-8000-000000000205",
       force: false,
     });
 
     expect(stale).toEqual({
       kind: "conflict",
-      actualActiveDeploymentId: "deployment-1",
+      actualActiveDeploymentId: "00000000-0000-4000-8000-000000000101",
     });
-    expect(repository.findDetailById("site-1")).toEqual(before);
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).toEqual(before);
 
     const forced = repository.addAndActivateDeployment({
-      ...nextDeployment("deployment-stale", "2026-08-14T05:00:00.000Z"),
-      expectedActiveDeploymentId: "deployment-obsolete",
+      ...nextDeployment(
+        "00000000-0000-4000-8000-000000000209",
+        "2026-08-14T05:00:00.000Z",
+      ),
+      expectedActiveDeploymentId: "00000000-0000-4000-8000-000000000205",
       force: true,
     });
     expect(forced).toMatchObject({
       kind: "updated",
       site: {
-        activeDeploymentId: "deployment-stale",
+        activeDeploymentId: "00000000-0000-4000-8000-000000000209",
         deployments: [
-          { id: "deployment-stale", versionNumber: 2 },
-          { id: "deployment-1", versionNumber: 1 },
+          { id: "00000000-0000-4000-8000-000000000209", versionNumber: 2 },
+          { id: "00000000-0000-4000-8000-000000000101", versionNumber: 1 },
         ],
       },
     });
@@ -738,12 +799,12 @@ describe("SqliteSiteRepository", () => {
     testDatabase.database.close();
     const reopened = openDatabase({ databasePath, migrationsDirectory });
     testDatabase.database = reopened;
-    testDatabase.repository = new SqliteSiteRepository(reopened);
+    testDatabase.repository = createAuditedRepository(reopened);
 
     expect(
       testDatabase.repository.findDetailBySlug("QUARTERLY-REPORT"),
     ).toMatchObject({
-      id: "site-1",
+      id: "00000000-0000-4000-8000-000000000001",
       lifecycle: {
         status: "expired",
         expiredAt: "2026-08-28T03:00:00.000Z",
@@ -759,30 +820,36 @@ describe("SqliteSiteRepository", () => {
       label: "First release",
     });
     testDatabase.repository.addAndActivateDeployment({
-      ...nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      ...nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T04:00:00.000Z",
+      ),
       label: "Mobile fixes",
     });
     testDatabase.repository.addAndActivateDeployment(
-      nextDeployment("deployment-3", "2026-08-14T05:00:00.000Z"),
+      nextDeployment(
+        "00000000-0000-4000-8000-000000000103",
+        "2026-08-14T05:00:00.000Z",
+      ),
     );
 
     expect(
       testDatabase.repository
-        .findDetailById("site-1")
+        .findDetailById("00000000-0000-4000-8000-000000000001")
         ?.deployments.map(({ id, label }) => ({ id, label })),
     ).toEqual([
-      { id: "deployment-3", label: "Deployment 3" },
-      { id: "deployment-2", label: "Mobile fixes" },
-      { id: "deployment-1", label: "First release" },
+      { id: "00000000-0000-4000-8000-000000000103", label: "Deployment 3" },
+      { id: "00000000-0000-4000-8000-000000000102", label: "Mobile fixes" },
+      { id: "00000000-0000-4000-8000-000000000101", label: "First release" },
     ]);
     expect(
       testDatabase.database
         .prepare("SELECT id, label FROM deployments ORDER BY version_number")
         .all(),
     ).toEqual([
-      { id: "deployment-1", label: "First release" },
-      { id: "deployment-2", label: "Mobile fixes" },
-      { id: "deployment-3", label: null },
+      { id: "00000000-0000-4000-8000-000000000101", label: "First release" },
+      { id: "00000000-0000-4000-8000-000000000102", label: "Mobile fixes" },
+      { id: "00000000-0000-4000-8000-000000000103", label: null },
     ]);
 
     const databasePath = testDatabase.database.name;
@@ -792,15 +859,15 @@ describe("SqliteSiteRepository", () => {
       migrationsDirectory,
     });
     testDatabase.database = reopenedDatabase;
-    testDatabase.repository = new SqliteSiteRepository(reopenedDatabase);
+    testDatabase.repository = createAuditedRepository(reopenedDatabase);
     expect(
       testDatabase.repository
-        .findDetailById("site-1")
+        .findDetailById("00000000-0000-4000-8000-000000000001")
         ?.deployments.map(({ id, label }) => ({ id, label })),
     ).toEqual([
-      { id: "deployment-3", label: "Deployment 3" },
-      { id: "deployment-2", label: "Mobile fixes" },
-      { id: "deployment-1", label: "First release" },
+      { id: "00000000-0000-4000-8000-000000000103", label: "Deployment 3" },
+      { id: "00000000-0000-4000-8000-000000000102", label: "Mobile fixes" },
+      { id: "00000000-0000-4000-8000-000000000101", label: "First release" },
     ]);
   });
 
@@ -813,13 +880,13 @@ describe("SqliteSiteRepository", () => {
       createVersionAllocationWorker(
         first.database.name,
         control,
-        "deployment-concurrent-a",
+        "00000000-0000-4000-8000-000000000201",
         "2026-08-14T04:00:00.000Z",
       ),
       createVersionAllocationWorker(
         first.database.name,
         control,
-        "deployment-concurrent-b",
+        "00000000-0000-4000-8000-000000000202",
         "2026-08-14T05:00:00.000Z",
       ),
     ];
@@ -849,7 +916,9 @@ describe("SqliteSiteRepository", () => {
     await Promise.all(completionResults);
     await Promise.all(workerExits);
 
-    const detail = first.repository.findDetailById("site-1");
+    const detail = first.repository.findDetailById(
+      "00000000-0000-4000-8000-000000000001",
+    );
     expect(
       detail?.deployments.map((deployment) => deployment.versionNumber),
     ).toEqual([3, 2, 1]);
@@ -871,15 +940,22 @@ describe("SqliteSiteRepository", () => {
 
     expect(() =>
       repository.addAndActivateDeployment({
-        ...nextDeployment("deployment-invalid", "2026-08-14T04:00:00.000Z"),
+        ...nextDeployment(
+          "00000000-0000-4000-8000-000000000204",
+          "2026-08-14T04:00:00.000Z",
+        ),
         fileCount: 0,
       }),
     ).toThrow(/CHECK constraint failed/);
 
-    const detail = repository.findDetailById("site-1");
-    expect(detail?.activeDeploymentId).toBe("deployment-1");
+    const detail = repository.findDetailById(
+      "00000000-0000-4000-8000-000000000001",
+    );
+    expect(detail?.activeDeploymentId).toBe(
+      "00000000-0000-4000-8000-000000000101",
+    );
     expect(detail?.deployments.map((deployment) => deployment.id)).toEqual([
-      "deployment-1",
+      "00000000-0000-4000-8000-000000000101",
     ]);
   });
 
@@ -889,7 +965,7 @@ describe("SqliteSiteRepository", () => {
     database.exec(`
       CREATE TRIGGER simulate_concurrent_version_allocation
       BEFORE INSERT ON deployments
-      WHEN NEW.id = 'deployment-trigger'
+      WHEN NEW.id = '00000000-0000-4000-8000-000000000211'
       BEGIN
         INSERT INTO deployments (
           id, site_id, version_number, source_kind, source_filename,
@@ -904,14 +980,21 @@ describe("SqliteSiteRepository", () => {
 
     expect(() =>
       repository.addAndActivateDeployment(
-        nextDeployment("deployment-trigger", "2026-08-14T04:00:00.000Z"),
+        nextDeployment(
+          "00000000-0000-4000-8000-000000000211",
+          "2026-08-14T04:00:00.000Z",
+        ),
       ),
     ).toThrow(DeploymentVersionConflictError);
 
-    const detail = repository.findDetailById("site-1");
-    expect(detail?.activeDeploymentId).toBe("deployment-1");
+    const detail = repository.findDetailById(
+      "00000000-0000-4000-8000-000000000001",
+    );
+    expect(detail?.activeDeploymentId).toBe(
+      "00000000-0000-4000-8000-000000000101",
+    );
     expect(detail?.deployments.map((deployment) => deployment.id)).toEqual([
-      "deployment-1",
+      "00000000-0000-4000-8000-000000000101",
     ]);
   });
 
@@ -920,8 +1003,11 @@ describe("SqliteSiteRepository", () => {
 
     expect(
       repository.addAndActivateDeployment({
-        ...nextDeployment("deployment-orphan", "2026-08-14T04:00:00.000Z"),
-        siteId: "missing-site",
+        ...nextDeployment(
+          "00000000-0000-4000-8000-000000000206",
+          "2026-08-14T04:00:00.000Z",
+        ),
+        siteId: "00000000-0000-4000-8000-000000000005",
       }),
     ).toEqual({ kind: "missing" });
 
@@ -934,18 +1020,21 @@ describe("SqliteSiteRepository", () => {
     const { repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
     repository.addAndActivateDeployment(
-      nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T04:00:00.000Z",
+      ),
     );
     repository.createWithInitialDeployment({
       ...initialSite(),
-      siteId: "site-2",
-      deploymentId: "deployment-other",
+      siteId: "00000000-0000-4000-8000-000000000002",
+      deploymentId: "00000000-0000-4000-8000-000000000207",
       slug: "other-site",
     });
 
     const rolledBack = repository.activateDeployment(
-      "site-1",
-      "deployment-1",
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000101",
       "2026-08-14T06:00:00.000Z",
     );
 
@@ -953,22 +1042,26 @@ describe("SqliteSiteRepository", () => {
     if (rolledBack.kind !== "updated") {
       throw new Error("Expected rollback to update the site");
     }
-    expect(rolledBack.site.activeDeploymentId).toBe("deployment-1");
+    expect(rolledBack.site.activeDeploymentId).toBe(
+      "00000000-0000-4000-8000-000000000101",
+    );
     expect(rolledBack.site.deployments).toHaveLength(2);
     expect(
-      rolledBack.site.deployments.find((item) => item.id === "deployment-1")
-        ?.isActive,
+      rolledBack.site.deployments.find(
+        (item) => item.id === "00000000-0000-4000-8000-000000000101",
+      )?.isActive,
     ).toBe(true);
     expect(
       repository.activateDeployment(
-        "site-1",
-        "deployment-other",
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000207",
         "2026-08-14T07:00:00.000Z",
       ),
     ).toEqual({ kind: "missing" });
-    expect(repository.findDetailById("site-1")?.activeDeploymentId).toBe(
-      "deployment-1",
-    );
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001")
+        ?.activeDeploymentId,
+    ).toBe("00000000-0000-4000-8000-000000000101");
   });
 
   it("rejects rollback of a system site before changing its active deployment or retention", () => {
@@ -979,26 +1072,36 @@ describe("SqliteSiteRepository", () => {
       retentionPolicy: { mode: "forever" },
     });
     repository.addAndActivateDeployment({
-      ...nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      ...nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T04:00:00.000Z",
+      ),
       trustedSystemMutation: true,
     });
-    const detailBefore = repository.findDetailById("site-1");
+    const detailBefore = repository.findDetailById(
+      "00000000-0000-4000-8000-000000000001",
+    );
     const retentionBefore = database
       .prepare("SELECT * FROM site_retention WHERE site_id = ?")
-      .get("site-1");
+      .get("00000000-0000-4000-8000-000000000001");
 
     const result = repository.activateDeployment(
-      "site-1",
-      "deployment-1",
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000101",
       "2026-08-14T06:00:00.000Z",
     );
 
-    expect(result).toEqual({ kind: "system" });
-    expect(repository.findDetailById("site-1")).toEqual(detailBefore);
+    expect(result).toEqual({
+      kind: "system",
+      activeDeploymentId: "00000000-0000-4000-8000-000000000102",
+    });
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).toEqual(detailBefore);
     expect(
       database
         .prepare("SELECT * FROM site_retention WHERE site_id = ?")
-        .get("site-1"),
+        .get("00000000-0000-4000-8000-000000000001"),
     ).toEqual(retentionBefore);
   });
 
@@ -1007,8 +1110,8 @@ describe("SqliteSiteRepository", () => {
     repository.createWithInitialDeployment(initialSite());
 
     const unchanged = repository.activateDeployment(
-      "site-1",
-      "deployment-1",
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000101",
       "2026-08-14T09:00:00.000Z",
     );
 
@@ -1016,7 +1119,9 @@ describe("SqliteSiteRepository", () => {
     if (unchanged.kind !== "updated") {
       throw new Error("Expected rollback to record activity");
     }
-    expect(unchanged.site.activeDeploymentId).toBe("deployment-1");
+    expect(unchanged.site.activeDeploymentId).toBe(
+      "00000000-0000-4000-8000-000000000101",
+    );
     expect(unchanged.site.updatedAt).toBe("2026-08-14T09:00:00.000Z");
     expect(unchanged.site.lifecycle).toEqual({
       status: "active",
@@ -1030,13 +1135,24 @@ describe("SqliteSiteRepository", () => {
     const { database, repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
     repository.addAndActivateDeployment(
-      nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T04:00:00.000Z",
+      ),
     );
 
-    expect(repository.delete("site-1")).toEqual({ kind: "deleted" });
-    expect(repository.delete("site-1")).toEqual({ kind: "missing" });
-    expect(repository.exists("site-1")).toBe(false);
-    expect(repository.findDetailById("site-1")).toBeNull();
+    expect(repository.delete("00000000-0000-4000-8000-000000000001")).toEqual({
+      kind: "deleted",
+    });
+    expect(repository.delete("00000000-0000-4000-8000-000000000001")).toEqual({
+      kind: "missing",
+    });
+    expect(repository.exists("00000000-0000-4000-8000-000000000001")).toBe(
+      false,
+    );
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).toBeNull();
     expect(
       repository.findArtifactCandidateBySlug("quarterly-report"),
     ).toBeNull();
@@ -1054,11 +1170,11 @@ describe("SqliteSiteRepository", () => {
     repository.createWithInitialDeployment(initialSite());
     database
       .prepare("DELETE FROM site_retention WHERE site_id = ?")
-      .run("site-1");
+      .run("00000000-0000-4000-8000-000000000001");
 
-    expect(() => repository.findDetailById("site-1")).toThrow(
-      /invalid or missing retention row/,
-    );
+    expect(() =>
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).toThrow(/invalid or missing retention row/);
     expect(() => repository.list()).toThrow(/invalid or missing retention row/);
   });
 
@@ -1067,7 +1183,7 @@ describe("SqliteSiteRepository", () => {
     repository.createWithInitialDeployment(initialSite());
 
     const finite = repository.updateRetention({
-      siteId: "site-1",
+      siteId: "00000000-0000-4000-8000-000000000001",
       policy: { mode: "finite", days: 1 },
       activityAt: "2026-08-14T05:00:00.000Z",
     });
@@ -1085,7 +1201,7 @@ describe("SqliteSiteRepository", () => {
     });
 
     const foreverWithOlderTimestamp = repository.updateRetention({
-      siteId: "site-1",
+      siteId: "00000000-0000-4000-8000-000000000001",
       policy: { mode: "forever" },
       activityAt: "2026-08-14T04:00:00.000Z",
     });
@@ -1103,7 +1219,7 @@ describe("SqliteSiteRepository", () => {
     });
     expect(
       repository.updateRetention({
-        siteId: "missing",
+        siteId: "00000000-0000-4000-8000-000000000006",
         policy: { mode: "finite", days: 14 },
         activityAt: createdAt,
       }),
@@ -1121,16 +1237,30 @@ describe("SqliteSiteRepository", () => {
 
     expect(
       repository.updateRetention({
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         policy: { mode: "finite", days: 1 },
         activityAt: "2026-08-15T03:00:00.000Z",
       }),
-    ).toEqual({ kind: "system" });
-    expect(repository.delete("site-1")).toEqual({ kind: "system" });
-    expect(repository.restore("site-1", "2026-08-15T03:00:00.000Z")).toEqual({
+    ).toEqual({
       kind: "system",
+      activeDeploymentId: "00000000-0000-4000-8000-000000000101",
     });
-    expect(repository.findDetailById("site-1")).not.toBeNull();
+    expect(repository.delete("00000000-0000-4000-8000-000000000001")).toEqual({
+      kind: "system",
+      isSystem: true,
+    });
+    expect(
+      repository.restore(
+        "00000000-0000-4000-8000-000000000001",
+        "2026-08-15T03:00:00.000Z",
+      ),
+    ).toEqual({
+      kind: "system",
+      activeDeploymentId: "00000000-0000-4000-8000-000000000101",
+    });
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).not.toBeNull();
   });
 
   it("records only active expected-deployment access and never moves activity backward", () => {
@@ -1139,27 +1269,29 @@ describe("SqliteSiteRepository", () => {
 
     expect(
       repository.recordArtifactAccess({
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         expectedDeploymentId: "wrong-deployment",
         accessedAt: "2026-08-14T04:00:00.000Z",
       }),
     ).toBe(false);
     expect(
       repository.recordArtifactAccess({
-        siteId: "site-1",
-        expectedDeploymentId: "deployment-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
+        expectedDeploymentId: "00000000-0000-4000-8000-000000000101",
         accessedAt: "2026-08-14T04:00:00.000Z",
       }),
     ).toBe(true);
     expect(
       repository.recordArtifactAccess({
-        siteId: "site-1",
-        expectedDeploymentId: "deployment-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
+        expectedDeploymentId: "00000000-0000-4000-8000-000000000101",
         accessedAt: "2026-08-14T03:30:00.000Z",
       }),
     ).toBe(true);
 
-    expect(repository.findDetailById("site-1")).toEqual(
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).toEqual(
       expect.objectContaining({
         updatedAt: createdAt,
         lifecycle: {
@@ -1171,17 +1303,23 @@ describe("SqliteSiteRepository", () => {
     );
 
     const published = repository.addAndActivateDeployment(
-      nextDeployment("deployment-2", "2026-08-14T05:00:00.000Z"),
+      nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T05:00:00.000Z",
+      ),
     );
     expect(published.kind).toBe("updated");
     expect(
       repository.recordArtifactAccess({
-        siteId: "site-1",
-        expectedDeploymentId: "deployment-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
+        expectedDeploymentId: "00000000-0000-4000-8000-000000000101",
         accessedAt: "2026-08-14T06:00:00.000Z",
       }),
     ).toBe(false);
-    expect(repository.findDetailById("site-1")?.lifecycle).toEqual({
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001")
+        ?.lifecycle,
+    ).toEqual({
       status: "active",
       lastActivityAt: "2026-08-14T05:00:00.000Z",
       expiresAt: "2026-08-28T05:00:00.000Z",
@@ -1195,25 +1333,28 @@ describe("SqliteSiteRepository", () => {
       databasePath: first.database.name,
       migrationsDirectory,
     });
-    const secondRepository = new SqliteSiteRepository(secondDatabase);
+    const secondRepository = createAuditedRepository(secondDatabase);
 
     expect(
       first.repository.recordArtifactAccess({
-        siteId: "site-1",
-        expectedDeploymentId: "deployment-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
+        expectedDeploymentId: "00000000-0000-4000-8000-000000000101",
         accessedAt: "2026-08-14T06:00:00.000Z",
       }),
     ).toBe(true);
     expect(
       secondRepository.recordArtifactAccess({
-        siteId: "site-1",
-        expectedDeploymentId: "deployment-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
+        expectedDeploymentId: "00000000-0000-4000-8000-000000000101",
         accessedAt: "2026-08-14T05:00:00.000Z",
       }),
     ).toBe(true);
     secondDatabase.close();
 
-    expect(first.repository.findDetailById("site-1")?.lifecycle).toEqual({
+    expect(
+      first.repository.findDetailById("00000000-0000-4000-8000-000000000001")
+        ?.lifecycle,
+    ).toEqual({
       status: "active",
       lastActivityAt: "2026-08-14T06:00:00.000Z",
       expiresAt: "2026-08-28T06:00:00.000Z",
@@ -1224,28 +1365,31 @@ describe("SqliteSiteRepository", () => {
     const { database, repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
     repository.addAndActivateDeployment(
-      nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T04:00:00.000Z",
+      ),
     );
     repository.updateRetention({
-      siteId: "site-1",
+      siteId: "00000000-0000-4000-8000-000000000001",
       policy: { mode: "finite", days: 1 },
       activityAt: "2026-08-14T04:00:00.000Z",
     });
     repository.createWithInitialDeployment({
       ...initialSite(),
-      siteId: "site-forever",
-      deploymentId: "deployment-forever",
+      siteId: "00000000-0000-4000-8000-000000000003",
+      deploymentId: "00000000-0000-4000-8000-000000000203",
       slug: "forever",
     });
     repository.updateRetention({
-      siteId: "site-forever",
+      siteId: "00000000-0000-4000-8000-000000000003",
       policy: { mode: "forever" },
       activityAt: "2026-08-14T04:00:00.000Z",
     });
     repository.createWithInitialDeployment({
       ...initialSite(),
-      siteId: "site-system",
-      deploymentId: "deployment-system",
+      siteId: "00000000-0000-4000-8000-000000000004",
+      deploymentId: "00000000-0000-4000-8000-000000000210",
       slug: "demo",
       isSystem: true,
       retentionPolicy: { mode: "forever" },
@@ -1253,7 +1397,7 @@ describe("SqliteSiteRepository", () => {
     database.exec(`
       UPDATE site_retention
       SET retention_days = 1, expires_at = '2026-08-15T03:00:00.000Z'
-      WHERE site_id = 'site-system'
+      WHERE site_id = '00000000-0000-4000-8000-000000000004'
     `);
 
     expect(
@@ -1265,34 +1409,42 @@ describe("SqliteSiteRepository", () => {
     expect(
       repository.findArtifactCandidateBySlug("quarterly-report"),
     ).toBeNull();
-    expect(repository.findDetailById("site-1")?.lifecycle).toEqual({
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001")
+        ?.lifecycle,
+    ).toEqual({
       status: "expired",
       lastActivityAt: "2026-08-14T04:00:00.000Z",
       expiredAt: "2026-08-15T04:00:00.000Z",
       purgeAfter: "2026-08-18T04:00:00.000Z",
     });
-    expect(repository.findDetailById("site-forever")?.lifecycle.status).toBe(
-      "active",
-    );
-    expect(repository.findDetailById("site-system")?.lifecycle.status).toBe(
-      "active",
-    );
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000003")
+        ?.lifecycle.status,
+    ).toBe("active");
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000004")
+        ?.lifecycle.status,
+    ).toBe("active");
     expect(repository.listReferencedDeploymentKeys()).toEqual(
       new Set([
-        "site-1/deployment-1",
-        "site-1/deployment-2",
-        "site-forever/deployment-forever",
-        "site-system/deployment-system",
+        "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000101",
+        "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000102",
+        "00000000-0000-4000-8000-000000000003/00000000-0000-4000-8000-000000000203",
+        "00000000-0000-4000-8000-000000000004/00000000-0000-4000-8000-000000000210",
       ]),
     );
     expect(
       repository.addAndActivateDeployment(
-        nextDeployment("deployment-rejected", "2026-08-16T04:00:00.000Z"),
+        nextDeployment(
+          "00000000-0000-4000-8000-000000000208",
+          "2026-08-16T04:00:00.000Z",
+        ),
       ),
     ).toEqual({ kind: "expired" });
     expect(
       repository.updateRetention({
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         policy: { mode: "forever" },
         activityAt: "2026-08-16T04:00:00.000Z",
       }),
@@ -1300,19 +1452,19 @@ describe("SqliteSiteRepository", () => {
     expect(
       database
         .prepare("SELECT COUNT(*) AS count FROM deployments WHERE id = ?")
-        .get("deployment-rejected"),
+        .get("00000000-0000-4000-8000-000000000208"),
     ).toEqual({ count: 0 });
     expect(
       repository.activateDeployment(
-        "site-1",
-        "deployment-1",
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000101",
         "2026-08-16T05:00:00.000Z",
       ),
     ).toEqual({ kind: "expired" });
     expect(
       repository.recordArtifactAccess({
-        siteId: "site-1",
-        expectedDeploymentId: "deployment-2",
+        siteId: "00000000-0000-4000-8000-000000000001",
+        expectedDeploymentId: "00000000-0000-4000-8000-000000000102",
         accessedAt: "2026-08-16T06:00:00.000Z",
       }),
     ).toBe(false);
@@ -1322,10 +1474,13 @@ describe("SqliteSiteRepository", () => {
     const { repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
     repository.addAndActivateDeployment(
-      nextDeployment("deployment-2", "2026-08-14T04:00:00.000Z"),
+      nextDeployment(
+        "00000000-0000-4000-8000-000000000102",
+        "2026-08-14T04:00:00.000Z",
+      ),
     );
     repository.updateRetention({
-      siteId: "site-1",
+      siteId: "00000000-0000-4000-8000-000000000001",
       policy: { mode: "finite", days: 1 },
       activityAt: "2026-08-14T04:00:00.000Z",
     });
@@ -1334,21 +1489,34 @@ describe("SqliteSiteRepository", () => {
       "2026-08-18T04:00:00.000Z",
     );
 
-    const restored = repository.restore("site-1", "2026-08-18T03:59:59.999Z");
+    const restored = repository.restore(
+      "00000000-0000-4000-8000-000000000001",
+      "2026-08-18T03:59:59.999Z",
+    );
     expect(restored.kind).toBe("restored");
     if (restored.kind !== "restored") {
       throw new Error("Expected restore before the deadline to succeed");
     }
-    expect(restored.site.activeDeploymentId).toBe("deployment-2");
+    expect(restored.site.activeDeploymentId).toBe(
+      "00000000-0000-4000-8000-000000000102",
+    );
     expect(
       restored.site.deployments.map((deployment) => deployment.id),
-    ).toEqual(["deployment-2", "deployment-1"]);
+    ).toEqual([
+      "00000000-0000-4000-8000-000000000102",
+      "00000000-0000-4000-8000-000000000101",
+    ]);
     expect(restored.site.lifecycle).toEqual({
       status: "active",
       lastActivityAt: "2026-08-18T03:59:59.999Z",
       expiresAt: "2026-08-19T03:59:59.999Z",
     });
-    expect(repository.restore("site-1", "2026-08-18T04:00:00.000Z")).toEqual({
+    expect(
+      repository.restore(
+        "00000000-0000-4000-8000-000000000001",
+        "2026-08-18T04:00:00.000Z",
+      ),
+    ).toEqual({
       kind: "active",
     });
   });
@@ -1362,7 +1530,7 @@ describe("SqliteSiteRepository", () => {
       const { repository } = createTestDatabase();
       repository.createWithInitialDeployment(initialSite());
       repository.updateRetention({
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         policy: { mode: "finite", days: 1 },
         activityAt: "2026-08-14T04:00:00.000Z",
       });
@@ -1370,13 +1538,21 @@ describe("SqliteSiteRepository", () => {
         "2026-08-15T04:00:00.000Z",
         "2026-08-18T04:00:00.000Z",
       );
-      const before = repository.findDetailById("site-1");
+      const before = repository.findDetailById(
+        "00000000-0000-4000-8000-000000000001",
+      );
 
-      expect(repository.restore("site-1", restoredAt)).toEqual({
+      expect(
+        repository.restore("00000000-0000-4000-8000-000000000001", restoredAt),
+      ).toEqual({
         kind: "graceElapsed",
       });
-      expect(repository.findDetailById("site-1")).toEqual(before);
-      expect(repository.delete("site-1")).toEqual({ kind: "deleted" });
+      expect(
+        repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+      ).toEqual(before);
+      expect(repository.delete("00000000-0000-4000-8000-000000000001")).toEqual(
+        { kind: "deleted" },
+      );
     },
   );
 
@@ -1384,7 +1560,7 @@ describe("SqliteSiteRepository", () => {
     const { database, repository } = createTestDatabase();
     repository.createWithInitialDeployment(initialSite());
     repository.updateRetention({
-      siteId: "site-1",
+      siteId: "00000000-0000-4000-8000-000000000001",
       policy: { mode: "finite", days: 1 },
       activityAt: "2026-08-14T04:00:00.000Z",
     });
@@ -1400,32 +1576,34 @@ describe("SqliteSiteRepository", () => {
       repository.listDuePurgeCandidates("2026-08-18T04:00:00.000Z"),
     ).toEqual([
       {
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         expectedPurgeAfter: "2026-08-18T04:00:00.000Z",
       },
     ]);
     expect(
       repository.deleteExpiredIfDue({
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         expectedPurgeAfter: "2026-08-18T04:00:00.000Z",
         now: "2026-08-18T03:59:59.999Z",
       }),
     ).toBe(false);
     expect(
       repository.deleteExpiredIfDue({
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         expectedPurgeAfter: "2026-08-18T04:00:00.001Z",
         now: "2026-08-18T04:00:00.001Z",
       }),
     ).toBe(false);
     expect(
       repository.deleteExpiredIfDue({
-        siteId: "site-1",
+        siteId: "00000000-0000-4000-8000-000000000001",
         expectedPurgeAfter: "2026-08-18T04:00:00.000Z",
         now: "2026-08-18T04:00:00.000Z",
       }),
     ).toBe(true);
-    expect(repository.findDetailById("site-1")).toBeNull();
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001"),
+    ).toBeNull();
     expect(
       database.prepare("SELECT COUNT(*) AS count FROM deployments").get(),
     ).toEqual({ count: 0 });
@@ -1435,13 +1613,17 @@ describe("SqliteSiteRepository", () => {
 
     const replacement = repository.createWithInitialDeployment({
       ...initialSite(),
-      siteId: "replacement-site",
-      deploymentId: "replacement-deployment",
+      siteId: "00000000-0000-4000-8000-000000000008",
+      deploymentId: "00000000-0000-4000-8000-000000000212",
     });
     expect(replacement.slug).toBe("quarterly-report");
     expect(replacement.deployments).toHaveLength(1);
-    expect(replacement.deployments[0]?.id).toBe("replacement-deployment");
-    expect(repository.restore("missing-site", createdAt)).toEqual({
+    expect(replacement.deployments[0]?.id).toBe(
+      "00000000-0000-4000-8000-000000000212",
+    );
+    expect(
+      repository.restore("00000000-0000-4000-8000-000000000005", createdAt),
+    ).toEqual({
       kind: "missing",
     });
   });
@@ -1455,11 +1637,200 @@ function createTestDatabase(): TestDatabase {
   });
   const testDatabase = {
     database,
-    repository: new SqliteSiteRepository(database),
+    repository: createAuditedRepository(database),
     directory,
   };
   openDatabases.push(testDatabase);
   return testDatabase;
+}
+
+const TEST_CORRELATION_ID = "00000000-0000-4000-8000-00000000a001";
+
+function createAuditedRepository(
+  database: Database.Database,
+): SqliteSiteRepository {
+  const repository = new SqliteSiteRepository(database);
+  const identity = (occurredAt: string, system = false): AuditIdentity => ({
+    occurredAt: Date.parse(occurredAt),
+    requestId: null,
+    correlationId: TEST_CORRELATION_ID,
+    actor: { type: system ? "system" : "anonymous", id: null },
+  });
+  return new Proxy(repository, {
+    get(target, property) {
+      if (property === "createWithInitialDeployment") {
+        return (input: CreateSiteRecord) => {
+          const audit: AuditSuccessInput = input.isSystem
+            ? {
+                ...identity(input.createdAt, true),
+                action: "system_demo.seeded",
+                outcome: "succeeded",
+                errorCode: null,
+                resourceType: "site",
+                resourceId: input.siteId,
+                metadata: {
+                  siteId: input.siteId,
+                  deploymentId: input.deploymentId,
+                  version: 1,
+                  isSystem: true,
+                },
+              }
+            : {
+                ...identity(input.createdAt),
+                action: "site.created",
+                outcome: "succeeded",
+                errorCode: null,
+                resourceType: "site",
+                resourceId: input.siteId,
+                metadata: {
+                  siteId: input.siteId,
+                  deploymentId: input.deploymentId,
+                  version: 1,
+                  isSystem: false,
+                },
+              };
+          return target.createWithInitialDeployment(input, audit);
+        };
+      }
+      if (property === "addAndActivateDeployment") {
+        return (input: AddDeploymentRecord) => {
+          const detail = target.findDetailById(input.siteId);
+          const version = (detail?.deployments[0]?.versionNumber ?? 0) + 1;
+          const audit: AuditSuccessInput = input.trustedSystemMutation
+            ? {
+                ...identity(input.createdAt, true),
+                action: "system_demo.updated",
+                outcome: "succeeded",
+                errorCode: null,
+                resourceType: "site",
+                resourceId: input.siteId,
+                metadata: {
+                  siteId: input.siteId,
+                  deploymentId: input.deploymentId,
+                  version,
+                  isSystem: true,
+                },
+              }
+            : {
+                ...identity(input.createdAt),
+                action: "deployment.published",
+                outcome: "succeeded",
+                errorCode: null,
+                resourceType: "site",
+                resourceId: input.siteId,
+                metadata: {
+                  siteId: input.siteId,
+                  deploymentId: input.deploymentId,
+                  version,
+                  expectedActiveDeploymentId: input.expectedActiveDeploymentId,
+                  actualActiveDeploymentId: input.deploymentId,
+                  isSystem: false,
+                },
+              };
+          return target.addAndActivateDeployment(input, audit);
+        };
+      }
+      if (property === "activateDeployment") {
+        return (siteId: string, deploymentId: string, updatedAt: string) => {
+          const expectedActiveDeploymentId =
+            target.findDetailById(siteId)?.activeDeploymentId ?? deploymentId;
+          return target.activateDeployment(siteId, deploymentId, updatedAt, {
+            ...identity(updatedAt),
+            action: "deployment.rolled_back",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: {
+              siteId,
+              deploymentId,
+              expectedActiveDeploymentId,
+              actualActiveDeploymentId: deploymentId,
+              isSystem: false,
+            },
+          });
+        };
+      }
+      if (property === "updateRetention") {
+        return (input: {
+          siteId: string;
+          policy: { mode: "forever" } | { mode: "finite"; days: number };
+          activityAt: string;
+        }) =>
+          target.updateRetention(input, {
+            ...identity(input.activityAt),
+            action: "retention.changed",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: input.siteId,
+            metadata: {
+              siteId: input.siteId,
+              retentionDays:
+                input.policy.mode === "finite" ? input.policy.days : null,
+              isSystem: false,
+            },
+          });
+      }
+      if (property === "restore") {
+        return (siteId: string, restoredAt: string) => {
+          const detail = target.findDetailById(siteId);
+          const retentionDays =
+            detail?.retention.mode === "finite" ? detail.retention.days : 1;
+          return target.restore(siteId, restoredAt, {
+            ...identity(restoredAt),
+            action: "site.restored",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: { siteId, retentionDays, isSystem: false },
+          });
+        };
+      }
+      if (property === "expireDueSites") {
+        return (expiredAt: string, purgeAfter: string) =>
+          target.expireDueSites({
+            expiredAt,
+            purgeAfter,
+            audit: identity(expiredAt, true),
+          });
+      }
+      if (property === "deleteExpiredIfDue") {
+        return (input: {
+          siteId: string;
+          expectedPurgeAfter: string;
+          now: string;
+        }) =>
+          target.deleteExpiredIfDue({
+            ...input,
+            audit: {
+              ...identity(input.now, true),
+              action: "site.purged",
+              outcome: "succeeded",
+              errorCode: null,
+              resourceType: "site",
+              resourceId: input.siteId,
+              metadata: { siteId: input.siteId, isSystem: false },
+            },
+          });
+      }
+      if (property === "delete") {
+        return (siteId: string) =>
+          target.delete(siteId, {
+            ...identity(createdAt),
+            action: "site.deleted",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: { siteId, isSystem: false },
+          });
+      }
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 function insertLegacySite(
@@ -1626,11 +1997,11 @@ function waitForWorkerExit(worker: Worker): Promise<void> {
 
 function initialSite(): CreateSiteRecord {
   return {
-    siteId: "site-1",
+    siteId: "00000000-0000-4000-8000-000000000001",
     name: "Quarterly Report",
     slug: "quarterly-report",
     isSystem: false,
-    deploymentId: "deployment-1",
+    deploymentId: "00000000-0000-4000-8000-000000000101",
     label: null,
     sourceKind: "html",
     sourceFilename: "report.html",
@@ -1647,7 +2018,7 @@ function nextDeployment(
   timestamp: string,
 ): AddDeploymentRecord {
   return {
-    siteId: "site-1",
+    siteId: "00000000-0000-4000-8000-000000000001",
     deploymentId,
     label: null,
     sourceKind: "zip",
@@ -1656,7 +2027,7 @@ function nextDeployment(
     totalBytes: 84,
     createdAt: timestamp,
     updatedAt: timestamp,
-    expectedActiveDeploymentId: "deployment-1",
+    expectedActiveDeploymentId: "00000000-0000-4000-8000-000000000101",
     force: true,
     trustedSystemMutation: false,
   };

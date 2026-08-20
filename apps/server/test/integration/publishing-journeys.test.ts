@@ -63,11 +63,7 @@ afterEach(async () => {
 describe("publishing journeys", () => {
   it("serves legacy control characters as visible safe metadata without losing list rows", async () => {
     const harness = await startHarness();
-    const legacy = await createHtmlSite(
-      harness,
-      "legacy-controls",
-      "legacy",
-    );
+    const legacy = await createHtmlSite(harness, "legacy-controls", "legacy");
     const unaffected = await createHtmlSite(
       harness,
       "unaffected-site",
@@ -80,9 +76,7 @@ describe("publishing journeys", () => {
       .prepare("UPDATE deployments SET label = ? WHERE id = ?")
       .run("release\u009b31m", legacy.activeDeploymentId);
 
-    const listResponse = await fetch(
-      `${harness.managementBaseUrl}/api/sites`,
-    );
+    const listResponse = await fetch(`${harness.managementBaseUrl}/api/sites`);
     const detailResponse = await fetch(
       `${harness.managementBaseUrl}/api/sites/${legacy.id}`,
     );
@@ -123,10 +117,7 @@ describe("publishing journeys", () => {
 
     const site = await createHtmlSite(harness, "safe-site", "safe");
     const publishForm = new FormData();
-    publishForm.append(
-      "expectedActiveDeploymentId",
-      site.activeDeploymentId,
-    );
+    publishForm.append("expectedActiveDeploymentId", site.activeDeploymentId);
     publishForm.append("label", "release\u009b31m");
     publishForm.append(
       "artifact",
@@ -379,10 +370,16 @@ describe("publishing journeys", () => {
       [],
     );
 
-    harness.application.repository.expireDueSites(
-      "2027-01-01T00:00:00.000Z",
-      "2027-01-04T00:00:00.000Z",
-    );
+    harness.application.repository.expireDueSites({
+      expiredAt: "2027-01-01T00:00:00.000Z",
+      purgeAfter: "2027-01-04T00:00:00.000Z",
+      audit: {
+        occurredAt: Date.parse("2027-01-01T00:00:00.000Z"),
+        requestId: null,
+        correlationId: "00000000-0000-4000-8000-00000000a003",
+        actor: { type: "system", id: null },
+      },
+    });
     const beforeExpiredForce = harness.application.repository.findDetailById(
       created.id,
     );

@@ -140,6 +140,12 @@ describe("SiteRetentionService", () => {
       siteId: SITE_ID,
       expectedPurgeAfter: NOW.toISOString(),
       now: NOW.toISOString(),
+      audit: expect.objectContaining({
+        action: "site.purged",
+        outcome: "succeeded",
+        resourceId: SITE_ID,
+        metadata: { siteId: SITE_ID, isSystem: false },
+      }),
     });
     expect(context.repository.lastPurgeListAt).toBe(NOW.toISOString());
     expect(context.clockReads).toBe(1);
@@ -173,7 +179,8 @@ describe("SiteRetentionService", () => {
           expectedPurgeAfter: NOW.toISOString(),
           err: cleanupError,
         },
-        message: "Expired site metadata was deleted, but artifact cleanup failed",
+        message:
+          "Expired site metadata was deleted, but artifact cleanup failed",
       },
     ]);
   });
@@ -333,23 +340,23 @@ class StatefulRetentionRepository implements SiteRetentionRepository {
   restoreResult: ReturnType<SiteRetentionRepository["restore"]> = {
     kind: "missing",
   };
-  dueCandidates: ReturnType<
-    SiteRetentionRepository["listDuePurgeCandidates"]
-  > = [];
+  dueCandidates: ReturnType<SiteRetentionRepository["listDuePurgeCandidates"]> =
+    [];
   readonly metadataSiteIds = new Set<string>();
   readonly staleCandidateSiteIds = new Set<string>();
-  lastPolicyUpdate: Parameters<SiteRetentionRepository["updateRetention"]>[0] | null =
-    null;
+  lastPolicyUpdate:
+    Parameters<SiteRetentionRepository["updateRetention"]>[0] | null = null;
   lastRestore: { siteId: string; restoredAt: string } | null = null;
   lastExpiration: { expiredAt: string; purgeAfter: string } | null = null;
   lastPurgeListAt: string | null = null;
-  lastPurge: Parameters<SiteRetentionRepository["deleteExpiredIfDue"]>[0] | null =
-    null;
+  lastPurge:
+    Parameters<SiteRetentionRepository["deleteExpiredIfDue"]>[0] | null = null;
 
   public constructor(private readonly coordinator: GuardedCoordinator) {}
 
   public updateRetention(
     input: Parameters<SiteRetentionRepository["updateRetention"]>[0],
+    _audit: Parameters<SiteRetentionRepository["updateRetention"]>[1],
   ): ReturnType<SiteRetentionRepository["updateRetention"]> {
     this.#assertCoordinated();
     this.lastPolicyUpdate = input;
@@ -359,21 +366,37 @@ class StatefulRetentionRepository implements SiteRetentionRepository {
   public restore(
     siteId: string,
     restoredAt: string,
+    _audit: Parameters<SiteRetentionRepository["restore"]>[2],
   ): ReturnType<SiteRetentionRepository["restore"]> {
     this.#assertCoordinated();
     this.lastRestore = { siteId, restoredAt };
     return this.restoreResult;
   }
 
-  public expireDueSites(expiredAt: string, purgeAfter: string): number {
+  public expireDueSites(
+    input: Parameters<SiteRetentionRepository["expireDueSites"]>[0],
+  ): number {
     this.#assertCoordinated();
-    this.lastExpiration = { expiredAt, purgeAfter };
+    this.lastExpiration = {
+      expiredAt: input.expiredAt,
+      purgeAfter: input.purgeAfter,
+    };
     return 2;
   }
 
-  public listDuePurgeCandidates(now: string): ReturnType<
-    SiteRetentionRepository["listDuePurgeCandidates"]
+  public findDetailById(_siteId: string): SiteDetail | null {
+    return detail({ mode: "finite", days: 14 });
+  }
+
+  public listDueExpireCandidates(): ReturnType<
+    SiteRetentionRepository["listDueExpireCandidates"]
   > {
+    return [];
+  }
+
+  public listDuePurgeCandidates(
+    now: string,
+  ): ReturnType<SiteRetentionRepository["listDuePurgeCandidates"]> {
     this.lastPurgeListAt = now;
     return this.dueCandidates;
   }
@@ -409,8 +432,7 @@ function detail(policy: RetentionPolicy): SiteDetail {
     lifecycle: {
       status: "active",
       lastActivityAt: NOW.toISOString(),
-      expiresAt:
-        policy.mode === "forever" ? null : "2026-09-14T04:00:00.000Z",
+      expiresAt: policy.mode === "forever" ? null : "2026-09-14T04:00:00.000Z",
     },
     deployments: [
       {

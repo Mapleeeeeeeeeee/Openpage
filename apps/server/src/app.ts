@@ -17,6 +17,7 @@ import {
 import type { ServiceClock } from "./domain/models.js";
 import { openDatabase } from "./repositories/database.js";
 import { SqliteSiteRepository } from "./repositories/site-repository.js";
+import { SqliteAuditRepository } from "./repositories/audit-repository.js";
 import { ArtifactAccessService } from "./services/artifact-access-service.js";
 import {
   PublishingService,
@@ -53,6 +54,7 @@ import {
   type SafeDiagnosticCode,
 } from "./observability/structured-logger.js";
 import type { ServiceLogger } from "./domain/models.js";
+import { AuditAttemptObserver } from "./services/audit-attempt-observer.js";
 
 export type ApplicationPaths = {
   migrationsDirectory: string;
@@ -62,6 +64,8 @@ export type ApplicationPaths = {
 export type ApplicationResources = {
   database: Database.Database;
   repository: SqliteSiteRepository;
+  auditRepository: SqliteAuditRepository;
+  auditAttemptObserver: AuditAttemptObserver;
   storage: FilesystemArtifactStorage;
   queryService: SiteQueryService;
   publishingService: PublishingService;
@@ -121,6 +125,12 @@ export async function createApplicationResources(
 
   try {
     const repository = new SqliteSiteRepository(database);
+    const auditRepository = new SqliteAuditRepository(database);
+    const auditAttemptObserver = new AuditAttemptObserver(
+      auditRepository,
+      structuredLogger,
+      roots,
+    );
     const storage = new FilesystemArtifactStorage({
       dataDirectory: config.dataDirectory,
       uploadPolicy: uploadPolicyFromConfig(config),
@@ -167,6 +177,8 @@ export async function createApplicationResources(
       defaultSiteRetentionDays: config.defaultSiteRetentionDays,
       logger: operationalLogger.publishing,
       operationObserver: operationalLogger.publishingOperations,
+      operationContextStore,
+      auditAttemptObserver,
     });
     const retentionService = new SiteRetentionService({
       repository,
@@ -175,10 +187,14 @@ export async function createApplicationResources(
       mutationCoordinator,
       clock,
       logger: retentionLogger,
+      operationContextStore,
+      auditAttemptObserver,
     });
     return {
       database,
       repository,
+      auditRepository,
+      auditAttemptObserver,
       storage,
       queryService,
       publishingService,
@@ -276,6 +292,7 @@ export async function createApplication(
       maxUploadBytes: config.maxUploadBytes,
       multipartStagingDirectory: managementMultipartStagingDirectory(),
       requestObserver: managementObserver,
+      auditAttemptObserver: resources.auditAttemptObserver,
     });
     await registerManagementFrontend(managementServer, config, paths);
   } catch (error: unknown) {

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  type AuditAttemptInput,
+  type AuditIdentity,
   DEFAULT_SITE_RETENTION_DAYS,
   deploymentLabelInputSchema,
   retentionPolicySchema,
@@ -41,6 +43,13 @@ import {
   InProcessDataMutationCoordinator,
   type DataMutationCoordinator,
 } from "./data-mutation-coordinator.js";
+import type { OperationContextStore } from "../observability/operation-context.js";
+import {
+  auditIdentityFromContext,
+  auditOutcomeForError,
+  createAuditAttemptToken,
+  type AuditAttemptObserver,
+} from "./audit-attempt-observer.js";
 
 const systemClock: ServiceClock = { now: () => new Date() };
 const uuidGenerator: IdGenerator = { generate: randomUUID };
@@ -55,6 +64,8 @@ export type PublishingServiceOptions = {
   mutationCoordinator?: DataMutationCoordinator;
   defaultSiteRetentionDays?: number;
   operationObserver?: PublishingOperationObserver;
+  operationContextStore?: OperationContextStore;
+  auditAttemptObserver?: Pick<AuditAttemptObserver, "recordOnce">;
 };
 
 export interface PublishingOperationObserver {
@@ -75,6 +86,8 @@ export class PublishingService {
   readonly #mutationCoordinator: DataMutationCoordinator;
   readonly #defaultRetentionPolicy: RetentionPolicy;
   readonly #operationObserver: PublishingOperationObserver;
+  readonly #operationContextStore: OperationContextStore | undefined;
+  readonly #auditAttemptObserver: Pick<AuditAttemptObserver, "recordOnce">;
 
   public constructor(options: PublishingServiceOptions) {
     this.#repository = options.repository;
@@ -95,25 +108,72 @@ export class PublishingService {
     this.#operationObserver = options.operationObserver ?? {
       deploymentPublishFailed: () => undefined,
     };
+    this.#operationContextStore = options.operationContextStore;
+    this.#auditAttemptObserver = options.auditAttemptObserver ?? {
+      recordOnce: () => undefined,
+    };
   }
 
   public async createSite(input: CreateSiteInput): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(
-      async () => await this.#createSite(input, false),
-    );
+    const identity = this.#auditIdentity(false);
+    const token = createAuditAttemptToken();
+    let allocatedSiteId: string | null = null;
+    try {
+      return await this.#mutationCoordinator.runExclusive(
+        async () =>
+          await this.#createSite(input, false, identity, (siteId) => {
+            allocatedSiteId = siteId;
+          }),
+      );
+    } catch (error: unknown) {
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "site.created",
+          resourceId: allocatedSiteId,
+          metadata: { siteId: allocatedSiteId, isSystem: false },
+        },
+        error,
+      );
+      throw error;
+    }
   }
 
   public async createSystemSite(
     input: CreateSystemSiteInput,
   ): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(
-      async () => await this.#createSite(input, true),
-    );
+    const identity = this.#auditIdentity(true);
+    const token = createAuditAttemptToken();
+    let allocatedSiteId: string | null = null;
+    try {
+      return await this.#mutationCoordinator.runExclusive(
+        async () =>
+          await this.#createSite(input, true, identity, (siteId) => {
+            allocatedSiteId = siteId;
+          }),
+      );
+    } catch (error: unknown) {
+      const attemptedSiteId = allocatedSiteId ?? randomUUID();
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "system_demo.seeded",
+          resourceId: attemptedSiteId,
+          metadata: { siteId: attemptedSiteId, isSystem: true },
+        },
+        error,
+      );
+      throw error;
+    }
   }
 
   async #createSite(
     input: CreateSiteInput | CreateSystemSiteInput,
     isSystem: boolean,
+    auditIdentity: AuditIdentity,
+    noteAllocatedSite: (siteId: string) => void,
   ): Promise<SiteDetailResponse> {
     const label = "label" in input ? normalizeLabel(input.label) : null;
     const retentionPolicy = isSystem
@@ -126,13 +186,14 @@ export class PublishingService {
     const prepared = await this.#prepareUpload(input.upload);
     const siteId = this.#idGenerator.generate();
     const deploymentId = this.#idGenerator.generate();
+    noteAllocatedSite(siteId);
     const timestamp = this.#clock.now().toISOString();
     const name = input.name ?? siteId;
     const slug = input.slug ?? siteId;
 
     await this.#promote(prepared, siteId, deploymentId);
     try {
-      const site = this.#repository.createWithInitialDeployment({
+      const record = {
         siteId,
         deploymentId,
         label,
@@ -146,7 +207,27 @@ export class PublishingService {
         totalBytes: prepared.totalBytes,
         createdAt: timestamp,
         updatedAt: timestamp,
-      });
+      };
+      const audit = isSystem
+        ? ({
+            ...auditIdentity,
+            action: "system_demo.seeded",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: { siteId, deploymentId, version: 1, isSystem: true },
+          } as const)
+        : ({
+            ...auditIdentity,
+            action: "site.created",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: { siteId, deploymentId, version: 1, isSystem: false },
+          } as const);
+      const site = this.#repository.createWithInitialDeployment(record, audit);
       return this.#queries.mapDetail(site);
     } catch (error: unknown) {
       await this.#compensatePromotedDeployment(siteId, deploymentId);
@@ -163,9 +244,41 @@ export class PublishingService {
     siteId: string,
     input: PublishDeploymentInput,
   ): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(
-      async () => await this.#publishDeployment(siteId, input, false),
-    );
+    const identity = this.#auditIdentity(false);
+    const token = createAuditAttemptToken();
+    const attemptState = {
+      actualActiveDeploymentId: null as string | null,
+      isSystem: false,
+    };
+    try {
+      return await this.#mutationCoordinator.runExclusive(
+        async () =>
+          await this.#publishDeployment(
+            siteId,
+            input,
+            false,
+            identity,
+            attemptState,
+          ),
+      );
+    } catch (error: unknown) {
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "deployment.published",
+          resourceId: siteId,
+          metadata: {
+            siteId,
+            expectedActiveDeploymentId: input.expectedActiveDeploymentId,
+            actualActiveDeploymentId: attemptState.actualActiveDeploymentId,
+            isSystem: attemptState.isSystem,
+          },
+        },
+        error,
+      );
+      throw error;
+    }
   }
 
   public async publishSystemDeployment(
@@ -175,24 +288,51 @@ export class PublishingService {
       expectedActiveDeploymentId: string;
     },
   ): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(
-      async () =>
-        await this.#publishDeployment(
-          siteId,
-          {
-            upload: input.upload,
-            expectedActiveDeploymentId: input.expectedActiveDeploymentId,
-            force: true,
-          },
-          true,
-        ),
-    );
+    const identity = this.#auditIdentity(true);
+    const token = createAuditAttemptToken();
+    const attemptState = {
+      actualActiveDeploymentId: null as string | null,
+      isSystem: true,
+    };
+    try {
+      return await this.#mutationCoordinator.runExclusive(
+        async () =>
+          await this.#publishDeployment(
+            siteId,
+            {
+              upload: input.upload,
+              expectedActiveDeploymentId: input.expectedActiveDeploymentId,
+              force: true,
+            },
+            true,
+            identity,
+            attemptState,
+          ),
+      );
+    } catch (error: unknown) {
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "system_demo.updated",
+          resourceId: siteId,
+          metadata: { siteId, isSystem: true },
+        },
+        error,
+      );
+      throw error;
+    }
   }
 
   async #publishDeployment(
     siteId: string,
     input: PublishDeploymentInput,
     isTrustedSystemMutation: boolean,
+    auditIdentity: AuditIdentity,
+    attemptState: {
+      actualActiveDeploymentId: string | null;
+      isSystem: boolean;
+    },
   ): Promise<SiteDetailResponse> {
     if (!this.#repository.exists(siteId)) {
       throw new SiteNotFoundError(siteId);
@@ -202,10 +342,11 @@ export class PublishingService {
     const prepared = await this.#prepareUpload(input.upload);
     const deploymentId = this.#idGenerator.generate();
     const timestamp = this.#clock.now().toISOString();
+    const version = 1;
 
     await this.#promote(prepared, siteId, deploymentId);
     try {
-      const result = this.#repository.addAndActivateDeployment({
+      const record = {
         siteId,
         deploymentId,
         label,
@@ -218,7 +359,34 @@ export class PublishingService {
         expectedActiveDeploymentId: input.expectedActiveDeploymentId,
         force: input.force,
         trustedSystemMutation: isTrustedSystemMutation,
-      });
+      };
+      const audit = isTrustedSystemMutation
+        ? ({
+            ...auditIdentity,
+            action: "system_demo.updated",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: { siteId, deploymentId, version, isSystem: true },
+          } as const)
+        : ({
+            ...auditIdentity,
+            action: "deployment.published",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: {
+              siteId,
+              deploymentId,
+              version,
+              expectedActiveDeploymentId: input.expectedActiveDeploymentId,
+              actualActiveDeploymentId: deploymentId,
+              isSystem: false,
+            },
+          } as const);
+      const result = this.#repository.addAndActivateDeployment(record, audit);
       if (result.kind === "missing") {
         throw new SiteNotFoundError(siteId);
       }
@@ -226,9 +394,12 @@ export class PublishingService {
         throw new SiteExpiredError(siteId);
       }
       if (result.kind === "system") {
+        attemptState.actualActiveDeploymentId = result.activeDeploymentId;
+        attemptState.isSystem = true;
         throw new SystemSiteImmutableError(siteId);
       }
       if (result.kind === "conflict") {
+        attemptState.actualActiveDeploymentId = result.actualActiveDeploymentId;
         throw new StaleDeploymentError(
           siteId,
           input.expectedActiveDeploymentId,
@@ -259,47 +430,137 @@ export class PublishingService {
     siteId: string,
     deploymentId: string,
   ): Promise<SiteDetailResponse> {
-    return await this.#mutationCoordinator.runExclusive(async () => {
-      const result = this.#repository.activateDeployment(
-        siteId,
-        deploymentId,
-        this.#clock.now().toISOString(),
+    const identity = this.#auditIdentity(false);
+    const token = createAuditAttemptToken();
+    const attemptState = {
+      actualActiveDeploymentId: null as string | null,
+      isSystem: false,
+    };
+    try {
+      return await this.#mutationCoordinator.runExclusive(async () => {
+        const result = this.#repository.activateDeployment(
+          siteId,
+          deploymentId,
+          this.#clock.now().toISOString(),
+          {
+            ...identity,
+            action: "deployment.rolled_back",
+            outcome: "succeeded",
+            errorCode: null,
+            resourceType: "site",
+            resourceId: siteId,
+            metadata: {
+              siteId,
+              deploymentId,
+              expectedActiveDeploymentId: deploymentId,
+              actualActiveDeploymentId: deploymentId,
+              isSystem: false,
+            },
+          },
+        );
+        if (result.kind === "updated") {
+          return this.#queries.mapDetail(result.site);
+        }
+        if (result.kind === "expired") {
+          throw new SiteExpiredError(siteId);
+        }
+        if (result.kind === "system") {
+          attemptState.actualActiveDeploymentId = result.activeDeploymentId;
+          attemptState.isSystem = true;
+          throw new SystemSiteImmutableError(siteId);
+        }
+        if (!this.#repository.exists(siteId)) {
+          throw new SiteNotFoundError(siteId);
+        }
+        throw new DeploymentNotFoundError(siteId, deploymentId);
+      });
+    } catch (error: unknown) {
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "deployment.rolled_back",
+          resourceId: siteId,
+          metadata: {
+            siteId,
+            deploymentId,
+            expectedActiveDeploymentId: attemptState.actualActiveDeploymentId,
+            actualActiveDeploymentId: attemptState.actualActiveDeploymentId,
+            isSystem: attemptState.isSystem,
+          },
+        },
+        error,
       );
-      if (result.kind === "updated") {
-        return this.#queries.mapDetail(result.site);
-      }
-      if (result.kind === "expired") {
-        throw new SiteExpiredError(siteId);
-      }
-      if (result.kind === "system") {
-        throw new SystemSiteImmutableError(siteId);
-      }
-      if (!this.#repository.exists(siteId)) {
-        throw new SiteNotFoundError(siteId);
-      }
-      throw new DeploymentNotFoundError(siteId, deploymentId);
-    });
+      throw error;
+    }
   }
 
   public async deleteSite(siteId: string): Promise<void> {
-    await this.#mutationCoordinator.runExclusive(async () => {
-      const result = this.#repository.delete(siteId);
-      if (result.kind === "missing") {
-        throw new SiteNotFoundError(siteId);
-      }
-      if (result.kind === "system") {
-        throw new SystemSiteImmutableError(siteId);
-      }
+    const identity = this.#auditIdentity(false);
+    const token = createAuditAttemptToken();
+    let attemptIsSystem = false;
+    try {
+      await this.#mutationCoordinator.runExclusive(async () => {
+        const result = this.#repository.delete(siteId, {
+          ...identity,
+          action: "site.deleted",
+          outcome: "succeeded",
+          errorCode: null,
+          resourceType: "site",
+          resourceId: siteId,
+          metadata: { siteId, isSystem: false },
+        });
+        if (result.kind === "missing") {
+          throw new SiteNotFoundError(siteId);
+        }
+        if (result.kind === "system") {
+          attemptIsSystem = result.isSystem;
+          throw new SystemSiteImmutableError(siteId);
+        }
 
-      try {
-        await this.#storage.removeSite(siteId);
-      } catch (error: unknown) {
-        this.#logger.warn(
-          `Site '${siteId}' metadata was deleted, but its artifact cleanup failed`,
-          error,
-        );
-      }
+        try {
+          await this.#storage.removeSite(siteId);
+        } catch (error: unknown) {
+          this.#logger.warn(
+            `Site '${siteId}' metadata was deleted, but its artifact cleanup failed`,
+            error,
+          );
+        }
+      });
+    } catch (error: unknown) {
+      this.#recordAttempt(
+        token,
+        {
+          ...identity,
+          action: "site.deleted",
+          resourceId: siteId,
+          metadata: { siteId, isSystem: attemptIsSystem },
+        },
+        error,
+      );
+      throw error;
+    }
+  }
+
+  #auditIdentity(isSystem: boolean): AuditIdentity {
+    return auditIdentityFromContext({
+      contextStore: this.#operationContextStore,
+      occurredAt: this.#clock.now(),
+      fallbackActor: isSystem ? "system" : "anonymous",
     });
+  }
+
+  #recordAttempt(
+    token: object,
+    intent: Omit<AuditAttemptInput, "outcome" | "errorCode" | "resourceType">,
+    error: unknown,
+  ): void {
+    const classification = auditOutcomeForError(error);
+    this.#auditAttemptObserver.recordOnce(token, {
+      ...intent,
+      ...classification,
+      resourceType: "site",
+    } as AuditAttemptInput);
   }
 
   async #prepareUpload(upload: UploadStream): Promise<PreparedDeployment> {

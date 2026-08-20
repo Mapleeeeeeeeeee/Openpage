@@ -1,5 +1,23 @@
 export { DEMO_SITE_IDENTITY, isOwnedDemoSite } from "./demo-identity.js";
 export {
+  AUDIT_METADATA_MAX_BYTES,
+  auditActionSchema,
+  auditActorSchema,
+  auditAttemptInputSchema,
+  auditInputSchema,
+  auditOutcomeSchema,
+  auditSuccessInputSchema,
+  type AuditAction,
+  type AuditActor,
+  type AuditAttemptInput,
+  type AuditAttemptMetadataByAction,
+  type AuditIdentity,
+  type AuditInput,
+  type AuditOutcome,
+  type AuditSuccessInput,
+  type AuditSuccessMetadataByAction,
+} from "./audit-contracts.js";
+export {
   errorCodeSchema,
   errorDetailsSchema,
   errorResponseSchema,
