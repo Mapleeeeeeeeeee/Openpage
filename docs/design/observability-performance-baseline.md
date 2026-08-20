@@ -193,6 +193,7 @@ actorId = null
 - Artifact GET／HEAD與每個asset request。
 - Health或metrics request。
 - 尚未送到Server的CLI local validation failure。
+- 沒有建立或更新資料的System Demo unchanged check。
 
 ### Audit write failure政策
 
@@ -214,7 +215,7 @@ AUDIT_RETENTION_DAYS=90
 
 有效值為`1..3650`的十進位整數；缺值使用90。空字串、0、負數、小數、超過3650或其他格式會使Server啟動失敗，不回退到default。
 
-Audit使用UTC毫秒時間。當`occurredAt <= now - AUDIT_RETENTION_DAYS`時event到期。Server每次啟動先清一次，之後每30分鐘清一次。Cleanup開始時若有未到期的Audit query snapshot lease，Server進入cleanup-pending：停止核發新lease並以503 `AUDIT_QUERY_TEMPORARILY_UNAVAILABLE`拒絕新的首查，details包含最大剩餘`retryAfterMs`，operational event為`retryable=true`，CLI歸類為server error exit 5；既有cursor可繼續讀取。最後一個既有lease完成或最長10分鐘到期後立即cleanup，不等待下一個30分鐘tick；因此正常情況最晚在cutoff後40分鐘清除。Cleanup完成後恢復首查。Cleanup失敗時保留資料並於下一輪重試。
+Audit使用UTC毫秒時間。當`occurredAt <= now - AUDIT_RETENTION_DAYS`時event到期。Server每次啟動先清一次，之後每30分鐘清一次。Cleanup開始時若有未到期的Audit query snapshot lease，Server進入cleanup-pending：停止核發新lease並以503 `AUDIT_QUERY_TEMPORARILY_UNAVAILABLE`拒絕新的首查，details包含最大剩餘`retryAfterMs`，operational event為`retryable=true`，CLI沿用既有server error exit 7；既有cursor可繼續讀取。最後一個既有lease完成或最長10分鐘到期後立即cleanup，不等待下一個30分鐘tick；因此正常情況最晚在cutoff後40分鐘清除。Cleanup完成後恢復首查。Cleanup失敗時保留資料並於下一輪重試。
 
 Audit cleanup不受Site retention影響；Site被delete或purge後Audit仍保留，直到自己的期限。System Demo事件也使用相同期限。
 
@@ -577,7 +578,7 @@ Metric label、log field與Audit metadata都由固定schema產生；不把任意
 
 - Given 稽核人員執行`page audit list`並提供合法filter
   When Management API回傳結果
-  Then CLI依`occurredAt DESC, id DESC`與包含lease identity及唯一tuple upper bound的opaque snapshot cursor分頁顯示event；10分鐘lease內的新event與cleanup不讓既有snapshot漏列或重複，cleanup pending時新首查回503 `AUDIT_QUERY_TEMPORARILY_UNAVAILABLE`、`retryable=true`、exit 5及最大`retryAfterMs`且不能延長等待，lease到期後回400並要求重新查詢，JSON模式維持單一document與固定schema
+  Then CLI依`occurredAt DESC, id DESC`與包含lease identity及唯一tuple upper bound的opaque snapshot cursor分頁顯示event；10分鐘lease內的新event與cleanup不讓既有snapshot漏列或重複，cleanup pending時新首查回503 `AUDIT_QUERY_TEMPORARILY_UNAVAILABLE`與最大`retryAfterMs`、operational event為`retryable=true`、CLI exit 7且不能延長等待，lease到期後回400並要求重新查詢，JSON模式維持單一document與固定schema
 
 - Given `METRICS_ENABLED=false`
   When 服務啟動
