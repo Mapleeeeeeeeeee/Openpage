@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 coverage-*/
+performance-results/
 data/
 !examples/demos/demo-site/data/
 !examples/demos/demo-site/data/metrics.json

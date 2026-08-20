@@ -1,0 +1,886 @@
+import { fork, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { cp, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { readProcessResources, recursiveSize } from "./resource-sampler.ts";
+import { installPackedCli, type InstalledCli } from "./installed-cli.ts";
+import type { Availability } from "./schema.ts";
+
+export type ChildTelemetry = {
+  cpuUserMicroseconds: number;
+  cpuSystemMicroseconds: number;
+  rssBytes: number;
+  heapUsedBytes: number;
+  eventLoopDelayMeanMs: number;
+  eventLoopDelayP50Ms: number;
+  eventLoopDelayP95Ms: number;
+  eventLoopDelayP99Ms: number;
+  mutationWaitBuckets: Array<{ upperMs: number; count: number }> | null;
+};
+
+export type RetentionSweepTelemetry = {
+  durationMs: number;
+  cpuUserSeconds: number;
+  cpuSystemSeconds: number;
+  rssBytes: number;
+  peakRssBytes: number;
+  heapUsedBytes: number;
+  eventLoopDelayMeanMs: number;
+  eventLoopDelayP50Ms: number;
+  eventLoopDelayP95Ms: number;
+  eventLoopDelayP99Ms: number;
+  expiredSites: number;
+  purgedSites: number;
+  mutationWaitP95Ms: number | null;
+  fdBefore: Availability<number>;
+  fdPeak: Availability<number>;
+  fdAfter: Availability<number>;
+  diskBefore: DiskSnapshot;
+  diskPeak: DiskSnapshot;
+  diskAfter: DiskSnapshot;
+};
+
+export type CliResourceUsage = {
+  cpuUserSeconds: number;
+  cpuSystemSeconds: number;
+  currentRssBytes: number;
+  peakRssBytes: number;
+};
+
+type ReadyMessage = {
+  type: "ready";
+  managementUrl: string;
+  artifactUrl: string;
+  metricsUrl: string;
+};
+type ResultMessage = { type: "result"; requestId: string; result: unknown };
+type FailureMessage = {
+  type: "failure";
+  requestId?: string;
+  stage: string;
+  message: string;
+};
+type ChildMessage = ReadyMessage | ResultMessage | FailureMessage;
+
+export type HarnessCleanup = {
+  childExited: boolean;
+  listenersClosed: boolean;
+  tempRootRemoved: boolean;
+  residueBytes: number;
+};
+
+export type DiskSnapshot = {
+  database: number;
+  wal: number;
+  shm: number;
+  artifacts: number;
+  temporary: number;
+  total: number;
+};
+
+export class PerformanceCleanupError extends AggregateError {
+  public constructor(errors: readonly unknown[]) {
+    super(errors, "Performance harness cleanup failed");
+    this.name = "PerformanceCleanupError";
+  }
+}
+
+export class PerformanceProcessHarness {
+  readonly workspaceRoot: string;
+  readonly tempRoot: string;
+  readonly dataDirectory: string;
+  readonly managementUrl: string;
+  readonly artifactUrl: string;
+  readonly metricsUrl: string;
+  readonly child: ChildProcess;
+  readonly installedCli: InstalledCli;
+  #pending = new Map<
+    string,
+    {
+      resolve(value: unknown): void;
+      reject(error: Error): void;
+      timer: NodeJS.Timeout;
+    }
+  >();
+  #cliChildren = new Set<ChildProcess>();
+  #sampleChildren = new Set<ChildProcess>();
+  #activeSamples = new Set<Promise<void>>();
+  #terminationPromises = new Map<ChildProcess, Promise<void>>();
+  #sampleCleanupErrors: unknown[] = [];
+  #failNextSampleRemoval = false;
+  #closed = false;
+  #closePromise: Promise<HarnessCleanup> | null = null;
+  #ownedPaths = new Set<string>();
+
+  private constructor(input: {
+    workspaceRoot: string;
+    tempRoot: string;
+    dataDirectory: string;
+    managementUrl: string;
+    artifactUrl: string;
+    metricsUrl: string;
+    child: ChildProcess;
+    installedCli: InstalledCli;
+  }) {
+    this.workspaceRoot = input.workspaceRoot;
+    this.tempRoot = input.tempRoot;
+    this.dataDirectory = input.dataDirectory;
+    this.managementUrl = input.managementUrl;
+    this.artifactUrl = input.artifactUrl;
+    this.metricsUrl = input.metricsUrl;
+    this.child = input.child;
+    this.installedCli = input.installedCli;
+    this.#ownedPaths.add(input.dataDirectory);
+    this.#ownedPaths.add(path.join(input.tempRoot, "fixtures"));
+    for (const name of ["packs", "installed-cli", "npm-cache", "npmrc"]) {
+      this.#ownedPaths.add(path.join(input.tempRoot, name));
+    }
+    input.child.on("message", (message: ChildMessage) =>
+      this.#onMessage(message),
+    );
+    input.child.once("exit", () => {
+      for (const pending of this.#pending.values()) {
+        clearTimeout(pending.timer);
+        pending.reject(
+          new Error("Benchmark child exited while IPC was pending"),
+        );
+      }
+      this.#pending.clear();
+    });
+  }
+
+  public static async start(
+    workspaceRoot: string,
+  ): Promise<PerformanceProcessHarness> {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), "page-performance-"));
+    const dataDirectory = path.join(tempRoot, "data");
+    await mkdir(dataDirectory, { recursive: true });
+    const installedCli = await installPackedCli(workspaceRoot, tempRoot);
+    const childPath = path.join(
+      workspaceRoot,
+      "scripts/performance/benchmark-child.ts",
+    );
+    const child = fork(childPath, [], {
+      cwd: workspaceRoot,
+      env: { ...process.env, PERF_DATA_DIR: dataDirectory },
+      execArgv: ["--experimental-strip-types"],
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    try {
+      const ready = await waitForReady(child, 30_000);
+      return new PerformanceProcessHarness({
+        workspaceRoot,
+        tempRoot,
+        dataDirectory,
+        ...ready,
+        child,
+        installedCli,
+      });
+    } catch (error: unknown) {
+      await terminateAndReap(child);
+      await rm(tempRoot, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  public async sample(): Promise<ChildTelemetry> {
+    return (await this.#request("sample", {})) as ChildTelemetry;
+  }
+
+  public async peekMemory(): Promise<{
+    rssBytes: number;
+    heapUsedBytes: number;
+  }> {
+    return (await this.#request("peek", {})) as {
+      rssBytes: number;
+      heapUsedBytes: number;
+    };
+  }
+
+  public async leakFileDescriptorForTest(): Promise<void> {
+    await this.#request("leakFd", {});
+  }
+
+  public failNextSampleRemovalForTest(): void {
+    this.#failNextSampleRemoval = true;
+  }
+
+  #terminate(child: ChildProcess): Promise<void> {
+    const existing = this.#terminationPromises.get(child);
+    if (existing !== undefined) return existing;
+    const termination = terminateAndReap(child);
+    this.#terminationPromises.set(child, termination);
+    return termination;
+  }
+
+  public async runRetentionSweep(
+    siteCount: number,
+  ): Promise<RetentionSweepTelemetry> {
+    const result = (await this.#request("runRetentionSweep", {
+      siteCount,
+    })) as Partial<RetentionSweepTelemetry>;
+    for (const key of [
+      "durationMs",
+      "cpuUserSeconds",
+      "cpuSystemSeconds",
+      "rssBytes",
+      "heapUsedBytes",
+      "eventLoopDelayMeanMs",
+      "eventLoopDelayP50Ms",
+      "eventLoopDelayP95Ms",
+      "eventLoopDelayP99Ms",
+      "expiredSites",
+      "purgedSites",
+    ] as const) {
+      if (
+        typeof result[key] !== "number" ||
+        !Number.isFinite(result[key]) ||
+        result[key] < 0
+      ) {
+        throw new Error(`Retention child returned an invalid ${key}`);
+      }
+    }
+    return result as RetentionSweepTelemetry;
+  }
+
+  public async createRetentionTemplate(input: {
+    siteCount: number;
+    targetDirectory: string;
+    now: string;
+  }): Promise<void> {
+    this.registerOwnedPath(input.targetDirectory);
+    await rm(input.targetDirectory, { recursive: true, force: true });
+    await mkdir(input.targetDirectory, { recursive: true });
+    const child = fork(
+      path.join(
+        this.workspaceRoot,
+        "scripts/performance/retention-template-child.ts",
+      ),
+      [],
+      {
+        cwd: this.workspaceRoot,
+        env: {
+          ...process.env,
+          PERF_DATA_DIR: input.targetDirectory,
+          PERF_FIXED_NOW: input.now,
+          PERF_SITE_COUNT: String(input.siteCount),
+        },
+        execArgv: ["--experimental-strip-types"],
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+      },
+    );
+    this.#cliChildren.add(child);
+    try {
+      await waitForTemplate(child, input.siteCount, 120_000);
+      await this.#terminate(child);
+    } finally {
+      await this.#terminate(child);
+      this.#cliChildren.delete(child);
+    }
+  }
+
+  public async runFreshRetentionSample(input: {
+    templateDirectory: string;
+    siteCount: number;
+    now: string;
+    barrierFile?: string;
+    onSamplerStarted?: (pid: number) => void;
+  }): Promise<RetentionSweepTelemetry> {
+    if (this.#closed) throw new Error("Performance harness is closing");
+    const sampleDirectory = path.join(
+      this.tempRoot,
+      "retention-samples",
+      randomUUID(),
+    );
+    this.registerOwnedPath(path.join(this.tempRoot, "retention-samples"));
+    let completeLifecycle!: () => void;
+    const lifecycle = new Promise<void>((resolve) => {
+      completeLifecycle = resolve;
+    });
+    this.#activeSamples.add(lifecycle);
+    let child: ChildProcess | null = null;
+    let sampler: NodeJS.Timeout | null = null;
+    let samplerTail = Promise.resolve();
+    let operationError: unknown;
+    try {
+      await cp(input.templateDirectory, sampleDirectory, { recursive: true });
+      if (this.#closed) throw new Error("Performance harness is closing");
+      child = fork(
+        path.join(this.workspaceRoot, "scripts/performance/benchmark-child.ts"),
+        [],
+        {
+          cwd: this.workspaceRoot,
+          env: {
+            ...process.env,
+            PERF_DATA_DIR: sampleDirectory,
+            PERF_RETENTION_ONLY: "true",
+            PERF_FIXED_NOW: input.now,
+            ...(input.barrierFile === undefined
+              ? {}
+              : { PERF_RETENTION_BARRIER_FILE: input.barrierFile }),
+          },
+          execArgv: ["--experimental-strip-types"],
+          stdio: ["ignore", "ignore", "inherit", "ipc"],
+        },
+      );
+      this.#sampleChildren.add(child);
+      await waitForReady(child, 30_000);
+      if (child.pid === undefined)
+        throw new Error("Retention child has no pid");
+      const [resourceBefore, diskBefore] = await Promise.all([
+        readProcessResources(child.pid),
+        diskSnapshotFor(sampleDirectory),
+      ]);
+      let peakRssBytes = resourceBefore.rssBytes.available
+        ? resourceBefore.rssBytes.value
+        : 0;
+      let sampledDiskPeak = diskBefore;
+      sampler = setInterval(() => {
+        samplerTail = samplerTail.then(async () => {
+          if (child?.pid === undefined) return;
+          const [resource, disk] = await Promise.all([
+            readProcessResources(child.pid),
+            diskSnapshotFor(sampleDirectory),
+          ]);
+          if (resource.rssBytes.available)
+            peakRssBytes = Math.max(peakRssBytes, resource.rssBytes.value);
+          sampledDiskPeak = maxDiskSnapshot(sampledDiskPeak, disk);
+        });
+      }, 10);
+      input.onSamplerStarted?.(child.pid);
+      const result = await requestChild<
+        Omit<
+          RetentionSweepTelemetry,
+          | "fdBefore"
+          | "fdPeak"
+          | "fdAfter"
+          | "diskBefore"
+          | "diskPeak"
+          | "diskAfter"
+          | "peakRssBytes"
+        >
+      >(child, "runRetentionSweep", { siteCount: input.siteCount }, 120_000);
+      clearInterval(sampler);
+      sampler = null;
+      await samplerTail;
+      const [resourceAfter, diskAfter] = await Promise.all([
+        readProcessResources(child.pid),
+        diskSnapshotFor(sampleDirectory),
+      ]);
+      if (resourceAfter.rssBytes.available)
+        peakRssBytes = Math.max(peakRssBytes, resourceAfter.rssBytes.value);
+      await requestChild(child, "shutdown", {}, 10_000).catch(() => undefined);
+      await this.#terminate(child);
+      return {
+        ...result,
+        peakRssBytes,
+        fdBefore: resourceBefore.openFileDescriptors,
+        fdPeak: maxAvailability(
+          resourceBefore.openFileDescriptors,
+          resourceAfter.openFileDescriptors,
+        ),
+        fdAfter: resourceAfter.openFileDescriptors,
+        diskBefore,
+        diskPeak: maxDiskSnapshot(sampledDiskPeak, diskAfter),
+        diskAfter,
+      };
+    } catch (error: unknown) {
+      operationError = error;
+      throw error;
+    } finally {
+      if (sampler !== null) clearInterval(sampler);
+      const cleanupErrors: unknown[] = [];
+      try {
+        await samplerTail;
+      } catch (error: unknown) {
+        cleanupErrors.push(error);
+      }
+      if (child !== null) {
+        try {
+          await this.#terminate(child);
+        } catch (error: unknown) {
+          cleanupErrors.push(error);
+        }
+        this.#sampleChildren.delete(child);
+      }
+      try {
+        if (this.#failNextSampleRemoval) {
+          this.#failNextSampleRemoval = false;
+          throw new Error("Injected retention sample removal failure");
+        }
+        await rm(sampleDirectory, { recursive: true, force: true });
+      } catch (error: unknown) {
+        cleanupErrors.push(error);
+      }
+      this.#activeSamples.delete(lifecycle);
+      completeLifecycle();
+      if (cleanupErrors.length > 0) {
+        this.#sampleCleanupErrors.push(...cleanupErrors);
+        throw new PerformanceCleanupError(
+          operationError === undefined
+            ? cleanupErrors
+            : [operationError, ...cleanupErrors],
+        );
+      }
+    }
+  }
+
+  public async sampleExternalResources(): Promise<
+    Awaited<ReturnType<typeof readProcessResources>>
+  > {
+    if (this.child.pid === undefined)
+      throw new Error("Benchmark child has no pid");
+    return await readProcessResources(this.child.pid);
+  }
+
+  public async runCli(arguments_: readonly string[]): Promise<{
+    stdout: string;
+    wallDurationMs: number;
+    resources: CliResourceUsage;
+  }> {
+    const started = performance.now();
+    const result = await new Promise<{
+      stdout: string;
+      resources: CliResourceUsage;
+    }>((resolve, reject) => {
+      const cli = fork(
+        path.join(
+          this.workspaceRoot,
+          "scripts/performance/cli-benchmark-child.ts",
+        ),
+        [],
+        {
+          cwd: this.workspaceRoot,
+          env: {
+            ...process.env,
+            NO_COLOR: "1",
+            PERF_CLI_PACKAGE_DIR: this.installedCli.packageDirectory,
+            PERF_CLI_ARGUMENTS: JSON.stringify(arguments_),
+            PERF_CLI_CWD: this.workspaceRoot,
+          },
+          execArgv: ["--experimental-strip-types"],
+          stdio: ["ignore", "ignore", "inherit", "ipc"],
+        },
+      );
+      this.#cliChildren.add(cli);
+      cli.once("error", reject);
+      cli.once("message", (message: unknown) => {
+        if (!isCliResultMessage(message)) return;
+        if (message.result.exitCode === 0) {
+          resolve({
+            stdout: message.result.stdout,
+            resources: {
+              cpuUserSeconds: message.result.cpuUserSeconds,
+              cpuSystemSeconds: message.result.cpuSystemSeconds,
+              currentRssBytes: message.result.currentRssBytes,
+              peakRssBytes: message.result.peakRssBytes,
+            },
+          });
+        } else {
+          reject(
+            new Error(
+              `CLI failed (${message.result.exitCode}): ${(message.result.stderr || message.result.stdout).trim()}`,
+            ),
+          );
+        }
+      });
+      cli.once("exit", (code, signal) => {
+        this.#cliChildren.delete(cli);
+        if (code !== 0)
+          reject(
+            new Error(
+              `CLI benchmark child exited without a successful result (${code ?? signal})`,
+            ),
+          );
+      });
+    });
+    return {
+      stdout: result.stdout,
+      wallDurationMs: performance.now() - started,
+      resources: result.resources,
+    };
+  }
+
+  public async diskSize(): Promise<number> {
+    return await recursiveSize(this.tempRoot);
+  }
+
+  public registerOwnedPath(ownedPath: string): void {
+    const resolved = path.resolve(ownedPath);
+    const relative = path.relative(this.tempRoot, resolved);
+    if (relative.startsWith("..") || path.isAbsolute(relative))
+      throw new Error("Owned benchmark paths must stay inside the temp root");
+    this.#ownedPaths.add(resolved);
+  }
+
+  public async sqliteSizes(): Promise<{
+    sqliteBytes: number;
+    walBytes: number;
+  }> {
+    const databasePath = path.join(this.dataDirectory, "db", "app.sqlite");
+    return {
+      sqliteBytes: await sizeOrZero(databasePath),
+      walBytes:
+        (await sizeOrZero(`${databasePath}-wal`)) +
+        (await sizeOrZero(`${databasePath}-shm`)),
+    };
+  }
+
+  public async diskSnapshot(): Promise<DiskSnapshot> {
+    return await diskSnapshotFor(this.dataDirectory);
+  }
+
+  public close(): Promise<HarnessCleanup> {
+    if (this.#closePromise !== null) return this.#closePromise;
+    const pendingClose = this.#close();
+    this.#closePromise = pendingClose;
+    return pendingClose;
+  }
+
+  async #close(): Promise<HarnessCleanup> {
+    this.#closed = true;
+    const errors: unknown[] = [];
+    await collectCleanupErrors(
+      [...this.#sampleChildren].map((child) => this.#terminate(child)),
+      errors,
+    );
+    await Promise.all([...this.#activeSamples]);
+    await collectCleanupErrors(
+      [...this.#cliChildren].map(async (cli) => {
+        await this.#terminate(cli);
+        this.#cliChildren.delete(cli);
+      }),
+      errors,
+    );
+    let graceful = false;
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      try {
+        await this.#request("shutdown", {}, 10_000);
+        graceful = true;
+      } catch {
+        graceful = false;
+      }
+    }
+    try {
+      await this.#terminate(this.child);
+    } catch (error: unknown) {
+      errors.push(error);
+    }
+    const childExited =
+      this.child.exitCode !== null || this.child.signalCode !== null;
+    for (const ownedPath of this.#ownedPaths) {
+      try {
+        await rm(ownedPath, { recursive: true, force: true });
+      } catch (error: unknown) {
+        errors.push(error);
+      }
+    }
+    let residueBeforeRemoval = 0;
+    try {
+      residueBeforeRemoval = await recursiveSize(this.tempRoot);
+    } catch (error: unknown) {
+      errors.push(error);
+    }
+    try {
+      await rm(this.tempRoot, { recursive: true, force: true });
+    } catch (error: unknown) {
+      errors.push(error);
+    }
+    const tempRootRemoved = !(await exists(this.tempRoot));
+    const outcome = {
+      childExited,
+      listenersClosed: graceful,
+      tempRootRemoved,
+      residueBytes: residueBeforeRemoval,
+    };
+    errors.push(...this.#sampleCleanupErrors);
+    const uniqueErrors = [...new Set(errors)];
+    if (uniqueErrors.length > 0)
+      throw new PerformanceCleanupError(uniqueErrors);
+    return outcome;
+  }
+
+  async #request(
+    type: string,
+    body: object,
+    timeoutMs = 30_000,
+  ): Promise<unknown> {
+    if (this.child.connected !== true)
+      throw new Error("Benchmark child IPC is closed");
+    const requestId = randomUUID();
+    return await new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(requestId);
+        reject(new Error(`${type} IPC timed out`));
+      }, timeoutMs);
+      timer.unref();
+      this.#pending.set(requestId, { resolve, reject, timer });
+      this.child.send({ type, requestId, ...body }, (error) => {
+        if (error !== null) {
+          clearTimeout(timer);
+          this.#pending.delete(requestId);
+          reject(error);
+        }
+      });
+    });
+  }
+
+  #onMessage(message: ChildMessage): void {
+    if (message.type === "ready") return;
+    if (message.type === "failure" && message.requestId === undefined) {
+      for (const pending of this.#pending.values())
+        pending.reject(new Error(`${message.stage}: ${message.message}`));
+      this.#pending.clear();
+      return;
+    }
+    const requestId = message.requestId;
+    if (requestId === undefined) return;
+    const pending = this.#pending.get(requestId);
+    if (pending === undefined) return;
+    clearTimeout(pending.timer);
+    this.#pending.delete(requestId);
+    if (message.type === "failure")
+      pending.reject(new Error(`${message.stage}: ${message.message}`));
+    else pending.resolve(message.result);
+  }
+}
+
+async function waitForReady(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<Omit<ReadyMessage, "type">> {
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => finish(new Error("Benchmark child startup timed out")),
+      timeoutMs,
+    );
+    const onMessage = (message: ChildMessage): void => {
+      if (message.type === "ready") finish(null, message);
+      else if (message.type === "failure")
+        finish(new Error(`${message.stage}: ${message.message}`));
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void =>
+      finish(
+        new Error(`Benchmark child exited before ready (${code ?? signal})`),
+      );
+    const finish = (error: Error | null, message?: ReadyMessage): void => {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      if (error !== null) reject(error);
+      else if (message !== undefined)
+        resolve({
+          managementUrl: message.managementUrl,
+          artifactUrl: message.artifactUrl,
+          metricsUrl: message.metricsUrl,
+        });
+    };
+    child.on("message", onMessage);
+    child.once("exit", onExit);
+  });
+}
+
+async function waitForTemplate(
+  child: ChildProcess,
+  siteCount: number,
+  timeoutMs: number,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => finish(new Error("Retention template child timed out")),
+      timeoutMs,
+    );
+    const onMessage = (message: unknown): void => {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        (message as { type?: unknown }).type === "templateReady" &&
+        (message as { siteCount?: unknown }).siteCount === siteCount
+      )
+        finish(null);
+    };
+    const onExit = (code: number | null): void => {
+      if (code !== 0)
+        finish(new Error(`Retention template child failed (${code})`));
+    };
+    const finish = (error: Error | null): void => {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      if (error === null) resolve();
+      else reject(error);
+    };
+    child.on("message", onMessage);
+    child.on("exit", onExit);
+  });
+}
+
+async function requestChild<T>(
+  child: ChildProcess,
+  type: string,
+  body: object,
+  timeoutMs: number,
+): Promise<T> {
+  const requestId = randomUUID();
+  return await new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => finish(new Error(`${type} IPC timed out`)),
+      timeoutMs,
+    );
+    const onMessage = (message: ChildMessage): void => {
+      if (message.type === "result" && message.requestId === requestId)
+        finish(null, message.result as T);
+      else if (message.type === "failure" && message.requestId === requestId)
+        finish(new Error(`${message.stage}: ${message.message}`));
+    };
+    const onExit = (): void =>
+      finish(new Error(`${type} child exited before replying`));
+    const finish = (error: Error | null, value?: T): void => {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      if (error !== null) reject(error);
+      else resolve(value as T);
+    };
+    child.on("message", onMessage);
+    child.once("exit", onExit);
+    child.send({ type, requestId, ...body }, (error) => {
+      if (error !== null) finish(error);
+    });
+  });
+}
+
+async function terminateAndReap(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  if (await waitExit(child, 5_000)) return;
+  child.kill("SIGKILL");
+  if (!(await waitExit(child, 5_000))) {
+    throw new PerformanceCleanupError([
+      new Error(`Child ${child.pid ?? "unknown"} remained alive after SIGKILL`),
+    ]);
+  }
+}
+
+async function waitExit(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  return await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(false);
+    }, timeoutMs);
+    const onExit = (): void => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once("exit", onExit);
+  });
+}
+
+async function collectCleanupErrors(
+  operations: readonly Promise<void>[],
+  errors: unknown[],
+): Promise<void> {
+  const results = await Promise.allSettled(operations);
+  for (const result of results)
+    if (result.status === "rejected") errors.push(result.reason);
+}
+
+async function sizeOrZero(filePath: string): Promise<number> {
+  try {
+    return (await stat(filePath)).size;
+  } catch (error: unknown) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    )
+      return 0;
+    throw error;
+  }
+}
+
+async function diskSnapshotFor(
+  dataRoot: string,
+  totalRoot = dataRoot,
+): Promise<DiskSnapshot> {
+  const databasePath = path.join(dataRoot, "db", "app.sqlite");
+  const [database, wal, shm, artifacts, temporary, total] = await Promise.all([
+    sizeOrZero(databasePath),
+    sizeOrZero(`${databasePath}-wal`),
+    sizeOrZero(`${databasePath}-shm`),
+    recursiveSize(path.join(dataRoot, "artifacts")),
+    recursiveSize(path.join(dataRoot, "tmp")),
+    recursiveSize(totalRoot),
+  ]);
+  return { database, wal, shm, artifacts, temporary, total };
+}
+
+function maxAvailability(
+  left: Availability<number>,
+  right: Availability<number>,
+): Availability<number> {
+  if (left.available && right.available)
+    return { available: true, value: Math.max(left.value, right.value) };
+  if (left.available) return left;
+  if (right.available) return right;
+  return left;
+}
+
+function maxDiskSnapshot(
+  left: DiskSnapshot,
+  right: DiskSnapshot,
+): DiskSnapshot {
+  return {
+    database: Math.max(left.database, right.database),
+    wal: Math.max(left.wal, right.wal),
+    shm: Math.max(left.shm, right.shm),
+    artifacts: Math.max(left.artifacts, right.artifacts),
+    temporary: Math.max(left.temporary, right.temporary),
+    total: Math.max(left.total, right.total),
+  };
+}
+async function exists(filePath: string): Promise<boolean> {
+  try {
+    await stat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isCliResultMessage(message: unknown): message is {
+  type: "cliResult";
+  result: CliResourceUsage & {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  };
+} {
+  if (typeof message !== "object" || message === null) return false;
+  const candidate = message as { type?: unknown; result?: unknown };
+  if (
+    candidate.type !== "cliResult" ||
+    typeof candidate.result !== "object" ||
+    candidate.result === null
+  )
+    return false;
+  const result = candidate.result as Record<string, unknown>;
+  return (
+    typeof result.exitCode === "number" &&
+    typeof result.stdout === "string" &&
+    typeof result.stderr === "string" &&
+    [
+      result.cpuUserSeconds,
+      result.cpuSystemSeconds,
+      result.currentRssBytes,
+      result.peakRssBytes,
+    ].every((value) => typeof value === "number" && Number.isFinite(value))
+  );
+}

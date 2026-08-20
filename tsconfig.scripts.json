@@ -6,9 +6,11 @@
     "declarationMap": false,
     "noEmit": true,
     "paths": {
+      "@static-html-publishing/cli/*": ["./apps/cli/src/*"],
       "@static-html-publishing/contracts": [
         "./packages/contracts/src/index.ts"
-      ]
+      ],
+      "@static-html-publishing/server/*": ["./apps/server/src/*"]
     },
     "types": ["node"]
   },
