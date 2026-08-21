@@ -17,6 +17,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createDeterministicArchive } from "./build-assets.mjs";
+import { ARCHIVE_ROOTS, SKILL_NAMES } from "./distribution-contract.mjs";
 import {
   parseTarBuffer,
   validateParsedArchive,
@@ -97,11 +98,11 @@ function cliParsedEntries(extraEntries) {
     `${JSON.stringify({ schemaVersion: 1, product: "cli", version: "1.2.3", entries: manifestEntries })}\n`,
   );
   return [
-    { path: "openpage-page-cli", type: "directory", mode: 0o755 },
-    file("openpage-page-cli/manifest.json", manifest),
+    { path: ARCHIVE_ROOTS.cli, type: "directory", mode: 0o755 },
+    file(`${ARCHIVE_ROOTS.cli}/manifest.json`, manifest),
     ...payload.map((entry) => ({
       ...entry,
-      path: `openpage-page-cli/${entry.path}`,
+      path: `${ARCHIVE_ROOTS.cli}/${entry.path}`,
     })),
   ];
 }
@@ -235,7 +236,7 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
   );
   try {
     const source = path.join(temporary, "source");
-    for (const skill of ["openpage-admin", "openpage-publish"]) {
+    for (const skill of SKILL_NAMES) {
       await mkdir(path.join(source, skill), { recursive: true, mode: 0o755 });
       await chmod(path.join(source, skill), 0o755);
       await writeFile(
@@ -246,7 +247,7 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
       await chmod(path.join(source, skill, "SKILL.md"), 0o644);
     }
     const entries = [];
-    for (const skill of ["openpage-admin", "openpage-publish"]) {
+    for (const skill of SKILL_NAMES) {
       const bytes = await readFile(path.join(source, skill, "SKILL.md"));
       entries.push({ path: skill, type: "directory", mode: 0o755 });
       entries.push({
@@ -269,7 +270,7 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
     const archive = path.join(temporary, "skills.tar.gz");
     await createDeterministicArchive({
       sourceDirectory: source,
-      rootName: "openpage-skills",
+      rootName: ARCHIVE_ROOTS.skills,
       outputPath: archive,
       epoch: 0,
     });
@@ -282,9 +283,9 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
 
     const damaged = gzipSync(
       tar([
-        { name: "openpage-skills", type: "5", mode: 0o755 },
+        { name: ARCHIVE_ROOTS.skills, type: "5", mode: 0o755 },
         {
-          name: "openpage-skills/manifest.json",
+          name: `${ARCHIVE_ROOTS.skills}/manifest.json`,
           content: Buffer.from(
             '{"schemaVersion":1,"product":"skills","version":"1.2.3","entries":[]}\n',
           ),

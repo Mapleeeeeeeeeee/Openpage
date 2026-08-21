@@ -9,40 +9,24 @@ import {
   assertSanitizedFatalRecords,
 } from "./assertions.mjs";
 import { run } from "./command.mjs";
+import {
+  assertSmokeState,
+  createSmokeState,
+  DOCKER_SMOKE_OWNERSHIP_LABEL,
+  ownedResourceName,
+  ownershipLabel,
+} from "./smoke-state.mjs";
 
-const OWNERSHIP_LABEL = "io.openpage.docker-smoke.run";
 const CADDY_IMAGE =
   "caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d";
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const runId = `openpage-${process.pid}-${randomBytes(6).toString("hex")}`;
-const project = runId.replaceAll("_", "-");
-const image = `openpage-server-smoke:${runId}`;
 const temporaryRoot = await mkdtemp(path.join(tmpdir(), `${runId}-`));
 const stateFile =
   process.env.OPENPAGE_DOCKER_SMOKE_STATE ??
   path.join(temporaryRoot, "state.json");
-const composeEnv = {
-  OPENPAGE_IMAGE: image,
-  OPENPAGE_RUN_ID: runId,
-  OPENPAGE_MANAGEMENT_PUBLIC_URL: "http://publisher.example.test",
-  OPENPAGE_ARTIFACT_PUBLIC_BASE_URL: "http://pages.example.test",
-  OPENPAGE_MANAGEMENT_BIND: "127.0.0.1",
-  OPENPAGE_MANAGEMENT_PORT: "0",
-  OPENPAGE_ARTIFACT_BIND: "127.0.0.1",
-  OPENPAGE_ARTIFACT_PORT: "0",
-  OPENPAGE_METRICS_BIND: "127.0.0.1",
-  OPENPAGE_METRICS_PORT: "0",
-};
-const state = {
-  schemaVersion: 1,
-  runId,
-  project,
-  image,
-  workspace,
-  composeEnv,
-  extraContainers: [],
-  extraVolumes: [],
-};
+const state = createSmokeState({ runId, workspace });
+const { project, image, composeEnv } = state;
 
 let cleaning = false;
 let prerequisitesVerified = false;
@@ -155,7 +139,7 @@ async function assertRuntimeBoundary(container) {
     "Server root filesystem is writable",
   );
   assert(
-    inspect.Config.Labels?.[OWNERSHIP_LABEL] === runId,
+    inspect.Config.Labels?.[DOCKER_SMOKE_OWNERSHIP_LABEL] === runId,
     "Server ownership label is missing",
   );
   assert(
@@ -386,7 +370,7 @@ async function stopAndRestart(originalContainer, origins, journey) {
 async function caddyJourney(origins, journey) {
   await run("docker", ["pull", CADDY_IMAGE], { echo: true });
   const password = `pw-${randomBytes(8).toString("hex")}`;
-  const hashContainer = `${runId}-caddy-hash`;
+  const hashContainer = ownedResourceName(runId, "caddy-hash");
   state.extraContainers.push(hashContainer);
   await persistState();
   const passwordHash = (
@@ -396,7 +380,7 @@ async function caddyJourney(origins, journey) {
       "--name",
       hashContainer,
       "--label",
-      `${OWNERSHIP_LABEL}=${runId}`,
+      ownershipLabel(runId),
       CADDY_IMAGE,
       "hash-password",
       "--plaintext",
@@ -408,7 +392,7 @@ async function caddyJourney(origins, journey) {
   );
   await persistState();
   assert(passwordHash.startsWith("$2"), "Caddy did not produce a bcrypt hash");
-  const name = `${runId}-caddy`;
+  const name = ownedResourceName(runId, "caddy");
   state.extraContainers.push(name);
   await persistState();
   await run(
@@ -419,7 +403,7 @@ async function caddyJourney(origins, journey) {
       "--name",
       name,
       "--label",
-      `${OWNERSHIP_LABEL}=${runId}`,
+      ownershipLabel(runId),
       "--network",
       `${project}_default`,
       "--publish",
@@ -512,8 +496,8 @@ async function invalidStartupJourney() {
 }
 
 async function invalidContainerCase(caseName, overrides, sensitiveMarkers) {
-  const name = `${runId}-${caseName}`;
-  const volume = `${runId}-${caseName}-data`;
+  const name = ownedResourceName(runId, caseName);
+  const volume = ownedResourceName(runId, `${caseName}-data`);
   state.extraContainers.push(name);
   state.extraVolumes.push(volume);
   await persistState();
@@ -521,7 +505,7 @@ async function invalidContainerCase(caseName, overrides, sensitiveMarkers) {
     "volume",
     "create",
     "--label",
-    `${OWNERSHIP_LABEL}=${runId}`,
+    ownershipLabel(runId),
     volume,
   ]);
   const environment = {
@@ -544,7 +528,7 @@ async function invalidContainerCase(caseName, overrides, sensitiveMarkers) {
     "--name",
     name,
     "--label",
-    `${OWNERSHIP_LABEL}=${runId}`,
+    ownershipLabel(runId),
     "--read-only",
     "--tmpfs",
     "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
@@ -668,6 +652,7 @@ async function compose(args, options = {}) {
 }
 
 async function persistState() {
+  assertSmokeState(state, { workspace });
   const pending = `${stateFile}.pending-${process.pid}`;
   await writeFile(pending, `${JSON.stringify(state)}\n`, { mode: 0o600 });
   await rename(pending, stateFile);

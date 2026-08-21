@@ -5,14 +5,10 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { spawn } from "node:child_process";
+import { ASSET_NAMES } from "./distribution-contract.mjs";
 
 const HOSTS = ["api.github.com", "github.com"];
-const ASSETS = new Set([
-  "checksums.txt",
-  "install-page.sh",
-  "openpage-page-cli.tar.gz",
-  "openpage-skills.tar.gz",
-]);
+const ASSETS = new Set(ASSET_NAMES);
 const MARKER = "# openpage-candidate-origin-harness";
 
 function usage() {

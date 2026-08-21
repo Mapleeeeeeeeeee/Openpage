@@ -1,6 +1,10 @@
 import { readFile, rm } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 import { run } from "./command.mjs";
+import { assertSmokeState, ownershipLabel } from "./smoke-state.mjs";
+
+const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
 const stateFile =
   process.env.OPENPAGE_DOCKER_SMOKE_STATE ?? optionValue("--state-file");
@@ -21,7 +25,7 @@ try {
   throw error;
 }
 
-assertState(state);
+assertSmokeState(state, { workspace });
 for (const container of state.extraContainers) {
   await run("docker", ["rm", "--force", container], {
     allowFailure: true,
@@ -60,7 +64,7 @@ await rm(stateFile, { force: true });
 console.log(`Removed Docker resources owned by ${state.runId}`);
 
 async function assertNoOwnedResources(runId) {
-  const label = `io.openpage.docker-smoke.run=${runId}`;
+  const label = ownershipLabel(runId);
   const checks = [
     ["container", ["ps", "--all", "--quiet", "--filter", `label=${label}`]],
     ["network", ["network", "ls", "--quiet", "--filter", `label=${label}`]],
@@ -73,34 +77,6 @@ async function assertNoOwnedResources(runId) {
         `Cleanup left an owned Docker ${kind}: ${result.stdout.trim()}`,
       );
     }
-  }
-}
-
-function assertState(value) {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !/^[a-z0-9][a-z0-9_-]{7,80}$/.test(value.runId) ||
-    typeof value.project !== "string" ||
-    typeof value.image !== "string" ||
-    typeof value.workspace !== "string" ||
-    typeof value.composeEnv !== "object" ||
-    !Array.isArray(value.extraContainers) ||
-    !Array.isArray(value.extraVolumes)
-  ) {
-    throw new Error("Docker smoke state file is invalid");
-  }
-  if (
-    value.project !== value.runId ||
-    value.image !== `openpage-server-smoke:${value.runId}` ||
-    value.composeEnv.OPENPAGE_RUN_ID !== value.runId ||
-    value.composeEnv.OPENPAGE_IMAGE !== value.image ||
-    !value.extraContainers.every((name) =>
-      name.startsWith(`${value.runId}-`),
-    ) ||
-    !value.extraVolumes.every((name) => name.startsWith(`${value.runId}-`))
-  ) {
-    throw new Error("Docker smoke state ownership identity is inconsistent");
   }
 }
 

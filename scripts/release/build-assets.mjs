@@ -25,16 +25,18 @@ import {
   serializeArchiveManifest,
 } from "./archive-manifest.mjs";
 import { verifyArchive } from "./archive-policy.mjs";
+import {
+  ARCHIVE_ASSETS,
+  ARCHIVE_ROOTS,
+  ASSET_NAMES,
+  CHECKSUMS_ASSET,
+  CHECKSUM_TARGETS,
+  INSTALLER_ASSET,
+  SKILL_NAMES,
+} from "./distribution-contract.mjs";
 import { verifyVersions } from "./verify-versions.mjs";
 
 const execFileAsync = promisify(execFile);
-export const ASSET_NAMES = Object.freeze([
-  "openpage-page-cli.tar.gz",
-  "openpage-skills.tar.gz",
-  "install-page.sh",
-  "checksums.txt",
-]);
-const CHECKSUM_TARGETS = ASSET_NAMES.slice(0, 3).sort();
 const REMOVED_METADATA = new Set([
   ".bin",
   "pnpm-lock.yaml",
@@ -239,7 +241,7 @@ async function buildCli({
   epoch,
   pnpmCommand,
 }) {
-  const root = path.join(temporaryDirectory, "openpage-page-cli");
+  const root = path.join(temporaryDirectory, ARCHIVE_ROOTS.cli);
   const packageDirectory = path.join(root, "package");
   await mkdir(root, { recursive: true, mode: 0o755 });
   await execFileAsync(
@@ -273,10 +275,10 @@ async function buildCli({
       `Deployed page --version mismatch: ${JSON.stringify(stdout.trim())}`,
     );
   await addManifest(root, "cli", version);
-  const outputPath = path.join(outputDirectory, ASSET_NAMES[0]);
+  const outputPath = path.join(outputDirectory, ARCHIVE_ASSETS.cli);
   await createDeterministicArchive({
     sourceDirectory: root,
-    rootName: "openpage-page-cli",
+    rootName: ARCHIVE_ROOTS.cli,
     outputPath,
     epoch,
   });
@@ -290,9 +292,9 @@ async function buildSkills({
   version,
   epoch,
 }) {
-  const root = path.join(temporaryDirectory, "openpage-skills");
+  const root = path.join(temporaryDirectory, ARCHIVE_ROOTS.skills);
   await mkdir(root, { recursive: true, mode: 0o755 });
-  for (const name of ["openpage-admin", "openpage-publish"]) {
+  for (const name of SKILL_NAMES) {
     await cp(
       path.join(workspaceDirectory, "skills", name),
       path.join(root, name),
@@ -301,10 +303,10 @@ async function buildSkills({
   }
   await normalizeTree(root, new Set());
   await addManifest(root, "skills", version);
-  const outputPath = path.join(outputDirectory, ASSET_NAMES[1]);
+  const outputPath = path.join(outputDirectory, ARCHIVE_ASSETS.skills);
   await createDeterministicArchive({
     sourceDirectory: root,
-    rootName: "openpage-skills",
+    rootName: ARCHIVE_ROOTS.skills,
     outputPath,
     epoch,
   });
@@ -345,16 +347,16 @@ export async function buildReleaseAssets({
       epoch,
     });
     const installerSource = path.join(workspaceDirectory, "install-page.sh");
-    await cp(installerSource, path.join(outputDirectory, "install-page.sh"), {
+    await cp(installerSource, path.join(outputDirectory, INSTALLER_ASSET), {
       force: false,
       errorOnExist: true,
     });
-    await chmod(path.join(outputDirectory, "install-page.sh"), 0o755);
+    await chmod(path.join(outputDirectory, INSTALLER_ASSET), 0o755);
     const rows = [];
     for (const name of CHECKSUM_TARGETS)
       rows.push(`${await sha256(path.join(outputDirectory, name))}  ${name}`);
     await writeFile(
-      path.join(outputDirectory, "checksums.txt"),
+      path.join(outputDirectory, CHECKSUMS_ASSET),
       `${rows.join("\n")}\n`,
       { mode: 0o644 },
     );

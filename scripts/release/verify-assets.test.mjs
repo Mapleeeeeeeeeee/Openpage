@@ -1,25 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  ARCHIVE_ASSETS,
+  CHECKSUM_TARGETS,
+  INSTALLER_ASSET,
+} from "./distribution-contract.mjs";
 import { parseChecksums } from "./verify-assets.mjs";
 
 const hash = "a".repeat(64);
 const valid =
-  [
-    `${hash}  install-page.sh`,
-    `${hash}  openpage-page-cli.tar.gz`,
-    `${hash}  openpage-skills.tar.gz`,
-  ].join("\n") + "\n";
+  CHECKSUM_TARGETS.map((name) => `${hash}  ${name}`).join("\n") + "\n";
 
 test("checksum contract accepts exactly the three sorted fixed assets", () => {
-  assert.deepEqual(
-    [...parseChecksums(valid).keys()],
-    ["install-page.sh", "openpage-page-cli.tar.gz", "openpage-skills.tar.gz"],
-  );
+  assert.deepEqual([...parseChecksums(valid).keys()], CHECKSUM_TARGETS);
 });
 
 test("checksum contract rejects ambiguous or incomplete rows", () => {
   assert.throws(
-    () => parseChecksums(valid.replace("  install", " install")),
+    () =>
+      parseChecksums(
+        valid.replace(`  ${INSTALLER_ASSET}`, ` ${INSTALLER_ASSET}`),
+      ),
     /Invalid checksum row/u,
   );
   assert.throws(
@@ -28,19 +29,19 @@ test("checksum contract rejects ambiguous or incomplete rows", () => {
   );
   assert.throws(
     () =>
-      parseChecksums(valid.replace("openpage-skills.tar.gz", "unknown.tar.gz")),
+      parseChecksums(valid.replace(ARCHIVE_ASSETS.skills, "unknown.tar.gz")),
     /Unknown checksum asset/u,
   );
   assert.throws(
     () => parseChecksums(valid.split("\n").slice(0, 2).join("\n") + "\n"),
-    /exactly three/u,
+    new RegExp(`exactly ${CHECKSUM_TARGETS.length}`, "u"),
   );
   assert.throws(
     () =>
       parseChecksums(
         valid.replace(
-          `${hash}  openpage-skills.tar.gz`,
-          `${hash}  install-page.sh`,
+          `${hash}  ${ARCHIVE_ASSETS.skills}`,
+          `${hash}  ${INSTALLER_ASSET}`,
         ),
       ),
     /Duplicate checksum/u,

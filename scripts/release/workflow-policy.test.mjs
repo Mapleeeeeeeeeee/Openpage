@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { ASSET_NAMES, SKILL_NAMES } from "./distribution-contract.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const pinnedAction =
@@ -67,7 +68,7 @@ export function assertReleasePolicy(source) {
   assert.match(publish, /release already exists|already exists; refusing/);
   assert.match(publish, /-F draft=true/);
   assert.match(publish, /-F draft=false/);
-  const checksum = publish.indexOf("sha256sum -c checksums.txt");
+  const checksum = publish.indexOf('sha256sum -c "$checksums_asset"');
   const createDraft = publish.indexOf("-F draft=true");
   assert.ok(checksum >= 0 && checksum < createDraft);
   assert.match(
@@ -84,7 +85,30 @@ export function assertReleasePolicy(source) {
     publish,
     /--method DELETE "repos\/\$REPOSITORY\/releases\/\$RELEASE_ID"/,
   );
-  assert.match(source, /matrix:\n        os: \[ubuntu-latest, macos-latest\]/);
+  assert.match(source, /matrix:\n        os: \[ubuntu-latest, macos-14\]/);
+  const installSmoke = jobSource(source, "install-smoke");
+  assert.match(
+    installSmoke,
+    /install-page\.sh" --uninstall[\s\\]*\n\s+--prefix .* --skills all --non-interactive/,
+  );
+  assert.match(installSmoke, /test ! -e "\$page" && test ! -L "\$page"/);
+  for (const target of [".codex", ".claude"]) {
+    for (const skill of SKILL_NAMES) {
+      assert.match(
+        installSmoke,
+        new RegExp(
+          `test ! -e "\\$work/home/${target.replace(".", "\\.")}/skills/${skill}"`,
+        ),
+      );
+    }
+  }
+  assert.match(installSmoke, /config_before=.*shasum -a 256 "\$config"/);
+  assert.match(installSmoke, /shasum -a 256 "\$config"[^\n]+"\$config_before"/);
+  assert.match(installSmoke, /foreign_before=.*shasum -a 256 .*foreign-client/);
+  assert.match(
+    installSmoke,
+    /shasum -a 256 "\$work\/prefix with spaces\/bin\/foreign-client"[^\n]+"\$foreign_before"/,
+  );
   assert.match(source, /github-origin-harness\.mjs/);
   const upgrade = jobSource(source, "upgrade-smoke");
   assert.match(upgrade, /workflow-bootstrap-upgrade-smoke\.sh/);
@@ -104,19 +128,20 @@ export function assertReleasePolicy(source) {
   );
   assert.match(upgrade, /upgrade-prefix\/bin\/page" --version.*RELEASE_TAG#v/);
   assert.match(source, /steps\.previous\.outputs\.tag/);
-  assert.match(source, /printf x >> .*openpage-page-cli\.tar\.gz/);
-  const expectedAssets = [
-    "checksums.txt",
-    "install-page.sh",
-    "openpage-page-cli.tar.gz",
-    "openpage-skills.tar.gz",
-  ];
-  const uploadedAssets = [
-    ...publish.matchAll(/release-assets\/([A-Za-z0-9._-]+)/gu),
-  ].map((match) => match[1]);
-  assert.deepEqual([...new Set(uploadedAssets)].sort(), expectedAssets);
-  for (const asset of expectedAssets) {
-    assert.match(publish, new RegExp(asset.replaceAll(".", "\\.")));
+  assert.match(source, /\.distribution\.archiveAssets\.cli/);
+  assert.match(
+    source,
+    /\.distribution\.assetNames\[\][^\n]*release-metadata\/release-assets\.txt/,
+  );
+  assert.match(publish, /done < release-metadata\/release-assets\.txt/);
+  assert.match(publish, /gh release upload[^\n]+"\$@"/);
+  assert.doesNotMatch(publish, /release-assets\/[A-Za-z0-9._-]+/);
+  for (const asset of ASSET_NAMES) {
+    assert.doesNotMatch(
+      publish,
+      new RegExp(asset.replaceAll(".", "\\.")),
+      `publish must consume the verified allowlist instead of spelling ${asset}`,
+    );
   }
   assertCheckoutDoesNotPersistCredentials(source);
   assertPinnedActions(source);
@@ -190,18 +215,40 @@ test("policy rejects an extra uploaded release asset", async () => {
     path.join(root, ".github/workflows/release.yml"),
     "utf8",
   );
-  const marker = "            release-assets/checksums.txt\n";
-  const offset = source.lastIndexOf(marker);
-  assert.notEqual(offset, -1);
-  const mutation = [
-    source.slice(0, offset),
-    marker.trimEnd(),
-    " ",
-    String.fromCharCode(92),
-    "\n            release-assets/extra.tar.gz\n",
-    source.slice(offset + marker.length),
-  ].join("");
+  const marker = '            set -- "$@" "release-assets/$asset"\n';
+  assert.match(source, new RegExp(marker.replaceAll("$", "\\$")));
+  const mutation = source.replace(
+    marker,
+    `${marker}            set -- "$@" "release-assets/extra.tar.gz"\n`,
+  );
   assert.throws(() => assertReleasePolicy(mutation));
+});
+
+test("policy rejects a floating macOS runner or incomplete candidate uninstall smoke", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  for (const [required, replacement] of [
+    ["macos-14", "macos-latest"],
+    ["--uninstall", "--help"],
+    ['test ! -e "$page" && test ! -L "$page"', 'test -n "$page"'],
+    [
+      'test ! -e "$work/home/.codex/skills/openpage-publish"',
+      'test -n "$work/home/.codex/skills/openpage-publish"',
+    ],
+    ["config_before=$(shasum", "config_before=$(printf"],
+    ["foreign_before=$(shasum", "foreign_before=$(printf"],
+  ]) {
+    assert.notEqual(
+      source.indexOf(required),
+      -1,
+      `missing fixture: ${required}`,
+    );
+    assert.throws(() =>
+      assertReleasePolicy(source.replace(required, replacement)),
+    );
+  }
 });
 
 test("policy rejects persisted checkout credentials", async () => {
@@ -232,7 +279,10 @@ test("policy rejects publishing before checksum verification", async () => {
   );
   assert.throws(() =>
     assertReleasePolicy(
-      source.replace("sha256sum -c checksums.txt", "printf 'unchecked\\n'"),
+      source.replace(
+        'sha256sum -c "$checksums_asset"',
+        "printf 'unchecked\\n'",
+      ),
     ),
   );
 });

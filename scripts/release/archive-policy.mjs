@@ -13,6 +13,7 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
+import { ARCHIVE_ROOTS, SKILL_NAMES } from "./distribution-contract.mjs";
 
 const LIMITS = Object.freeze({
   compressedBytes: 128 * 1024 * 1024,
@@ -21,10 +22,6 @@ const LIMITS = Object.freeze({
   entries: 50_000,
   pathBytes: 4096,
   pathSegmentBytes: 255,
-});
-const ROOTS = Object.freeze({
-  cli: "openpage-page-cli",
-  skills: "openpage-skills",
 });
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -318,12 +315,12 @@ function validateManifestEntry(entry, previousPath) {
 
 function validateProductPath(product, entry) {
   if (product === "skills") {
-    const allowed = new Map([
-      ["openpage-admin", "directory"],
-      ["openpage-admin/SKILL.md", "file"],
-      ["openpage-publish", "directory"],
-      ["openpage-publish/SKILL.md", "file"],
-    ]);
+    const allowed = new Map(
+      SKILL_NAMES.flatMap((name) => [
+        [name, "directory"],
+        [`${name}/SKILL.md`, "file"],
+      ]),
+    );
     if (
       allowed.get(entry.path) !== entry.type ||
       entry.mode !== (entry.type === "directory" ? 0o755 : 0o644)
@@ -392,7 +389,7 @@ function resolveSymlink(entry, entriesByPath, visiting) {
 }
 
 export function validateParsedArchive(entries, product) {
-  const root = ROOTS[product];
+  const root = ARCHIVE_ROOTS[product];
   if (root === undefined) fail(`unknown product: ${product}`);
   for (let index = 1; index < entries.length; index += 1) {
     if (
@@ -593,7 +590,7 @@ export async function validateExtractedArchive({
   manifest,
   manifestIdentity,
 }) {
-  const root = ROOTS[product];
+  const root = ARCHIVE_ROOTS[product];
   const rootPath = path.join(extractTo, root);
   const rootRealPath = await realpath(rootPath);
   const expected = new Map([

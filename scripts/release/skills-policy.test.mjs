@@ -3,13 +3,14 @@ import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SKILL_NAMES } from "./distribution-contract.mjs";
 
 const repositoryRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
 );
 const skillsRoot = path.join(repositoryRoot, "skills");
-const expectedSkills = ["openpage-admin", "openpage-publish"];
+const expectedSkills = SKILL_NAMES;
 
 async function readSkill(name) {
   return readFile(path.join(skillsRoot, name, "SKILL.md"), "utf8");

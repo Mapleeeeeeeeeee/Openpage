@@ -21,6 +21,7 @@ trap cleanup EXIT HUP INT TERM
 
 awk '/^__OPENPAGE_RUNTIME_BEGIN__$/{emit=1;next}/^__OPENPAGE_RUNTIME_END__$/{emit=0}emit' "$0" > "$installer_tmp/runtime.mjs"
 awk '/^__OPENPAGE_ARCHIVE_POLICY_BEGIN__$/{emit=1;next}/^__OPENPAGE_ARCHIVE_POLICY_END__$/{emit=0}emit' "$0" > "$installer_tmp/archive-policy.mjs"
+awk '/^__OPENPAGE_DISTRIBUTION_CONTRACT_BEGIN__$/{emit=1;next}/^__OPENPAGE_DISTRIBUTION_CONTRACT_END__$/{emit=0}emit' "$0" > "$installer_tmp/distribution-contract.mjs"
 
 OPENPAGE_INSTALLER_TEMP="$installer_tmp" exec node "$installer_tmp/runtime.mjs" "$@"
 exit 1
@@ -56,10 +57,16 @@ const INSTALLER_VERSION = "0.1.0";
 const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
 const API_ORIGIN = "https://api.github.com";
 const DOWNLOAD_ORIGIN = "https://github.com/Mapleeeeeeeeeee/Openpage";
-const ASSETS = ["install-page.sh", "openpage-page-cli.tar.gz", "openpage-skills.tar.gz"];
+const DISTRIBUTION_CONTRACT = {"archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"]};
+const ASSETS = DISTRIBUTION_CONTRACT.checksumTargets;
+const CLI_ASSET = DISTRIBUTION_CONTRACT.archiveAssets.cli;
+const SKILLS_ASSET = DISTRIBUTION_CONTRACT.archiveAssets.skills;
+const CHECKSUMS_ASSET = DISTRIBUTION_CONTRACT.checksumsAsset;
+const CLI_ARCHIVE_ROOT = DISTRIBUTION_CONTRACT.archiveRoots.cli;
+const SKILLS_ARCHIVE_ROOT = DISTRIBUTION_CONTRACT.archiveRoots.skills;
 const PHASES = ["prepared", "payload-installed", "links-switched", "state-written", "side-effects-written", "committed"];
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
-const SKILL_NAMES = ["openpage-publish", "openpage-admin"];
+const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
 
 function fail(message) {
   throw new Error(message);
@@ -144,15 +151,15 @@ function sha256(file) {
 }
 
 function parseChecksums(text) {
-  const rows = text.endsWith("\n") ? text.slice(0, -1).split("\n") : fail("checksums.txt must end with a newline");
-  if (rows.length !== ASSETS.length) fail("checksums.txt must contain exactly three rows");
+  const rows = text.endsWith("\n") ? text.slice(0, -1).split("\n") : fail(`${CHECKSUMS_ASSET} must end with a newline`);
+  if (rows.length !== ASSETS.length) fail(`${CHECKSUMS_ASSET} must contain exactly ${ASSETS.length} rows`);
   const checksums = new Map();
   for (const row of rows) {
     const match = /^([0-9a-f]{64})  ([A-Za-z0-9.-]+)$/.exec(row);
-    if (!match || !ASSETS.includes(match[2]) || checksums.has(match[2])) fail("checksums.txt has an invalid, duplicate, or unknown row");
+    if (!match || !ASSETS.includes(match[2]) || checksums.has(match[2])) fail(`${CHECKSUMS_ASSET} has an invalid, duplicate, or unknown row`);
     checksums.set(match[2], match[1]);
   }
-  for (const asset of ASSETS) if (!checksums.has(asset)) fail(`checksums.txt is missing ${asset}`);
+  for (const asset of ASSETS) if (!checksums.has(asset)) fail(`${CHECKSUMS_ASSET} is missing ${asset}`);
   return checksums;
 }
 
@@ -173,6 +180,14 @@ function writeAtomic(file, value, mode = 0o600) {
 function fsyncDirectory(directory) {
   const descriptor = openSync(directory, "r");
   try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
+}
+
+function renameDurable(source, destination) {
+  renameSync(source, destination);
+  const sourceParent = path.dirname(source);
+  const destinationParent = path.dirname(destination);
+  fsyncDirectory(sourceParent);
+  if (destinationParent !== sourceParent) fsyncDirectory(destinationParent);
 }
 
 function readJson(file) {
@@ -312,8 +327,9 @@ function beginTransaction(paths, operation) {
 
 function saveJournal(transaction, phase) {
   if (!PHASES.includes(phase)) fail(`invalid transaction phase: ${phase}`);
-  transaction.journal.phase = phase;
-  writeAtomic(path.join(transaction.directory, "journal.json"), `${JSON.stringify(transaction.journal)}\n`);
+  const journal = { ...transaction.journal, phase };
+  writeAtomic(path.join(transaction.directory, "journal.json"), `${JSON.stringify(journal)}\n`);
+  transaction.journal = journal;
 }
 
 function recover(paths) {
@@ -343,7 +359,7 @@ function rollbackTransaction(paths, transaction) {
         assertOwnedSkillTarget(change.target, skillName);
         rmSync(change.target, { recursive: true });
       }
-      renameSync(change.backup, change.target);
+      renameDurable(change.backup, change.target);
     } else if (change.created && existsSync(change.target)) {
       assertOwnedSkillTarget(change.target, path.basename(change.target));
       rmSync(change.target, { recursive: true });
@@ -351,13 +367,13 @@ function rollbackTransaction(paths, transaction) {
   }
   if (transaction.journal.quarantine) {
     if (transaction.journal.quarantine !== path.join(paths.control, `payload-${transaction.journal.id}`)) fail("transaction quarantine path is invalid");
-    if (existsSync(transaction.journal.quarantine) && !existsSync(paths.payload)) renameSync(transaction.journal.quarantine, paths.payload);
+    if (existsSync(transaction.journal.quarantine) && !existsSync(paths.payload)) renameDurable(transaction.journal.quarantine, paths.payload);
   }
   if (transaction.journal.config) {
-    const rollbackCli = transaction.journal.operation === "uninstall"
-      ? path.join(paths.payload, "current", "package", "dist", "main.js")
-      : path.join(paths.payload, "current", "package", "dist", "main.js");
-    restoreConfig(transaction.journal.config, rollbackCli);
+    restoreConfig(
+      transaction.journal.config,
+      path.join(paths.payload, "current", "package", "dist", "main.js"),
+    );
   }
   restoreCaptured(paths.state, transaction.journal.previous.state);
   restoreCaptured(paths.current, transaction.journal.previous.current);
@@ -405,6 +421,11 @@ function cleanupCommitted(paths, transaction) {
       rmSync(transaction.journal.quarantine, { recursive: true });
     }
   }
+  if (transaction.journal.operation === "install") {
+    const currentVersion = transaction.journal.currentVersion;
+    if (typeof currentVersion !== "string" || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(currentVersion)) fail("committed install journal is missing its current version");
+    pruneVersions(paths, currentVersion);
+  }
   rmSync(paths.active, { force: true });
   rmSync(transaction.directory, { recursive: true, force: true });
 }
@@ -440,11 +461,11 @@ function resolveLatestTag(temp) {
 
 function downloadAssets(tag, skills, temp) {
   const base = `${DOWNLOAD_ORIGIN}/releases/download/${tag}`;
-  const checksumFile = path.join(temp, "checksums.txt");
-  curlTo(`${base}/checksums.txt`, checksumFile);
+  const checksumFile = path.join(temp, CHECKSUMS_ASSET);
+  curlTo(`${base}/${CHECKSUMS_ASSET}`, checksumFile);
   const checksums = parseChecksums(readFileSync(checksumFile, "utf8"));
-  const names = ["openpage-page-cli.tar.gz"];
-  if (skills !== "none") names.push("openpage-skills.tar.gz");
+  const names = [CLI_ASSET];
+  if (skills !== "none") names.push(SKILLS_ASSET);
   const result = { checksums };
   for (const name of names) {
     const destination = path.join(temp, name);
@@ -573,17 +594,17 @@ function installSkills(extractedRoot, selection, version, assetHash, transaction
       const source = path.join(extractedRoot, name);
       const target = path.join(root, name);
       const staged = path.join(root, `.${name}.new-${transaction.journal.id}`);
-      const change = { target, staged, backup: null, created: !existsSync(target) };
+      const change = { target, staged, backup: null, created: lstatMaybe(target) === undefined };
       transaction.journal.skillChanges.push(change);
       saveJournal(transaction, transaction.journal.phase);
       copyTree(source, staged);
       writeAtomic(path.join(staged, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, skill: name, version, assetSha256: assetHash, skillFileSha256: sha256(path.join(staged, "SKILL.md")) })}\n`);
-      if (existsSync(target)) {
+      if (lstatMaybe(target)) {
         change.backup = path.join(root, `.${name}.backup-${transaction.journal.id}`);
         saveJournal(transaction, transaction.journal.phase);
-        renameSync(target, change.backup);
+        renameDurable(target, change.backup);
       }
-      renameSync(staged, target);
+      renameDurable(staged, target);
       assertOwnedSkillTarget(target, name);
     }
   }
@@ -592,7 +613,7 @@ function installSkills(extractedRoot, selection, version, assetHash, transaction
 function assertSelectedSkillTargets(selection) {
   for (const root of skillRoots(selection)) for (const name of SKILL_NAMES) {
     const target = path.join(root, name);
-    if (existsSync(target)) assertOwnedSkillTarget(target, name);
+    if (lstatMaybe(target)) assertOwnedSkillTarget(target, name);
   }
 }
 
@@ -615,16 +636,16 @@ function uninstallSkills(selection, transaction) {
   const roots = skillRoots(selection);
   for (const root of roots) for (const name of SKILL_NAMES) {
     const target = path.join(root, name);
-    if (existsSync(target)) assertOwnedSkillTarget(target, name);
+    if (lstatMaybe(target)) assertOwnedSkillTarget(target, name);
   }
   for (const root of roots) for (const name of SKILL_NAMES) {
     const target = path.join(root, name);
-    if (!existsSync(target)) continue;
+    if (!lstatMaybe(target)) continue;
     assertOwnedSkillTarget(target, name);
     const backup = path.join(root, `.${name}.backup-${transaction.journal.id}`);
     transaction.journal.skillChanges.push({ target, staged: null, backup, created: false });
     saveJournal(transaction, transaction.journal.phase);
-    renameSync(target, backup);
+    renameDurable(target, backup);
   }
 }
 
@@ -669,8 +690,8 @@ function installUnlocked(options, paths, temp) {
   const version = tag.slice(1);
   const assets = downloadAssets(tag, options.skills, temp);
   const cliExtract = path.join(temp, "cli");
-  validateArchive(assets["openpage-page-cli.tar.gz"], "cli", cliExtract, temp);
-  const cliRoot = path.join(cliExtract, "openpage-page-cli");
+  validateArchive(assets[CLI_ASSET], "cli", cliExtract, temp);
+  const cliRoot = path.join(cliExtract, CLI_ARCHIVE_ROOT);
   const manifest = readJson(path.join(cliRoot, "manifest.json"));
   if (manifest.version !== version) fail(`CLI archive version ${manifest.version} does not match ${version}`);
   const stagedCli = cliPath(cliRoot);
@@ -680,8 +701,8 @@ function installUnlocked(options, paths, temp) {
   let skillsRoot;
   if (options.skills !== "none") {
     const skillsExtract = path.join(temp, "skills");
-    validateArchive(assets["openpage-skills.tar.gz"], "skills", skillsExtract, temp);
-    skillsRoot = path.join(skillsExtract, "openpage-skills");
+    validateArchive(assets[SKILLS_ASSET], "skills", skillsExtract, temp);
+    skillsRoot = path.join(skillsExtract, SKILLS_ARCHIVE_ROOT);
     const skillsManifest = readJson(path.join(skillsRoot, "manifest.json"));
     if (skillsManifest.version !== version) fail("Skills archive version does not match the release");
     for (const name of SKILL_NAMES) if (!existsSync(path.join(skillsRoot, name, "SKILL.md"))) fail(`Skills archive is missing ${name}`);
@@ -691,7 +712,7 @@ function installUnlocked(options, paths, temp) {
   } else if (lstatMaybe(paths.payload) || lstatMaybe(paths.launcher)) fail("foreign path occupies an Openpage install target");
   const targetVersion = path.join(paths.versions, version);
   if (existsSync(targetVersion)) {
-    assertInstalledVersion(targetVersion, cliRoot, manifest, version, assets.checksums.get("openpage-page-cli.tar.gz"));
+    assertInstalledVersion(targetVersion, cliRoot, manifest, version, assets.checksums.get(CLI_ASSET));
   }
   assertSelectedSkillTargets(options.skills);
   const transaction = beginTransaction(paths, "install");
@@ -703,24 +724,23 @@ function installUnlocked(options, paths, temp) {
       transaction.journal.createdVersion = targetVersion;
       saveJournal(transaction, transaction.journal.phase);
       copyTree(cliRoot, stagedVersion);
-      writeAtomic(path.join(stagedVersion, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, version, assetSha256: assets.checksums.get("openpage-page-cli.tar.gz"), manifestSha256: sha256(path.join(stagedVersion, "manifest.json")), transactionId: transaction.journal.id })}\n`);
-      renameSync(stagedVersion, targetVersion);
+      writeAtomic(path.join(stagedVersion, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, version, assetSha256: assets.checksums.get(CLI_ASSET), manifestSha256: sha256(path.join(stagedVersion, "manifest.json")), transactionId: transaction.journal.id })}\n`);
+      renameDurable(stagedVersion, targetVersion);
     }
     saveJournal(transaction, "payload-installed");
     const nextCurrent = `${paths.current}.next-${transaction.journal.id}`;
     symlinkSync(`versions/${version}`, nextCurrent);
-    renameSync(nextCurrent, paths.current);
+    renameDurable(nextCurrent, paths.current);
     mkdirSync(path.dirname(paths.launcher), { recursive: true, mode: 0o755 });
     if (!assertLauncher(paths)) {
       const nextLauncher = `${paths.launcher}.next-${transaction.journal.id}`;
       symlinkSync(LINK_TARGET, nextLauncher);
-      renameSync(nextLauncher, paths.launcher);
+      renameDurable(nextLauncher, paths.launcher);
     }
     saveJournal(transaction, "links-switched");
-    writeAtomic(paths.state, `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: paths.prefix, currentVersion: version, cliAssetSha256: assets.checksums.get("openpage-page-cli.tar.gz"), installerVersion: INSTALLER_VERSION })}\n`);
+    writeAtomic(paths.state, `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: paths.prefix, currentVersion: version, cliAssetSha256: assets.checksums.get(CLI_ASSET), installerVersion: INSTALLER_VERSION })}\n`);
     saveJournal(transaction, "state-written");
-    transaction.journal.rollbackCli = cliPath(targetVersion);
-    if (skillsRoot) installSkills(skillsRoot, options.skills, version, assets.checksums.get("openpage-skills.tar.gz"), transaction);
+    if (skillsRoot) installSkills(skillsRoot, options.skills, version, assets.checksums.get(SKILLS_ASSET), transaction);
     if (normalizedApiUrl !== undefined) {
       const before = currentStoredConfig(stagedCli);
       transaction.journal.config = { before, after: normalizedApiUrl };
@@ -730,13 +750,13 @@ function installUnlocked(options, paths, temp) {
     }
     saveJournal(transaction, "side-effects-written");
     if (executeCli(cliPath(targetVersion), ["--version"]).trim() !== version) fail("installed page verification failed");
+    transaction.journal.currentVersion = version;
     saveJournal(transaction, "committed");
     cleanupCommitted(paths, transaction);
-    pruneVersions(paths, version);
     process.stdout.write(`Openpage page ${version} installed at ${paths.launcher}\n`);
     if (!(process.env.PATH ?? "").split(path.delimiter).includes(path.dirname(paths.launcher))) process.stdout.write(`Add ${path.dirname(paths.launcher)} to PATH.\n`);
   } catch (error) {
-    rollbackTransaction(paths, transaction);
+    if (transaction.journal.phase !== "committed") rollbackTransaction(paths, transaction);
     throw error;
   }
 }
@@ -773,7 +793,6 @@ function uninstallUnlocked(options, paths) {
   assertSelectedSkillTargets(options.skills);
   const transaction = beginTransaction(paths, "uninstall");
   try {
-    transaction.journal.rollbackCli = currentCli;
     if (options.purgeConfig) {
       const before = currentStoredConfig(currentCli);
       transaction.journal.config = { before, after: null };
@@ -784,18 +803,20 @@ function uninstallUnlocked(options, paths) {
     const quarantine = path.join(paths.control, `payload-${transaction.journal.id}`);
     transaction.journal.quarantine = quarantine;
     saveJournal(transaction, transaction.journal.phase);
-    renameSync(paths.payload, quarantine);
+    renameDurable(paths.payload, quarantine);
     const launcherBackup = path.join(transaction.directory, "page-link");
     transaction.journal.launcherBackup = launcherBackup;
     saveJournal(transaction, transaction.journal.phase);
-    renameSync(paths.launcher, launcherBackup);
+    renameDurable(paths.launcher, launcherBackup);
     saveJournal(transaction, "side-effects-written");
     saveJournal(transaction, "committed");
     cleanupCommitted(paths, transaction);
     process.stdout.write(`Openpage page removed from ${paths.prefix}; config ${options.purgeConfig ? "was purged" : "was preserved"}.\n`);
   } catch (error) {
-    if (transaction.journal.launcherBackup && existsSync(transaction.journal.launcherBackup)) renameSync(transaction.journal.launcherBackup, paths.launcher);
-    rollbackTransaction(paths, transaction);
+    if (transaction.journal.phase !== "committed") {
+      if (transaction.journal.launcherBackup && existsSync(transaction.journal.launcherBackup)) renameDurable(transaction.journal.launcherBackup, paths.launcher);
+      rollbackTransaction(paths, transaction);
+    }
     throw error;
   }
 }
@@ -877,6 +898,43 @@ main().catch((error) => {
   process.exitCode = 1;
 });
 __OPENPAGE_RUNTIME_END__
+__OPENPAGE_DISTRIBUTION_CONTRACT_BEGIN__
+export const ARCHIVE_ASSETS = Object.freeze({
+  cli: "openpage-page-cli.tar.gz",
+  skills: "openpage-skills.tar.gz",
+});
+
+export const ARCHIVE_ROOTS = Object.freeze({
+  cli: "openpage-page-cli",
+  skills: "openpage-skills",
+});
+
+export const INSTALLER_ASSET = "install-page.sh";
+export const CHECKSUMS_ASSET = "checksums.txt";
+
+export const CHECKSUM_TARGETS = Object.freeze(
+  [ARCHIVE_ASSETS.cli, ARCHIVE_ASSETS.skills, INSTALLER_ASSET].sort(),
+);
+
+export const ASSET_NAMES = Object.freeze(
+  [CHECKSUMS_ASSET, ...CHECKSUM_TARGETS].sort(),
+);
+
+export const SKILL_NAMES = Object.freeze([
+  "openpage-admin",
+  "openpage-publish",
+]);
+
+export const DISTRIBUTION_CONTRACT = Object.freeze({
+  archiveAssets: ARCHIVE_ASSETS,
+  archiveRoots: ARCHIVE_ROOTS,
+  installerAsset: INSTALLER_ASSET,
+  checksumsAsset: CHECKSUMS_ASSET,
+  checksumTargets: CHECKSUM_TARGETS,
+  assetNames: ASSET_NAMES,
+  skillNames: SKILL_NAMES,
+});
+__OPENPAGE_DISTRIBUTION_CONTRACT_END__
 __OPENPAGE_ARCHIVE_POLICY_BEGIN__
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
@@ -893,6 +951,7 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
+import { ARCHIVE_ROOTS, SKILL_NAMES } from "./distribution-contract.mjs";
 
 const LIMITS = Object.freeze({
   compressedBytes: 128 * 1024 * 1024,
@@ -901,10 +960,6 @@ const LIMITS = Object.freeze({
   entries: 50_000,
   pathBytes: 4096,
   pathSegmentBytes: 255,
-});
-const ROOTS = Object.freeze({
-  cli: "openpage-page-cli",
-  skills: "openpage-skills",
 });
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -1198,12 +1253,12 @@ function validateManifestEntry(entry, previousPath) {
 
 function validateProductPath(product, entry) {
   if (product === "skills") {
-    const allowed = new Map([
-      ["openpage-admin", "directory"],
-      ["openpage-admin/SKILL.md", "file"],
-      ["openpage-publish", "directory"],
-      ["openpage-publish/SKILL.md", "file"],
-    ]);
+    const allowed = new Map(
+      SKILL_NAMES.flatMap((name) => [
+        [name, "directory"],
+        [`${name}/SKILL.md`, "file"],
+      ]),
+    );
     if (
       allowed.get(entry.path) !== entry.type ||
       entry.mode !== (entry.type === "directory" ? 0o755 : 0o644)
@@ -1272,7 +1327,7 @@ function resolveSymlink(entry, entriesByPath, visiting) {
 }
 
 export function validateParsedArchive(entries, product) {
-  const root = ROOTS[product];
+  const root = ARCHIVE_ROOTS[product];
   if (root === undefined) fail(`unknown product: ${product}`);
   for (let index = 1; index < entries.length; index += 1) {
     if (
@@ -1473,7 +1528,7 @@ export async function validateExtractedArchive({
   manifest,
   manifestIdentity,
 }) {
-  const root = ROOTS[product];
+  const root = ARCHIVE_ROOTS[product];
   const rootPath = path.join(extractTo, root);
   const rootRealPath = await realpath(rootPath);
   const expected = new Map([

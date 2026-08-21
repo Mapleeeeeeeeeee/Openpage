@@ -4,6 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { DOCKER_SMOKE_OWNERSHIP_LABEL } from "./smoke-state.mjs";
+
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
 test("Dockerfile builds a minimal Node 24 non-root runtime", async () => {
@@ -59,7 +61,16 @@ test("Compose binds three planes to loopback and hardens the container", async (
   assert.match(source, /no-new-privileges:true/u);
   assert.match(source, /\/tmp:rw,noexec,nosuid,nodev/u);
   assert.match(source, /openpage-data:\/data/u);
-  assert.equal(matches(source, /io\.openpage\.docker-smoke\.run:/gu), 3);
+  assert.equal(
+    matches(
+      source,
+      new RegExp(
+        `^\\s+${escapePattern(DOCKER_SMOKE_OWNERSHIP_LABEL)}: \\$\\{OPENPAGE_RUN_ID:-manual\\}$`,
+        "gmu",
+      ),
+    ),
+    3,
+  );
   assert.doesNotMatch(source, /privileged:\s*true/u);
   assert.doesNotMatch(source, /network_mode:\s*host/u);
 });

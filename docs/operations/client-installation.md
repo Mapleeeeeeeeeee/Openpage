@@ -151,8 +151,8 @@ sh install-page.sh --uninstall --purge-config --non-interactive
 
 Uninstall 只刪除 ownership marker identity 相符的路徑。遇到同名 foreign file、directory 或 symlink 時會停止，不會刪除它。
 
-## Server 目前另外部署
+## Client installer 不會部署 Server
 
-Client installer 不包含 Server。Server 管理者目前應從 source 安裝 dependencies、建置並用 process manager 啟動，持久保存 `APP_DATA_DIR`，再透過 reverse proxy 提供 TLS。Management 與公開 Artifact 應使用不同 hostname；目前 Management API 沒有登入機制，只能放在可信任網路或由 reverse proxy 加上存取控制。
+Repository 已提供 Dockerfile 與 Docker Compose 設定，Server 管理者可以從 source 建置 image 後部署。目前沒有提供預先建置的 public image。Client installer 只安裝 `page` 與選用的 Skills，不會啟動或變更 Server。
 
-Server 尚未提供正式 Docker image、Dockerfile 或 Compose contract。不要把 client installer 當成 Server 部署方式；現有環境變數與 production 啟動方式請見[服務操作手冊](static-html-publishing.md)。
+部署前請先閱讀 [Server Docker 部署手冊](server-docker-deployment.md)。Management API 沒有內建登入機制，必須放在可信任網路或由 reverse proxy 加上存取控制。

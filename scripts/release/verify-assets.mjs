@@ -12,32 +12,41 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { ASSET_NAMES } from "./build-assets.mjs";
+import {
+  ARCHIVE_ASSETS,
+  ARCHIVE_ROOTS,
+  ASSET_NAMES,
+  CHECKSUMS_ASSET,
+  CHECKSUM_TARGETS,
+  INSTALLER_ASSET,
+  DISTRIBUTION_CONTRACT,
+} from "./distribution-contract.mjs";
 import { verifyArchive } from "./archive-policy.mjs";
 import { assertStableVersion } from "./verify-versions.mjs";
 
 const execFileAsync = promisify(execFile);
-const CHECKSUM_FILES = ASSET_NAMES.slice(0, 3).sort();
 
 export function parseChecksums(text) {
   if (typeof text !== "string" || !text.endsWith("\n"))
     throw new Error("checksums.txt must end with one newline");
   const lines = text.slice(0, -1).split("\n");
-  if (lines.length !== CHECKSUM_FILES.length)
-    throw new Error("checksums.txt must contain exactly three rows");
+  if (lines.length !== CHECKSUM_TARGETS.length)
+    throw new Error(
+      `${CHECKSUMS_ASSET} must contain exactly ${CHECKSUM_TARGETS.length} rows`,
+    );
   const result = new Map();
   for (const line of lines) {
     const match = /^([a-f0-9]{64})  ([A-Za-z0-9._-]+)$/u.exec(line);
     if (match === null)
       throw new Error(`Invalid checksum row: ${JSON.stringify(line)}`);
-    if (!CHECKSUM_FILES.includes(match[2]))
+    if (!CHECKSUM_TARGETS.includes(match[2]))
       throw new Error(`Unknown checksum asset: ${match[2]}`);
     if (result.has(match[2]))
       throw new Error(`Duplicate checksum asset: ${match[2]}`);
     result.set(match[2], match[1]);
   }
   if (
-    CHECKSUM_FILES.some(
+    CHECKSUM_TARGETS.some(
       (name, index) =>
         lines[index].endsWith(`  ${name}`) === false || !result.has(name),
     )
@@ -67,13 +76,13 @@ export async function verifyReleaseAssets({
     throw new Error(`Release asset allowlist mismatch: ${names.join(", ")}`);
   }
   const checksums = parseChecksums(
-    await readFile(path.join(assetsDirectory, "checksums.txt"), "utf8"),
+    await readFile(path.join(assetsDirectory, CHECKSUMS_ASSET), "utf8"),
   );
   for (const [name, expected] of checksums) {
     const actual = await digest(path.join(assetsDirectory, name));
     if (actual !== expected) throw new Error(`Checksum mismatch for ${name}`);
   }
-  const installer = path.join(assetsDirectory, "install-page.sh");
+  const installer = path.join(assetsDirectory, INSTALLER_ASSET);
   const installerStats = await lstat(installer);
   if (!installerStats.isFile() || (installerStats.mode & 0o777) !== 0o755)
     throw new Error("install-page.sh must be a mode 0755 regular file");
@@ -87,12 +96,12 @@ export async function verifyReleaseAssets({
     const skillsExtract = path.join(extractionDirectory, "skills");
     const [cliManifest, skillsManifest] = await Promise.all([
       verifyArchive({
-        archivePath: path.join(assetsDirectory, "openpage-page-cli.tar.gz"),
+        archivePath: path.join(assetsDirectory, ARCHIVE_ASSETS.cli),
         product: "cli",
         extractTo: cliExtract,
       }),
       verifyArchive({
-        archivePath: path.join(assetsDirectory, "openpage-skills.tar.gz"),
+        archivePath: path.join(assetsDirectory, ARCHIVE_ASSETS.skills),
         product: "skills",
         extractTo: skillsExtract,
       }),
@@ -104,7 +113,7 @@ export async function verifyReleaseAssets({
       throw new Error(
         `Archive version ${version} does not equal expected ${expectedVersion}`,
       );
-    const cliRoot = path.join(cliExtract, "openpage-page-cli", "package");
+    const cliRoot = path.join(cliExtract, ARCHIVE_ROOTS.cli, "package");
     const packageJson = JSON.parse(
       await readFile(path.join(cliRoot, "package.json"), "utf8"),
     );
@@ -153,7 +162,7 @@ async function main(argv) {
     expectedVersion,
   });
   process.stdout.write(
-    `${JSON.stringify({ ok: true, version: result.version })}\n`,
+    `${JSON.stringify({ ok: true, version: result.version, distribution: DISTRIBUTION_CONTRACT })}\n`,
   );
 }
 

@@ -9,5 +9,7 @@ data/
 !examples/demos/demo-site/examples/multi-page/data/
 !examples/demos/demo-site/examples/multi-page/data/metrics.json
 .env
+.env.docker
+!.env.docker.example
 .DS_Store
 *.tsbuildinfo
