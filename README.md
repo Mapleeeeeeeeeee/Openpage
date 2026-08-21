@@ -69,6 +69,8 @@ pnpm coverage    # 執行各 workspace coverage gates
 pnpm acceptance  # 安裝 CLI 到暫存目錄並驗證 API 與 page Journey
 pnpm api:check   # 確認 OpenAPI 與 generated client 沒有 drift
 pnpm pack:check  # 確認 CLI package 包含 page binary 與 runtime
+pnpm perf:quick  # 執行日常效能與資源量測
+pnpm perf:full:verify  # 執行release等級完整效能與hard gates
 pnpm clean:data -- --yes  # 刪除本機服務資料
 ```
 
@@ -81,4 +83,4 @@ pnpm build
 node apps/cli/dist/main.js deploy ./dist --json
 ```
 
-完整 CLI 命令、JSON contract 與設定方式請見 [`page` CLI 操作手冊](docs/operations/openapi-agent-cli.md)。API 與環境設定請見 [服務操作手冊](docs/operations/static-html-publishing.md)。
+完整 CLI 命令、JSON contract 與設定方式請見 [`page` CLI 操作手冊](docs/operations/openapi-agent-cli.md)。API 與環境設定請見[服務操作手冊](docs/operations/static-html-publishing.md)，Structured logs、Audit、metrics與效能量測請見[可觀測性與效能操作手冊](docs/operations/observability-performance-baseline.md)。

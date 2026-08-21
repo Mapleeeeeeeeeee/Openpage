@@ -56,8 +56,13 @@ Artifact listener 不提供以上 API，也不提供 directory listing、CORS �
 | `MAX_PATH_DEPTH`           |                    `20` | ZIP 目錄深度上限                        |
 | `WEB_DEV_SERVER_URL`       | `http://127.0.0.1:5173` | 開發模式 Vite 網址                      |
 | `VITE_PORT`                |                  `5173` | Vite port                               |
+| `AUDIT_RETENTION_DAYS`     |                    `90` | Audit保留天數，範圍1到3650              |
+| `METRICS_ENABLED`          |                 `false` | 是否啟用loopback metrics listener       |
+| `METRICS_PORT`             |                  `9464` | Metrics listener port                   |
 
 `MANAGEMENT_PUBLIC_URL` 與 `ARTIFACT_PUBLIC_BASE_URL` 的 hostname 必須不同。正式內網可分別設定為 `publisher.internal` 與 `pages.internal`。
+
+Metrics啟用時只綁定`127.0.0.1`，不使用Management或Artifact hostname。Audit查詢、structured logs、metrics與效能指令請見[可觀測性與效能操作手冊](observability-performance-baseline.md)。
 
 Multipart 上傳會先寫入作業系統的 `static-html-publishing-uploads` 暫存目錄，不會放進 `APP_DATA_DIR/tmp`。使用同一個 `APP_DATA_DIR` 的服務與 seed 程序會讓啟動清理、發布和刪除共用 filesystem lock，不會在發布尚未寫入 SQLite 時把新 artifact 當成 orphan 清除。
 
