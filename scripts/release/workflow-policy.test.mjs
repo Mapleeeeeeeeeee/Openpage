@@ -254,6 +254,95 @@ function assertPublishBuiltinArguments(block) {
   );
 }
 
+function assertPublishGhApiPolicy(job) {
+  const normalized = job.replace(/\\\r?\n/gu, " ");
+  const calls = [];
+  let searchFrom = 0;
+  while (searchFrom < normalized.length) {
+    const match = /\bgh\s+api\b/gu.exec(normalized.slice(searchFrom));
+    if (match === null) break;
+    const offset = searchFrom + match.index;
+    const lineEnd = normalized.indexOf("\n", offset);
+    const nextCall = normalized.indexOf("gh api", offset + match[0].length);
+    const end = Math.min(
+      lineEnd === -1 ? normalized.length : lineEnd,
+      nextCall === -1 ? normalized.length : nextCall,
+    );
+    const command = normalized.slice(offset, end);
+    const routes = [...command.matchAll(/["'](repos\/[^"']+)["']/gu)];
+    assert.equal(
+      routes.length,
+      1,
+      `publish gh api must contain exactly one quoted repository route: ${command.trim()}`,
+    );
+    const methodFlags = [
+      ...command.matchAll(
+        /(?:^|\s)(?:--method(?:=|\s+)|-X(?:=|\s+)?)([A-Za-z]+)/gu,
+      ),
+    ];
+    assert.ok(
+      methodFlags.length <= 1,
+      `publish gh api must contain at most one method: ${command.trim()}`,
+    );
+    const hasFields =
+      /(?:^|\s)(?:(?:-f|-F)(?:=|\s|[A-Za-z_])|(?:--field|--raw-field)(?:=|\s))/u.test(
+        command,
+      );
+    const method =
+      methodFlags[0]?.[1].toUpperCase() ?? (hasFields ? "POST" : "GET");
+    calls.push({ method, route: routes[0][1], offset });
+    searchFrom = offset + match[0].length;
+  }
+
+  const expected = [
+    ["DELETE", "repos/$REPOSITORY/releases/$RELEASE_ID"],
+    ["GET", "repos/$REPOSITORY/releases/$RELEASE_ID"],
+    ["GET", "repos/$REPOSITORY/releases/$RELEASE_ID"],
+    ["GET", "repos/$REPOSITORY/releases/$RELEASE_ID/assets"],
+    ["GET", "repos/$REPOSITORY/releases/$RELEASE_ID/assets"],
+    ["PATCH", "repos/$REPOSITORY/releases/$RELEASE_ID"],
+    ["POST", "repos/$REPOSITORY/releases"],
+  ];
+  assert.deepEqual(
+    calls
+      .map(({ method, route }) => [method, route])
+      .sort(([leftMethod, leftRoute], [rightMethod, rightRoute]) =>
+        `${leftMethod} ${leftRoute}`.localeCompare(
+          `${rightMethod} ${rightRoute}`,
+        ),
+      ),
+    expected,
+    "publish gh api calls must stay on the current repository and current draft release ID",
+  );
+
+  const cleanup = job.indexOf(
+    "- name: Remove only this run's unpublished draft",
+  );
+  assert.notEqual(cleanup, -1, "publish must define run-scoped draft cleanup");
+  const deleteCalls = calls.filter(({ method }) => method === "DELETE");
+  assert.equal(deleteCalls.length, 1);
+  assert.ok(
+    deleteCalls[0].offset > cleanup,
+    "DELETE is allowed only inside the always-run draft cleanup step",
+  );
+  const cleanupBody = normalized.slice(cleanup);
+  const draftLookup = cleanupBody.indexOf(
+    'draft=$(gh api "repos/$REPOSITORY/releases/$RELEASE_ID" --jq .draft)',
+  );
+  const draftGuard = cleanupBody.indexOf('test "$draft" = true');
+  const tagGuard = cleanupBody.indexOf('test "$tag" = "$RELEASE_TAG"');
+  const deletion = cleanupBody.indexOf(
+    'gh api --method DELETE "repos/$REPOSITORY/releases/$RELEASE_ID"',
+  );
+  assert.ok(
+    draftLookup >= 0 &&
+      draftLookup < draftGuard &&
+      draftGuard < tagGuard &&
+      tagGuard < deletion,
+    "cleanup must verify the current run's draft ID and tag before deletion",
+  );
+}
+
 function injectIntoFirstPublishRun(source, command) {
   const publishOffset = source.indexOf("\n  publish:\n");
   assert.notEqual(publishOffset, -1);
@@ -322,6 +411,7 @@ export function assertReleasePolicy(source) {
   );
   assert.doesNotMatch(publish, /actions\/checkout/);
   assertPublishRunIsolation(publish);
+  assertPublishGhApiPolicy(publish);
   assert.doesNotMatch(publish, /OPENPAGE_INSTALLER_ASSET[^\n]*\s--/);
   assert.match(publish, /release already exists|already exists; refusing/);
   assert.match(publish, /-F draft=true/);
@@ -576,6 +666,34 @@ test("publish builtins cannot source assets or delegate execution through find",
     assert.throws(() =>
       assertReleasePolicy(injectIntoFirstPublishRun(source, dangerous)),
     );
+  }
+});
+
+test("publish gh api stays on the current repository draft and deletes only in cleanup", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  for (const mutation of [
+    source.replace(
+      'gh api --method DELETE "repos/$REPOSITORY/releases/$RELEASE_ID"',
+      'gh api --method DELETE "repos/$REPOSITORY/releases/tags/$RELEASE_TAG"',
+    ),
+    source.replace(
+      'gh api --method DELETE "repos/$REPOSITORY/releases/$RELEASE_ID"',
+      'gh api --method DELETE "repos/other-owner/other-repo/releases/$RELEASE_ID"',
+    ),
+    source.replace(
+      'gh api --method DELETE "repos/$REPOSITORY/releases/$RELEASE_ID"',
+      'gh api --method DELETE "repos/$REPOSITORY/releases/$OTHER_RELEASE_ID"',
+    ),
+    injectIntoFirstPublishRun(
+      source,
+      '          gh api --method DELETE "repos/$REPOSITORY/releases/$RELEASE_ID"\n',
+    ),
+  ]) {
+    assert.notEqual(mutation, source);
+    assert.throws(() => assertReleasePolicy(mutation));
   }
 });
 
