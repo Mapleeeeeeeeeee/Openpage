@@ -336,15 +336,14 @@ function withTimeout(promise, milliseconds, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-const SAFE_ABA_REFUSALS = [
-  /owned directory retirement source changed concurrently; refusing rename/u,
-  /installer lock retirement ownership mismatch:/u,
-  /installer control retirement transactions are not empty:/u,
-];
-
-function assertSafeAbaRefusal(stderr) {
-  const matches = SAFE_ABA_REFUSALS.filter((pattern) => pattern.test(stderr));
-  assert.equal(matches.length, 1, `unexpected ABA refusal diagnostic: ${stderr}`);
+function assertSafeAbaRefusal(stderr, { lockPath, controlPath }) {
+  const allowed = new Set([
+    "Openpage installer: owned directory retirement source changed concurrently; refusing rename\n",
+    `Openpage installer: installer lock retirement ownership mismatch: ${lockPath}\n`,
+    `Openpage installer: installer control retirement transactions are not empty: ${controlPath}\n`,
+  ]);
+  assert.equal(typeof stderr, "string", "unexpected ABA refusal diagnostic type");
+  assert.equal(allowed.has(stderr), true, "unexpected ABA refusal diagnostic");
 }
 
 async function invokeInteractive(args, answers, environment) {
@@ -2144,16 +2143,27 @@ test("normal locks, stale locks, and empty control roots recover from owned reti
 });
 
 test("ABA refusal oracle accepts only the explicit concurrency diagnostics", () => {
-  for (const diagnostic of [
+  const expectedPaths = { lockPath: "/owned/control/lock", controlPath: "/owned/control" };
+  const allowed = [
     "Openpage installer: owned directory retirement source changed concurrently; refusing rename\n",
-    "Openpage installer: installer lock retirement ownership mismatch: /owned/lock\n",
+    "Openpage installer: installer lock retirement ownership mismatch: /owned/control/lock\n",
     "Openpage installer: installer control retirement transactions are not empty: /owned/control\n",
-  ]) assert.doesNotThrow(() => assertSafeAbaRefusal(diagnostic));
+  ];
+  for (const diagnostic of allowed) assert.doesNotThrow(() => assertSafeAbaRefusal(diagnostic, expectedPaths));
   for (const diagnostic of [
     "Openpage installer: unexpected failure\n",
     "Openpage installer: installer lock retirement source is unsafe\n",
+    `forged prefix ${allowed[0]}`,
+    allowed[0].replace("\n", " forged suffix\n"),
+    `${allowed[0]}second line\n`,
+    allowed[1].replace("\n", " token=do-not-leak-this-secret\n"),
+    `${allowed[2]}    at attacker (/tmp/stack.js:1:1)\n`,
+    "Openpage installer: installer lock retirement ownership mismatch: /foreign/control/lock\n",
+    "Openpage installer: installer control retirement transactions are not empty: /tmp/foreign-control\n",
+    allowed[0].slice(0, -1),
+    allowed[0].replace("\n", "\r\n"),
     "",
-  ]) assert.throws(() => assertSafeAbaRefusal(diagnostic), /unexpected ABA refusal diagnostic/u);
+  ]) assert.throws(() => assertSafeAbaRefusal(diagnostic, expectedPaths), /unexpected ABA refusal diagnostic/u);
 });
 
 test("a paused prepared retirement cannot rename or delete another actor's recreated formal directory", async (t) => {
@@ -2231,7 +2241,8 @@ test("a paused prepared retirement cannot rename or delete another actor's recre
       actorA.resume();
       const aResult = await withTimeout(actorA.result, 10_000, "actor A did not fail after resume");
       assert.notEqual(aResult.status, 0);
-      assertSafeAbaRefusal(aResult.stderr);
+      const controlPath = path.join(prefix, "share", ".openpage-installer");
+      assertSafeAbaRefusal(aResult.stderr, { lockPath: path.join(controlPath, "lock"), controlPath });
       if (scenarioCase.expected) assert.match(aResult.stderr, scenarioCase.expected);
       assert.deepEqual(await readFile(protectedMarker), before);
       actorB.resume();
