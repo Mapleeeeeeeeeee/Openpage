@@ -323,6 +323,7 @@ async function createFaultInjector(root) {
     injector,
     `const fs = require("node:fs");
 const { syncBuiltinESMExports } = require("node:module");
+if (process.env.OPENPAGE_TEST_PLATFORM) Object.defineProperty(process, "platform", { value: process.env.OPENPAGE_TEST_PLATFORM });
 if (process.argv[1]?.endsWith("/runtime.mjs")) {
   if (process.env.OPENPAGE_RUNTIME_EXIT_CODE) {
     process.exit(Number(process.env.OPENPAGE_RUNTIME_EXIT_CODE));
@@ -369,6 +370,11 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
     if ((process.env.OPENPAGE_THROW_RM_SUFFIX && String(target).endsWith(process.env.OPENPAGE_THROW_RM_SUFFIX)) ||
         (process.env.OPENPAGE_THROW_RM_INCLUDES && String(target).includes(process.env.OPENPAGE_THROW_RM_INCLUDES))) {
       throw Object.assign(new Error("injected cleanup failure"), { code: "EIO" });
+    }
+    if (process.env.OPENPAGE_PARTIAL_RM_INCLUDES && String(target).includes(process.env.OPENPAGE_PARTIAL_RM_INCLUDES)) {
+      const entries = fs.readdirSync(target);
+      if (entries.length > 0) originalRm(require("node:path").join(String(target), entries[0]), { recursive: true, force: true });
+      process.kill(process.pid, "SIGKILL");
     }
     return originalRm.apply(this, arguments);
   };
@@ -549,6 +555,66 @@ test("installer rejects an oversized response before parsing or installing it", 
   await assert.rejects(readFile(path.join(prefix, "bin", "page")), {
     code: "ENOENT",
   });
+});
+
+test("API URL preflight never writes through a Linux XDG config path when installation later fails", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-xdg-preflight-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
+  const injector = await createFaultInjector(root);
+  const prefix = path.join(root, "prefix");
+  const externalXdg = path.join(root, "external-xdg");
+  const externalConfig = path.join(externalXdg, "openpage-nodejs", "config.json");
+  const originalBytes = Buffer.from('{"apiUrl":"https://preserve.example"}\n');
+  await mkdir(path.dirname(externalConfig), { recursive: true });
+  await writeFile(externalConfig, originalBytes);
+  await mkdir(path.join(prefix, "share", "openpage"), { recursive: true });
+  await writeFile(path.join(prefix, "share", "openpage", "foreign.txt"), "foreign\n");
+
+  const result = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--api-url", "https://new.example", "--non-interactive"],
+    {
+      HOME: path.join(root, "home"),
+      XDG_CONFIG_HOME: externalXdg,
+      PAGE_API_URL: "https://environment.example",
+      PATH: commandPath,
+      NODE_OPTIONS: `--require=${injector}`,
+      OPENPAGE_TEST_PLATFORM: "linux",
+    },
+  );
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(await readFile(externalConfig), originalBytes);
+});
+
+test("API URL preflight never writes through a macOS home config path when installation later fails", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-macos-preflight-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
+  const injector = await createFaultInjector(root);
+  const prefix = path.join(root, "prefix");
+  const externalHome = path.join(root, "external-home");
+  const externalConfig = path.join(externalHome, "Library", "Preferences", "openpage-nodejs", "config.json");
+  const originalBytes = Buffer.from('{"apiUrl":"https://preserve.example"}\n');
+  await mkdir(path.dirname(externalConfig), { recursive: true });
+  await writeFile(externalConfig, originalBytes);
+  await mkdir(path.join(prefix, "share", "openpage"), { recursive: true });
+  await writeFile(path.join(prefix, "share", "openpage", "foreign.txt"), "foreign\n");
+  const result = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--api-url", "https://new.example", "--non-interactive"],
+    {
+      HOME: externalHome,
+      PAGE_API_URL: "https://environment.example",
+      PATH: commandPath,
+      NODE_OPTIONS: `--require=${injector}`,
+      OPENPAGE_TEST_PLATFORM: "darwin",
+    },
+  );
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(await readFile(externalConfig), originalBytes);
 });
 
 test("client journey installs, survives a corrupt upgrade, upgrades with Skills, and uninstalls without deleting config", async () => {
@@ -1571,7 +1637,7 @@ test("committed install and uninstall cleanup failures recover only by roll-forw
     {
       ...environment,
       NODE_OPTIONS: `--require=${injector}`,
-      OPENPAGE_THROW_RM_SUFFIX: "/versions/0.0.0",
+      OPENPAGE_THROW_RM_INCLUDES: "/.openpage-trash-",
     },
   );
   assert.notEqual(pruneFailure.status, 0);
@@ -1623,7 +1689,7 @@ test("committed install and uninstall cleanup failures recover only by roll-forw
     {
       ...environment,
       NODE_OPTIONS: `--require=${injector}`,
-      OPENPAGE_THROW_RM_INCLUDES: "/.openpage-installer/payload-",
+      OPENPAGE_THROW_RM_INCLUDES: "/.openpage-trash-",
     },
   );
   assert.notEqual(uninstallFailure.status, 0);
@@ -1652,6 +1718,107 @@ test("committed install and uninstall cleanup failures recover only by roll-forw
   assert.match(uninstallRecovery.stderr, /not installed/);
   await assert.rejects(readFile(active), { code: "ENOENT" });
   await assert.rejects(readlink(launcher), { code: "ENOENT" });
+});
+
+test("partial recursive disposal resumes from journal in rollback and committed recovery", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-partial-disposal-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const next = await buildReleaseAssets(assets, "0.2.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate, next });
+  const injector = await createFaultInjector(root);
+
+  for (const scenario of ["rollback", "committed"]) {
+    const scenarioRoot = path.join(root, scenario);
+    const prefix = path.join(scenarioRoot, "prefix");
+    const environment = { HOME: path.join(scenarioRoot, "home"), PATH: commandPath };
+    await mkdir(environment.HOME, { recursive: true });
+    const initial = await invoke(["--version", "0.0.0", "--prefix", prefix, "--non-interactive"], environment);
+    assert.equal(initial.status, 0, initial.stderr);
+    if (scenario === "committed") {
+      const second = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+      assert.equal(second.status, 0, second.stderr);
+    }
+    const targetVersion = scenario === "rollback" ? "0.1.0" : "0.2.0";
+    const killed = await invoke(
+      ["--version", targetVersion, "--prefix", prefix, "--non-interactive"],
+      {
+        ...environment,
+        NODE_OPTIONS: `--require=${injector}`,
+        OPENPAGE_PARTIAL_RM_INCLUDES: "/.openpage-trash-",
+        ...(scenario === "rollback" ? { OPENPAGE_THROW_RENAME_SUFFIX: "/current" } : {}),
+      },
+    );
+    assert.notEqual(killed.status, 0);
+    const control = path.join(prefix, "share", ".openpage-installer");
+    const active = JSON.parse(await readFile(path.join(control, "active-transaction.json"), "utf8"));
+    const journalFile = path.join(control, "transactions", active.transactionId, "journal.json");
+    const journal = JSON.parse(await readFile(journalFile, "utf8"));
+    const partial = journal.disposals.find((entry) => entry.state === "renamed");
+    assert.ok(partial, `${scenario} did not persist a renamed disposal`);
+    await readFile(journalFile);
+
+    const archive = path.join(scenario === "rollback" ? candidate : next, "openpage-page-cli.tar.gz");
+    const archiveBytes = await readFile(archive);
+    await rm(archive);
+    const recovered = await invoke(["--version", targetVersion, "--prefix", prefix, "--non-interactive"], environment);
+    assert.notEqual(recovered.status, 0);
+    await writeFile(archive, archiveBytes);
+    await assert.rejects(readFile(path.join(control, "active-transaction.json")), { code: "ENOENT" });
+    await assert.rejects(readdir(partial.trash), { code: "ENOENT" });
+    const installed = (await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim();
+    assert.equal(installed, scenario === "rollback" ? "0.0.0" : "0.2.0");
+  }
+});
+
+test("recovery preserves a foreign directory or symlink that replaces journal-bound disposal trash", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-disposal-replacement-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const next = await buildReleaseAssets(assets, "0.2.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate, next });
+  const injector = await createFaultInjector(root);
+  const prefix = path.join(root, "prefix");
+  const environment = { HOME: path.join(root, "home"), PATH: commandPath };
+  await mkdir(environment.HOME, { recursive: true });
+  for (const version of ["0.0.0", "0.1.0"]) {
+    const installed = await invoke(["--version", version, "--prefix", prefix, "--non-interactive"], environment);
+    assert.equal(installed.status, 0, installed.stderr);
+  }
+  const killed = await invoke(["--version", "0.2.0", "--prefix", prefix, "--non-interactive"], {
+    ...environment,
+    NODE_OPTIONS: `--require=${injector}`,
+    OPENPAGE_PARTIAL_RM_INCLUDES: "/.openpage-trash-",
+  });
+  assert.notEqual(killed.status, 0);
+  const control = path.join(prefix, "share", ".openpage-installer");
+  const active = JSON.parse(await readFile(path.join(control, "active-transaction.json"), "utf8"));
+  const journal = JSON.parse(await readFile(path.join(control, "transactions", active.transactionId, "journal.json"), "utf8"));
+  const disposal = journal.disposals.find((entry) => entry.state === "renamed");
+  assert.ok(disposal);
+  const external = path.join(root, "external");
+  const sentinel = path.join(external, "sentinel.txt");
+  await mkdir(external);
+  await writeFile(sentinel, "preserve\n");
+  await rm(disposal.trash, { recursive: true });
+  await symlink(external, disposal.trash);
+  const recovery = await invoke(["--version", "0.2.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.notEqual(recovery.status, 0);
+  assert.match(recovery.stderr, /disposal trash changed concurrently; refusing deletion/u);
+  assert.equal(await readlink(disposal.trash), external);
+  assert.equal(await readFile(sentinel, "utf8"), "preserve\n");
+  await rm(disposal.trash);
+  await mkdir(disposal.trash);
+  const foreignFile = path.join(disposal.trash, "foreign.txt");
+  await writeFile(foreignFile, "foreign directory\n");
+  const directoryRecovery = await invoke(["--version", "0.2.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.notEqual(directoryRecovery.status, 0);
+  assert.match(directoryRecovery.stderr, /disposal trash changed concurrently; refusing deletion/u);
+  assert.equal(await readFile(foreignFile, "utf8"), "foreign directory\n");
 });
 
 test("transaction renames fsync source and destination parents before later mutations", async () => {

@@ -45,6 +45,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -398,7 +399,7 @@ function beginTransaction(paths, operation) {
   const directory = path.join(paths.transactions, id);
   const stagedDirectory = path.join(paths.transactions, `.new-${id}`);
   const previousState = lstatMaybe(paths.state) ? readJson(paths.state) : null;
-  const journal = { schemaVersion: 1, owner: OWNER_IDENTITY, id, operation, phase: "prepared", prefix: paths.prefix, previousCurrentVersion: previousState?.currentVersion ?? null, previous: { payload: capturePath(paths.payload), current: capturePath(paths.current), launcher: capturePath(paths.launcher), state: capturePath(paths.state) }, expected: { current: null, launcher: null, state: null }, stagedVersion: null, createdVersion: null, skillChanges: [], config: null };
+  const journal = { schemaVersion: 1, owner: OWNER_IDENTITY, id, operation, phase: "prepared", prefix: paths.prefix, previousCurrentVersion: previousState?.currentVersion ?? null, previous: { payload: capturePath(paths.payload), current: capturePath(paths.current), launcher: capturePath(paths.launcher), state: capturePath(paths.state) }, expected: { current: null, launcher: null, state: null }, stagedVersion: null, createdVersion: null, skillChanges: [], config: null, disposals: [] };
   try {
     mkdirSync(stagedDirectory, { recursive: false, mode: 0o700 });
     writeAtomic(path.join(stagedDirectory, "journal.json"), `${JSON.stringify(journal)}\n`);
@@ -491,18 +492,16 @@ function rollbackTransaction(paths, transaction) {
   assertRollbackManagedIdentities(paths, transaction);
   for (const change of [...transaction.journal.skillChanges].reverse()) {
     assertSafeSkillChange(change, transaction.journal.id);
-    if (change.staged) rmSync(change.staged, { recursive: true, force: true });
+    if (change.staged) disposeDirectory(transaction, change.staged, (target) => assertTransactionDirectory(target, change.staged, transaction.journal.id), "Skill staging");
     if (existsSync(change.backup)) {
       const skillName = path.basename(change.target);
       assertOwnedSkillTarget(change.backup, skillName);
-      if (existsSync(change.target)) {
-        assertOwnedSkillTarget(change.target, skillName);
-        rmSync(change.target, { recursive: true });
+      if (existsSync(change.target) || hasDisposal(transaction, change.target)) {
+        disposeDirectory(transaction, change.target, (target) => assertOwnedSkillTarget(target, skillName), "replaced Skill");
       }
       renameDurable(change.backup, change.target);
-    } else if (change.created && existsSync(change.target)) {
-      assertOwnedSkillTarget(change.target, path.basename(change.target));
-      rmSync(change.target, { recursive: true });
+    } else if (change.created && (existsSync(change.target) || hasDisposal(transaction, change.target))) {
+      disposeDirectory(transaction, change.target, (target) => assertOwnedSkillTarget(target, path.basename(change.target)), "created Skill");
     }
   }
   if (transaction.journal.quarantine) {
@@ -534,21 +533,21 @@ function rollbackTransaction(paths, transaction) {
   rmSync(`${paths.launcher}.next-${transaction.journal.id}`, { force: true });
   if (transaction.journal.createdVersion) {
     if (path.dirname(transaction.journal.createdVersion) !== paths.versions) fail("transaction version path is outside the managed root");
-    if (existsSync(transaction.journal.createdVersion)) {
-      const verified = assertVersionTree(transaction.journal.createdVersion, path.basename(transaction.journal.createdVersion));
-      if (verified.marker.transactionId !== transaction.journal.id) fail("created version ownership changed while rolling back");
-      rmSync(transaction.journal.createdVersion, { recursive: true });
+    if (existsSync(transaction.journal.createdVersion) || hasDisposal(transaction, transaction.journal.createdVersion)) {
+      disposeDirectory(transaction, transaction.journal.createdVersion, (target) => {
+        const verified = assertVersionTree(target, path.basename(target));
+        if (verified.marker.transactionId !== transaction.journal.id) fail("created version ownership changed while rolling back");
+      }, "created version");
     }
   }
   if (transaction.journal.stagedVersion) {
     if (transaction.journal.stagedVersion !== path.join(paths.versions, `.new-${transaction.journal.id}`)) fail("transaction staged version path is invalid");
-    rmSync(transaction.journal.stagedVersion, { recursive: true, force: true });
+    disposeDirectory(transaction, transaction.journal.stagedVersion, (target) => assertTransactionDirectory(target, transaction.journal.stagedVersion, transaction.journal.id), "version staging");
   }
   if (transaction.journal.operation === "install" && transaction.journal.previous.payload.type === "missing") {
     removeEmptyFirstInstallPayload(paths);
   }
-  rmSync(paths.active, { force: true });
-  rmSync(transaction.directory, { recursive: true, force: true });
+  finishTransaction(paths, transaction);
 }
 
 function assertRollbackManagedIdentities(paths, transaction) {
@@ -569,33 +568,111 @@ function assertRollbackManagedIdentities(paths, transaction) {
 function cleanupCommitted(paths, transaction) {
   for (const change of transaction.journal.skillChanges) {
     assertSafeSkillChange(change, transaction.journal.id);
-    if (change.staged) rmSync(change.staged, { recursive: true, force: true });
-    if (change.backup && existsSync(change.backup)) {
-      assertOwnedSkillTarget(change.backup, path.basename(change.target));
-      rmSync(change.backup, { recursive: true });
+    if (change.staged) disposeDirectory(transaction, change.staged, (target) => assertTransactionDirectory(target, change.staged, transaction.journal.id), "Skill staging");
+    if (change.backup && (existsSync(change.backup) || hasDisposal(transaction, change.backup))) {
+      disposeDirectory(transaction, change.backup, (target) => assertOwnedSkillTarget(target, path.basename(change.target)), "Skill backup");
     }
   }
   if (transaction.journal.quarantine) {
     if (transaction.journal.quarantine !== path.join(paths.control, `payload-${transaction.journal.id}`)) fail("transaction quarantine path is invalid");
-    if (existsSync(transaction.journal.quarantine)) {
-      const quarantinedPaths = {
-        ...paths,
-        payload: transaction.journal.quarantine,
-        versions: path.join(transaction.journal.quarantine, "versions"),
-        current: path.join(transaction.journal.quarantine, "current"),
-        state: path.join(transaction.journal.quarantine, "install-state.json"),
-      };
-      assertManagedInstall(quarantinedPaths, false);
-      rmSync(transaction.journal.quarantine, { recursive: true });
+    if (existsSync(transaction.journal.quarantine) || hasDisposal(transaction, transaction.journal.quarantine)) {
+      disposeDirectory(transaction, transaction.journal.quarantine, (target) => {
+        const quarantinedPaths = {
+          ...paths,
+          payload: target,
+          versions: path.join(target, "versions"),
+          current: path.join(target, "current"),
+          state: path.join(target, "install-state.json"),
+        };
+        assertManagedInstall(quarantinedPaths, false);
+      }, "uninstalled payload");
     }
   }
   if (transaction.journal.operation === "install") {
     const currentVersion = transaction.journal.currentVersion;
     if (typeof currentVersion !== "string" || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(currentVersion)) fail("committed install journal is missing its current version");
-    pruneVersions(paths, currentVersion, transaction.journal.previousCurrentVersion);
+    pruneVersions(paths, currentVersion, transaction.journal.previousCurrentVersion, transaction);
   }
+  finishTransaction(paths, transaction);
+}
+
+function assertTransactionDirectory(target, expected, transactionId) {
+  if (path.dirname(target) !== path.dirname(expected) || (target !== expected && !path.basename(target).startsWith(`.openpage-trash-${transactionId}-`)) || !expected.includes(transactionId)) fail("transaction staging path is invalid");
+  const stat = lstatMaybe(target);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) fail(`transaction staging path is unsafe: ${target}`);
+}
+
+function directoryIdentity(target) {
+  const stat = lstatMaybe(target);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) fail(`disposal target is unsafe: ${target}`);
+  return { device: String(stat.dev), inode: String(stat.ino) };
+}
+
+function sameDirectoryIdentity(target, identity) {
+  const stat = lstatMaybe(target);
+  return Boolean(stat?.isDirectory() && !stat.isSymbolicLink() && String(stat.dev) === identity?.device && String(stat.ino) === identity?.inode);
+}
+
+function hasDisposal(transaction, source) {
+  return Boolean(transaction.journal.disposals?.some((entry) => entry.source === source && entry.state !== "deleted"));
+}
+
+function disposeDirectory(transaction, source, verifySource, label) {
+  let disposal = transaction.journal.disposals?.find((entry) => entry.source === source);
+  if (!disposal) {
+    const index = transaction.journal.disposals?.length ?? 0;
+    const trash = path.join(path.dirname(source), `.openpage-trash-${transaction.journal.id}-${index}`);
+    disposal = { source, trash, label, state: "prepared", identity: null };
+    transaction.journal.disposals ??= [];
+    transaction.journal.disposals.push(disposal);
+    saveJournal(transaction, transaction.journal.phase);
+  }
+  const expectedTrash = path.join(path.dirname(source), `.openpage-trash-${transaction.journal.id}-${transaction.journal.disposals.indexOf(disposal)}`);
+  if (disposal.trash !== expectedTrash || disposal.label !== label || !["prepared", "renamed", "deleted"].includes(disposal.state)) fail("transaction disposal journal is invalid");
+  if (disposal.state === "deleted") return;
+  if (disposal.state === "prepared") {
+    const sourceStat = lstatMaybe(source);
+    const trashStat = lstatMaybe(disposal.trash);
+    if (sourceStat && trashStat) fail(`both ${label} and its disposal trash exist`);
+    if (sourceStat) {
+      verifySource(source);
+      renameDurable(source, disposal.trash);
+    } else if (trashStat) {
+      verifySource(disposal.trash);
+    } else {
+      disposal.state = "deleted";
+      saveJournal(transaction, transaction.journal.phase);
+      return;
+    }
+    disposal.identity = directoryIdentity(disposal.trash);
+    disposal.state = "renamed";
+    saveJournal(transaction, transaction.journal.phase);
+  }
+  if (!lstatMaybe(disposal.trash)) {
+    disposal.state = "deleted";
+    saveJournal(transaction, transaction.journal.phase);
+    return;
+  }
+  if (!sameDirectoryIdentity(disposal.trash, disposal.identity)) fail(`${label} disposal trash changed concurrently; refusing deletion`);
+  rmSync(disposal.trash, { recursive: true });
+  disposal.state = "deleted";
+  saveJournal(transaction, transaction.journal.phase);
+}
+
+function finishTransaction(paths, transaction) {
+  if ((transaction.journal.disposals ?? []).some((entry) => entry.state !== "deleted")) fail("transaction has unfinished disposal work");
   rmSync(paths.active, { force: true });
-  rmSync(transaction.directory, { recursive: true, force: true });
+  const launcherBackup = path.join(transaction.directory, "page-link");
+  if (lstatMaybe(launcherBackup)) {
+    if (!capturedEquals(launcherBackup, transaction.journal.previous.launcher)) fail("launcher backup identity mismatch during cleanup");
+    rmSync(launcherBackup, { force: true });
+  }
+  const journalFile = path.join(transaction.directory, "journal.json");
+  rmSync(journalFile, { force: true });
+  const leftovers = readdirSync(transaction.directory);
+  if (leftovers.length !== 0) fail(`transaction directory contains unexpected paths: ${transaction.directory}`);
+  rmdirSync(transaction.directory);
+  fsyncDirectory(paths.transactions);
 }
 
 function removeEmptyFirstInstallPayload(paths) {
@@ -604,10 +681,10 @@ function removeEmptyFirstInstallPayload(paths) {
   if (payloadEntries.some((entry) => entry !== "versions")) fail(`first-install rollback found an unowned payload path: ${paths.payload}`);
   if (existsSync(paths.versions)) {
     if (readdirSync(paths.versions).length !== 0) fail(`first-install rollback found an unowned version path: ${paths.versions}`);
-    rmSync(paths.versions, { recursive: true });
+    rmdirSync(paths.versions);
   }
   if (readdirSync(paths.payload).length !== 0) fail(`first-install rollback cannot remove non-empty payload: ${paths.payload}`);
-  rmSync(paths.payload, { recursive: true });
+  rmdirSync(paths.payload);
 }
 
 function assertSafeSkillChange(change, transactionId) {
@@ -714,8 +791,22 @@ function parseCliJson(output, operation) {
 
 function validateApiUrl(script, apiUrl, temp) {
   const isolatedHome = path.join(temp, "config-validation-home");
+  const isolatedConfig = path.join(temp, "config-validation-xdg", "config");
+  const isolatedData = path.join(temp, "config-validation-xdg", "data");
+  const isolatedCache = path.join(temp, "config-validation-xdg", "cache");
+  const isolatedState = path.join(temp, "config-validation-xdg", "state");
   mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
-  const environment = { ...process.env, HOME: isolatedHome };
+  const environment = {
+    ...process.env,
+    HOME: isolatedHome,
+    USERPROFILE: isolatedHome,
+    XDG_CONFIG_HOME: isolatedConfig,
+    XDG_DATA_HOME: isolatedData,
+    XDG_CACHE_HOME: isolatedCache,
+    XDG_STATE_HOME: isolatedState,
+    APPDATA: isolatedConfig,
+    LOCALAPPDATA: isolatedData,
+  };
   delete environment.PAGE_API_URL;
   const set = parseCliJson(executeCli(script, ["config", "set", "api-url", apiUrl, "--json"], environment), "config set preflight");
   const get = parseCliJson(executeCli(script, ["config", "get", "api-url", "--json"], environment), "config get preflight");
@@ -953,8 +1044,15 @@ function install(options, paths, temp) {
   }
 }
 
-function pruneVersions(paths, currentVersion, previousCurrentVersion) {
+function pruneVersions(paths, currentVersion, previousCurrentVersion, transaction) {
   if (!existsSync(paths.versions)) return;
+  for (const disposal of transaction.journal.disposals ?? []) {
+    if (disposal.label !== "pruned version" || disposal.state === "deleted") continue;
+    if (path.dirname(disposal.source) !== paths.versions) fail("pruned version disposal path is invalid");
+    const version = path.basename(disposal.source);
+    if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) fail("pruned version disposal identity is invalid");
+    disposeDirectory(transaction, disposal.source, (candidate) => assertVersionTree(candidate, version), "pruned version");
+  }
   const owned = readdirSync(paths.versions).filter((name) => {
     const marker = path.join(paths.versions, name, ".openpage-owner.json");
     return existsSync(marker) && isOwnedMarker(readJson(marker), { version: name });
@@ -963,7 +1061,8 @@ function pruneVersions(paths, currentVersion, previousCurrentVersion) {
   if (typeof previousCurrentVersion === "string" && owned.includes(previousCurrentVersion)) keep.add(previousCurrentVersion);
   for (const version of owned) if (!keep.has(version)) {
     assertVersionTree(path.join(paths.versions, version), version);
-    rmSync(path.join(paths.versions, version), { recursive: true, force: true });
+    const target = path.join(paths.versions, version);
+    disposeDirectory(transaction, target, (candidate) => assertVersionTree(candidate, version), "pruned version");
   }
 }
 
