@@ -30,7 +30,19 @@ sh install-page.sh \
 
 未提供 `--api-url` 或 `--skills` 時，installer 不改 API 設定，也不安裝 Skills。安裝器會驗證下載 bundle 的 SHA-256；checksum 只能確認下載內容與同一個 GitHub Release 相符，不是程式碼簽章。
 
-完整的安裝、升級、PATH 與移除方式請見 [Client 安裝手冊](docs/operations/client-installation.md)。Server 的 Docker image 與部署流程目前未包含在 client installer，請見[服務操作手冊](docs/operations/static-html-publishing.md)使用 source deployment。
+完整的安裝、升級、PATH 與移除方式請見 [Client 安裝手冊](docs/operations/client-installation.md)。Client installer 不會部署 Server；Server 請使用 repository 內的 Docker Compose 設定。
+
+## 用 Docker Compose 部署 Server
+
+Server 主機只需要 Docker Engine 與 Docker Compose plugin，不需要另外安裝 Node.js 或 pnpm：
+
+```bash
+cp .env.docker.example .env.docker
+# 編輯 .env.docker，設定兩個不同的 Management 與 Artifact hostnames
+docker compose --env-file .env.docker up --build --detach --wait
+```
+
+Management API 沒有內建登入機制。Management 與 Artifact 必須使用不同 hostname，並透過 private network、VPN、IP allowlist 或 reverse proxy authentication 保護 Management。完整的 reverse proxy、持久化、備份與升級步驟請見 [Server Docker 部署手冊](docs/operations/server-docker-deployment.md)。
 
 ## 本機啟動
 
@@ -43,7 +55,7 @@ pnpm dev
 
 開啟 [http://localhost:3000](http://localhost:3000)。發布內容由 `http://127.0.0.1:3001` 提供，與管理介面使用不同 origin。
 
-## Production 模式
+## 不使用 Docker 的 Production 模式
 
 ```bash
 cp .env.example .env

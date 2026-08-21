@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const workspace = fileURLToPath(new URL("../../", import.meta.url));
+
+test("Dockerfile builds a minimal Node 24 non-root runtime", async () => {
+  const source = await sourceFile("Dockerfile");
+  assert.match(source, /^FROM node:24-bookworm-slim AS builder$/mu);
+  assert.match(source, /^FROM node:24-bookworm-slim AS runtime$/mu);
+  assert.match(source, /pnpm install --frozen-lockfile/u);
+  assert.match(source, /deploy --prod \/runtime\/apps\/server/u);
+  assert.match(source, /^USER node$/mu);
+  assert.match(source, /^VOLUME \["\/data"\]$/mu);
+  assert.match(source, /^CMD \["node", "apps\/server\/dist\/main\.js"\]$/mu);
+  assert.doesNotMatch(source, /^COPY \. /mu);
+  assert.doesNotMatch(source, /(?:npm|pnpm) (?:run )?dev/u);
+});
+
+test("Server package limits production deploy files to dist", async () => {
+  const manifest = JSON.parse(await sourceFile("apps/server/package.json"));
+  assert.deepEqual(manifest.files, ["dist"]);
+});
+
+test("Docker build context excludes local outputs, credentials, and persistent data", async () => {
+  const source = await sourceFile(".dockerignore");
+  for (const excluded of [
+    ".git",
+    ".env",
+    "node_modules",
+    "dist",
+    "coverage",
+    "data",
+    "performance-results",
+    "release-assets",
+  ]) {
+    assert.match(source, new RegExp(`^${escapePattern(excluded)}$`, "mu"));
+  }
+  assert.match(source, /^!\.env\.docker\.example$/mu);
+});
+
+test("Compose binds three planes to loopback and hardens the container", async () => {
+  const source = await sourceFile("compose.yaml");
+  assert.equal(
+    matches(
+      source,
+      /^\s+host_ip: \$\{OPENPAGE_[A-Z_]+_BIND:-127\.0\.0\.1\}$/gmu,
+    ),
+    3,
+  );
+  for (const target of [3000, 3001, 9464])
+    assert.match(source, new RegExp(`target: ${target}\\b`, "u"));
+  assert.match(source, /^\s+read_only: true$/mu);
+  assert.match(source, /^\s+init: true$/mu);
+  assert.match(source, /^\s+stop_grace_period: 30s$/mu);
+  assert.match(source, /^\s+- ALL$/mu);
+  assert.match(source, /no-new-privileges:true/u);
+  assert.match(source, /\/tmp:rw,noexec,nosuid,nodev/u);
+  assert.match(source, /openpage-data:\/data/u);
+  assert.equal(matches(source, /io\.openpage\.docker-smoke\.run:/gu), 3);
+  assert.doesNotMatch(source, /privileged:\s*true/u);
+  assert.doesNotMatch(source, /network_mode:\s*host/u);
+});
+
+test("Caddy protects Management and never routes Metrics", async () => {
+  const source = await sourceFile("deploy/Caddyfile.example");
+  assert.match(source, /@management host \{\$OPENPAGE_MANAGEMENT_HOSTNAME\}/u);
+  assert.match(source, /basic_auth/u);
+  assert.match(source, /reverse_proxy server:3000/u);
+  assert.match(source, /@artifact host \{\$OPENPAGE_ARTIFACT_HOSTNAME\}/u);
+  assert.match(source, /reverse_proxy server:3001/u);
+  assert.match(source, /respond "Not Found" 404/u);
+  assert.doesNotMatch(source, /(?:9464|reverse_proxy\s+[^\n]*metrics)/u);
+});
+
+test("README makes Docker Compose the supported Server entry point with hostname and Management warnings", async () => {
+  const source = await sourceFile("README.md");
+  assert.match(source, /^## 用 Docker Compose 部署 Server$/mu);
+  assert.match(
+    source,
+    /docker compose --env-file \.env\.docker up --build --detach --wait/u,
+  );
+  assert.match(source, /Management 與 Artifact 必須使用不同 hostname/u);
+  assert.match(source, /Management API 沒有內建登入機制/u);
+  assert.match(
+    source,
+    /\[Server Docker 部署手冊\]\(docs\/operations\/server-docker-deployment\.md\)/u,
+  );
+  assert.doesNotMatch(source, /Server 的 Docker image 與部署流程目前未包含/u);
+});
+
+test("Docker CI is read-only, bounded, pinned, and has an always cleanup", async () => {
+  const source = await sourceFile(".github/workflows/ci.yml");
+  const dockerJob = source.slice(source.indexOf("  docker:\n"));
+  assert.match(source, /^permissions:\n  contents: read$/mu);
+  assert.match(dockerJob, /timeout-minutes: 25/u);
+  assert.match(dockerJob, /docker\/setup-qemu-action@[a-f0-9]{40}/u);
+  assert.match(dockerJob, /docker\/setup-buildx-action@[a-f0-9]{40}/u);
+  assert.match(dockerJob, /node --test scripts\/docker\/\*\.test\.mjs/u);
+  assert.match(dockerJob, /node scripts\/docker\/platforms\.mjs/u);
+  assert.match(dockerJob, /node scripts\/docker\/smoke\.mjs/u);
+  assert.match(dockerJob, /if: always\(\)/u);
+  assert.match(dockerJob, /node scripts\/docker\/cleanup\.mjs/u);
+  assert.doesNotMatch(
+    dockerJob,
+    /docker\s+login|--push|ghcr\.io|packages:\s*write/iu,
+  );
+});
+
+test("Build and smoke scripts cannot publish container images", async () => {
+  const platforms = await sourceFile("scripts/docker/platforms.mjs");
+  const smoke = await sourceFile("scripts/docker/smoke.mjs");
+  assert.match(platforms, /type=oci,dest=\$\{layout\},tar=false/u);
+  assert.match(platforms, /linux\/amd64/u);
+  assert.match(platforms, /linux\/arm64/u);
+  assert.match(smoke, /"--load"/u);
+  assert.match(smoke, /State\.ExitCode === 0/u);
+  assert.match(smoke, /State\.OOMKilled === false/u);
+  assert.match(smoke, /caddy:2\.10\.2-alpine@sha256:[a-f0-9]{64}/u);
+  assert.doesNotMatch(
+    `${platforms}\n${smoke}`,
+    /"--push"|docker\s+login|ghcr\.io/iu,
+  );
+});
+
+async function sourceFile(relativePath) {
+  return await readFile(path.join(workspace, relativePath), "utf8");
+}
+
+function matches(value, pattern) {
+  return [...value.matchAll(pattern)].length;
+}
+
+function escapePattern(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}

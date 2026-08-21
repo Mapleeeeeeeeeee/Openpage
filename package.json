@@ -18,7 +18,11 @@
     "demo:build": "node --experimental-strip-types scripts/build-demo-zip.ts",
     "demo:check": "node --experimental-strip-types scripts/build-demo-zip.ts --check",
     "demo:seed": "pnpm build && node --experimental-strip-types scripts/seed-demo.ts",
-    "docs:check": "prettier --check README.md docs/design/client-distribution.md docs/arch/client-distribution.md docs/operations/client-installation.md",
+    "docs:check": "prettier --check README.md docs/design/client-distribution.md docs/arch/client-distribution.md docs/operations/client-installation.md docs/design/server-docker-deployment.md docs/arch/server-docker-deployment.md docs/operations/server-docker-deployment.md",
+    "docker:build": "docker buildx build --load --platform linux/$(node -e \"const a=process.arch;if(a==='x64')process.stdout.write('amd64');else if(a==='arm64')process.stdout.write('arm64');else process.exit(1)\") -t openpage-server:local .",
+    "docker:check": "node --test scripts/docker/*.test.mjs",
+    "docker:platforms": "node scripts/docker/platforms.mjs",
+    "docker:smoke": "node scripts/docker/smoke.mjs",
     "dev": "pnpm --filter @static-html-publishing/artifact-policy build && pnpm --filter @static-html-publishing/contracts build && pnpm --filter @static-html-publishing/api-client build && pnpm --parallel --filter @static-html-publishing/server --filter @static-html-publishing/web dev",
     "pack:check": "pnpm --filter @static-html-publishing/cli build && node scripts/cli-pack-check.mjs",
     "preperf:quick": "pnpm build",
@@ -37,7 +41,7 @@
     "seed": "pnpm build && node --experimental-strip-types scripts/seed.ts",
     "start": "NODE_ENV=production node --env-file-if-exists=.env apps/server/dist/main.js",
     "typecheck": "pnpm --filter @static-html-publishing/server... build && pnpm --filter @static-html-publishing/api-client build && pnpm -r --if-present typecheck && tsc -p tsconfig.scripts.json",
-    "test": "pnpm api:check && pnpm pack:check && pnpm --filter @static-html-publishing/api-client build && pnpm -r --if-present test && pnpm test:scripts",
+    "test": "pnpm api:check && pnpm pack:check && pnpm --filter @static-html-publishing/api-client build && pnpm -r --if-present test && pnpm test:scripts && pnpm docker:check",
     "test:scripts": "bash scripts/test/process-cleanup.test.sh && pnpm build && node --test scripts/test/api-generation.test.mjs scripts/test/cli-pack-check.test.mjs && node --experimental-strip-types --test scripts/test/retention-qa-control.test.ts scripts/test/performance-schema.test.ts scripts/test/performance-harness.test.ts scripts/test/performance-signal.test.ts scripts/test/performance-verify-full.test.ts && bash scripts/test/retention-qa-harness.test.sh"
   },
   "devDependencies": {

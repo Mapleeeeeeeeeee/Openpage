@@ -55,3 +55,35 @@ jobs:
           for asset in openpage-page-cli.tar.gz openpage-skills.tar.gz install-page.sh checksums.txt; do
             cmp "release-assets/$asset" "release-assets-second/$asset"
           done
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Report Docker runtime
+        run: |
+          docker version
+          docker buildx version
+          docker compose version
+          docker info --format 'native architecture={{.Architecture}}'
+      - name: Verify Docker deployment policy
+        run: node --test scripts/docker/*.test.mjs
+      - name: Build both supported Linux platforms
+        run: node scripts/docker/platforms.mjs
+      - name: Run native container smoke
+        env:
+          OPENPAGE_DOCKER_SMOKE_STATE: ${{ runner.temp }}/openpage-docker-smoke-state.json
+        run: node scripts/docker/smoke.mjs
+      - name: Remove smoke-owned Docker resources
+        if: always()
+        env:
+          OPENPAGE_DOCKER_SMOKE_STATE: ${{ runner.temp }}/openpage-docker-smoke-state.json
+        run: node scripts/docker/cleanup.mjs
