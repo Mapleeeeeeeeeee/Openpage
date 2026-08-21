@@ -5,11 +5,17 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { spawn } from "node:child_process";
-import { ASSET_NAMES } from "./distribution-contract.mjs";
+import {
+  ASSET_NAMES,
+  OWNER_IDENTITY,
+  githubRepositoryFromOwnerIdentity,
+} from "./distribution-contract.mjs";
+import { assertStableTag } from "./verify-versions.mjs";
 
 const HOSTS = ["api.github.com", "github.com"];
 const ASSETS = new Set(ASSET_NAMES);
 const MARKER = "# openpage-candidate-origin-harness";
+const REPOSITORY = githubRepositoryFromOwnerIdentity(OWNER_IDENTITY);
 
 function usage() {
   return `Usage: node github-origin-harness.mjs \\
@@ -52,10 +58,7 @@ function parseArguments(argv) {
     if (values[required] === undefined)
       throw new Error(`${required} is required`);
   }
-  if (
-    !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(values["--tag"])
-  )
-    throw new Error("--tag must be stable vX.Y.Z");
+  assertStableTag(values["--tag"], "--tag");
   for (const flag of ["--assets", "--certificate", "--key", "--ca"]) {
     if (!path.isAbsolute(values[flag]))
       throw new Error(`${flag} must be absolute`);
@@ -88,7 +91,7 @@ function requestHandler(options) {
         return respond(response, 405, "method not allowed\n");
       if (
         host === "api.github.com" &&
-        url.pathname === "/repos/Mapleeeeeeeeeee/Openpage/releases/latest"
+        url.pathname === `/repos/${REPOSITORY}/releases/latest`
       ) {
         return respond(
           response,
@@ -97,7 +100,7 @@ function requestHandler(options) {
           "application/json",
         );
       }
-      const prefix = `/Mapleeeeeeeeeee/Openpage/releases/download/${options.tag}/`;
+      const prefix = `/${REPOSITORY}/releases/download/${options.tag}/`;
       if (host !== "github.com" || !url.pathname.startsWith(prefix))
         return respond(response, 404, "not found\n");
       const asset = url.pathname.slice(prefix.length);

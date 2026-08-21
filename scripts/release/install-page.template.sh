@@ -71,6 +71,8 @@ const PHASES = ["prepared", "payload-installed", "links-switched", "state-writte
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
 const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
 const DOWNLOAD_LIMITS = DISTRIBUTION_CONTRACT.assetSizeLimits;
+const STABLE_VERSION = new RegExp(`^${DISTRIBUTION_CONTRACT.stableVersionPatternSource}$`, "u");
+const SAFE_ASSET_NAME = new RegExp(`^${DISTRIBUTION_CONTRACT.safeAssetNamePatternSource}$`, "u");
 
 function fail(message) {
   throw new Error(message);
@@ -130,7 +132,7 @@ function parseOptions(argv) {
 function normalizeVersion(version) {
   if (version === "latest") return version;
   const normalized = version.startsWith("v") ? version : `v${version}`;
-  if (!/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(normalized)) fail(`invalid stable version: ${version}`);
+  if (!normalized.startsWith("v") || !STABLE_VERSION.test(normalized.slice(1))) fail(`invalid stable version: ${version}`);
   return normalized;
 }
 
@@ -176,9 +178,11 @@ function parseChecksums(text) {
   if (rows.length !== ASSETS.length) fail(`${CHECKSUMS_ASSET} must contain exactly ${ASSETS.length} rows`);
   const checksums = new Map();
   for (const row of rows) {
-    const match = /^([0-9a-f]{64})  ([A-Za-z0-9.-]+)$/.exec(row);
-    if (!match || !ASSETS.includes(match[2]) || checksums.has(match[2])) fail(`${CHECKSUMS_ASSET} has an invalid, duplicate, or unknown row`);
-    checksums.set(match[2], match[1]);
+    const separator = row.indexOf("  ");
+    const digest = separator < 0 ? "" : row.slice(0, separator);
+    const asset = separator < 0 ? "" : row.slice(separator + 2);
+    if (!/^[0-9a-f]{64}$/.test(digest) || !SAFE_ASSET_NAME.test(asset) || !ASSETS.includes(asset) || checksums.has(asset)) fail(`${CHECKSUMS_ASSET} has an invalid, duplicate, or unknown row`);
+    checksums.set(asset, digest);
   }
   for (const asset of ASSETS) if (!checksums.has(asset)) fail(`${CHECKSUMS_ASSET} is missing ${asset}`);
   return checksums;

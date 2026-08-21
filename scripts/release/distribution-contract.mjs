@@ -11,6 +11,22 @@ export const ARCHIVE_ROOTS = Object.freeze({
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
 export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
+export const STABLE_VERSION_PATTERN_SOURCE =
+  "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)";
+export const SAFE_ASSET_NAME_PATTERN_SOURCE = "[A-Za-z0-9._-]+";
+export const SAFE_ASSET_NAME_PATTERN = new RegExp(
+  `^${SAFE_ASSET_NAME_PATTERN_SOURCE}$`,
+  "u",
+);
+
+export function githubRepositoryFromOwnerIdentity(
+  ownerIdentity = OWNER_IDENTITY,
+) {
+  const match = /^github\.com\/([^/]+)\/([^/]+)$/u.exec(ownerIdentity);
+  if (match === null)
+    throw new Error("owner identity must be github.com/OWNER/REPO");
+  return `${match[1]}/${match[2]}`;
+}
 
 export const CHECKSUM_TARGETS = Object.freeze(
   [ARCHIVE_ASSETS.cli, ARCHIVE_ASSETS.skills, INSTALLER_ASSET].sort(),
@@ -47,6 +63,8 @@ export const LATEST_METADATA_MAX_BYTES = 1024 * 1024;
 
 export const DISTRIBUTION_CONTRACT = Object.freeze({
   ownerIdentity: OWNER_IDENTITY,
+  stableVersionPatternSource: STABLE_VERSION_PATTERN_SOURCE,
+  safeAssetNamePatternSource: SAFE_ASSET_NAME_PATTERN_SOURCE,
   archiveAssets: ARCHIVE_ASSETS,
   archiveRoots: ARCHIVE_ROOTS,
   installerAsset: INSTALLER_ASSET,

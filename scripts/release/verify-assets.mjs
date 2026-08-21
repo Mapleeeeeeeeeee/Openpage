@@ -22,13 +22,18 @@ import {
   INSTALLER_ASSET,
   DISTRIBUTION_CONTRACT,
   ASSET_SIZE_LIMITS,
+  SAFE_ASSET_NAME_PATTERN,
+  SAFE_ASSET_NAME_PATTERN_SOURCE,
 } from "./distribution-contract.mjs";
 import { verifyArchive } from "./archive-policy.mjs";
 import { sha256File } from "./archive-manifest.mjs";
 import { assertStableVersion } from "./verify-versions.mjs";
 
 const execFileAsync = promisify(execFile);
-const SAFE_ASSET_NAME = /^[A-Za-z0-9._-]+$/u;
+const CHECKSUM_ROW = new RegExp(
+  `^([a-f0-9]{64})  (${SAFE_ASSET_NAME_PATTERN_SOURCE})$`,
+  "u",
+);
 
 export function parseChecksums(text) {
   if (typeof text !== "string" || !text.endsWith("\n"))
@@ -40,7 +45,7 @@ export function parseChecksums(text) {
     );
   const result = new Map();
   for (const line of lines) {
-    const match = /^([a-f0-9]{64})  ([A-Za-z0-9._-]+)$/u.exec(line);
+    const match = CHECKSUM_ROW.exec(line);
     if (match === null)
       throw new Error(`Invalid checksum row: ${JSON.stringify(line)}`);
     if (!CHECKSUM_TARGETS.includes(match[2]))
@@ -165,14 +170,14 @@ async function writeWorkflowMetadata(directory) {
   for (const [name, value] of Object.entries(values)) {
     if (
       !/^OPENPAGE_[A-Z_]+$/u.test(name) ||
-      !SAFE_ASSET_NAME.test(value.replaceAll("/", ""))
+      !SAFE_ASSET_NAME_PATTERN.test(value.replaceAll("/", ""))
     )
       throw new Error(`Unsafe workflow metadata: ${name}`);
   }
   if (new Set(ASSET_NAMES).size !== ASSET_NAMES.length)
     throw new Error("Workflow asset names must be unique");
   for (const name of ASSET_NAMES) {
-    if (!SAFE_ASSET_NAME.test(name))
+    if (!SAFE_ASSET_NAME_PATTERN.test(name))
       throw new Error(`Unsafe workflow asset name: ${name}`);
   }
   await mkdir(directory, { recursive: true, mode: 0o755 });

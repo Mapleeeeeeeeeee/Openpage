@@ -175,8 +175,16 @@ jobs:
           CURRENT_TAG: ${{ github.ref_name }}
         run: |
           gh api --paginate --slurp 'repos/${{ github.repository }}/releases?per_page=100' > "$RUNNER_TEMP/releases.json"
-          previous=$(node -e 'const fs=require("fs"); const current=process.env.CURRENT_TAG.slice(1).split(".").map(Number); const lower=v=>{const p=v.split(".").map(Number); return p[0]<current[0]||(p[0]===current[0]&&(p[1]<current[1]||(p[1]===current[1]&&p[2]<current[2])))}; const rows=JSON.parse(fs.readFileSync(process.argv[1])).flat().filter(r=>!r.draft&&!r.prerelease&&/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(r.tag_name)&&lower(r.tag_name.slice(1))).sort((a,b)=>a.tag_name.localeCompare(b.tag_name,undefined,{numeric:true})); process.stdout.write(rows.at(-1)?.tag_name??"")' "$RUNNER_TEMP/releases.json")
-          printf 'tag=%s\n' "$previous" >> "$GITHUB_OUTPUT"
+          node scripts/release/select-previous-release.mjs \
+            --releases "$RUNNER_TEMP/releases.json" --current-tag "$CURRENT_TAG" \
+            --artifact "$RUNNER_TEMP/previous-release-selection.json" \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: previous-release-selection
+          path: ${{ runner.temp }}/previous-release-selection.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Upgrade the tracked bootstrap with the exact candidate assets
         if: steps.previous.outputs.tag == ''
         env:
@@ -282,7 +290,6 @@ jobs:
           set -eu
           set --
           while IFS= read -r asset; do
-            case "$asset" in (*[!A-Za-z0-9._-]*|'') echo "invalid release asset: $asset" >&2; exit 1;; esac
             set -- "$@" "release-assets/$asset"
           done < "$OPENPAGE_ASSET_NAMES_FILE"
           test "$#" -gt 0

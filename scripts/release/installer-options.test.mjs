@@ -56,6 +56,23 @@ test("generated installer is current and exposes the fixed public options", asyn
   }
 });
 
+test("generated installer embeds the distribution contract byte-for-byte", async () => {
+  const [source, contract] = await Promise.all([
+    readFile(installer, "utf8"),
+    readFile(
+      path.join(repositoryRoot, "scripts/release/distribution-contract.mjs"),
+      "utf8",
+    ),
+  ]);
+  assert.match(
+    source,
+    new RegExp(
+      `${escapePattern(contract.trimEnd())}\n__OPENPAGE_DISTRIBUTION_CONTRACT_END__`,
+      "u",
+    ),
+  );
+});
+
 test("public installer keeps GitHub origins fixed while the external harness remains explicit", async () => {
   const source = await readFile(installer, "utf8");
   const template = await readFile(
@@ -74,7 +91,20 @@ test("public installer keeps GitHub origins fixed while the external harness rem
   );
   assert.match(harness.stdout, /--assets DIR --tag vX\.Y\.Z/);
   assert.match(harness.stdout, /--certificate FILE --key FILE --ca FILE/);
+  const harnessSource = await readFile(
+    path.join(repositoryRoot, "scripts/release/github-origin-harness.mjs"),
+    "utf8",
+  );
+  assert.match(
+    harnessSource,
+    /githubRepositoryFromOwnerIdentity\(OWNER_IDENTITY\)/u,
+  );
+  assert.doesNotMatch(harnessSource, /Mapleeeeeeeeeee\/Openpage/u);
 });
+
+function escapePattern(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
 
 for (const [name, args, expected] of [
   [

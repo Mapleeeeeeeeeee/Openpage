@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { DISTRIBUTION_CONTRACT } from "./distribution-contract.mjs";
+import { assertStableVersion } from "./verify-versions.mjs";
 
 const releaseDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(releaseDirectory, "../..");
@@ -30,9 +31,7 @@ const [template, archivePolicy, distributionContract, packageManifest] =
     ),
   ]);
 
-if (!/^\d+\.\d+\.\d+$/.test(packageManifest.version)) {
-  throw new Error("Root package version must be stable SemVer.");
-}
+assertStableVersion(packageManifest.version, "Root package version");
 if (archivePolicy.includes("__OPENPAGE_ARCHIVE_POLICY_END__")) {
   throw new Error("Archive policy contains the installer section marker.");
 }
@@ -48,11 +47,10 @@ const rendered = template
     "@OPENPAGE_DISTRIBUTION_CONTRACT_JSON@",
     JSON.stringify(DISTRIBUTION_CONTRACT),
   )
-  .replace(
-    "@OPENPAGE_DISTRIBUTION_CONTRACT_SOURCE@",
+  .replace("@OPENPAGE_DISTRIBUTION_CONTRACT_SOURCE@", () =>
     distributionContract.trimEnd(),
   )
-  .replace("@OPENPAGE_ARCHIVE_POLICY_SOURCE@", archivePolicy.trimEnd());
+  .replace("@OPENPAGE_ARCHIVE_POLICY_SOURCE@", () => archivePolicy.trimEnd());
 
 if (rendered.includes("@OPENPAGE_")) {
   throw new Error("Installer template contains an unresolved placeholder.");

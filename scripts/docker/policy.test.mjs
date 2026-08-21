@@ -118,6 +118,12 @@ test("Compose binds three planes to loopback and hardens the container", async (
   assert.match(source, /no-new-privileges:true/u);
   assert.match(source, /\/tmp:rw,noexec,nosuid,nodev/u);
   assert.match(source, /openpage-data:\/data/u);
+  assert.doesNotMatch(
+    source,
+    /^\s+healthcheck:/mu,
+    "Compose must inherit the image-native Dockerfile healthcheck",
+  );
+  assert.doesNotMatch(smokeOverride, /^\s+healthcheck:/mu);
   assert.doesNotMatch(source, /OPENPAGE_RUN_ID|docker-smoke/u);
   assert.equal(
     matches(
@@ -201,6 +207,9 @@ test("Build and smoke scripts cannot publish container images", async () => {
   assert.match(smoke, /Runtime image contains development-only paths/u);
   assert.match(smoke, /State\.ExitCode === 0/u);
   assert.match(smoke, /State\.OOMKilled === false/u);
+  assert.match(smoke, /async function waitForHealthy\(container\)/u);
+  assert.match(smoke, /State\.Health\?\.Status/u);
+  assert.match(smoke, /await waitForHealthy\(container\)/u);
   assert.match(smoke, /caddy:2\.10\.2-alpine@sha256:[a-f0-9]{64}/u);
   assert.doesNotMatch(
     `${platforms}\n${smoke}`,

@@ -57,7 +57,7 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 
 const INSTALLER_VERSION = "0.1.0";
-const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
+const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","stableVersionPatternSource":"(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)","safeAssetNamePatternSource":"[A-Za-z0-9._-]+","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
 const OWNER_IDENTITY = DISTRIBUTION_CONTRACT.ownerIdentity;
 const API_ORIGIN = "https://api.github.com";
 const DOWNLOAD_ORIGIN = `https://${OWNER_IDENTITY}`;
@@ -71,6 +71,8 @@ const PHASES = ["prepared", "payload-installed", "links-switched", "state-writte
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
 const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
 const DOWNLOAD_LIMITS = DISTRIBUTION_CONTRACT.assetSizeLimits;
+const STABLE_VERSION = new RegExp(`^${DISTRIBUTION_CONTRACT.stableVersionPatternSource}$`, "u");
+const SAFE_ASSET_NAME = new RegExp(`^${DISTRIBUTION_CONTRACT.safeAssetNamePatternSource}$`, "u");
 
 function fail(message) {
   throw new Error(message);
@@ -130,7 +132,7 @@ function parseOptions(argv) {
 function normalizeVersion(version) {
   if (version === "latest") return version;
   const normalized = version.startsWith("v") ? version : `v${version}`;
-  if (!/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(normalized)) fail(`invalid stable version: ${version}`);
+  if (!normalized.startsWith("v") || !STABLE_VERSION.test(normalized.slice(1))) fail(`invalid stable version: ${version}`);
   return normalized;
 }
 
@@ -176,9 +178,11 @@ function parseChecksums(text) {
   if (rows.length !== ASSETS.length) fail(`${CHECKSUMS_ASSET} must contain exactly ${ASSETS.length} rows`);
   const checksums = new Map();
   for (const row of rows) {
-    const match = /^([0-9a-f]{64})  ([A-Za-z0-9.-]+)$/.exec(row);
-    if (!match || !ASSETS.includes(match[2]) || checksums.has(match[2])) fail(`${CHECKSUMS_ASSET} has an invalid, duplicate, or unknown row`);
-    checksums.set(match[2], match[1]);
+    const separator = row.indexOf("  ");
+    const digest = separator < 0 ? "" : row.slice(0, separator);
+    const asset = separator < 0 ? "" : row.slice(separator + 2);
+    if (!/^[0-9a-f]{64}$/.test(digest) || !SAFE_ASSET_NAME.test(asset) || !ASSETS.includes(asset) || checksums.has(asset)) fail(`${CHECKSUMS_ASSET} has an invalid, duplicate, or unknown row`);
+    checksums.set(asset, digest);
   }
   for (const asset of ASSETS) if (!checksums.has(asset)) fail(`${CHECKSUMS_ASSET} is missing ${asset}`);
   return checksums;
@@ -1387,6 +1391,22 @@ export const ARCHIVE_ROOTS = Object.freeze({
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
 export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
+export const STABLE_VERSION_PATTERN_SOURCE =
+  "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)";
+export const SAFE_ASSET_NAME_PATTERN_SOURCE = "[A-Za-z0-9._-]+";
+export const SAFE_ASSET_NAME_PATTERN = new RegExp(
+  `^${SAFE_ASSET_NAME_PATTERN_SOURCE}$`,
+  "u",
+);
+
+export function githubRepositoryFromOwnerIdentity(
+  ownerIdentity = OWNER_IDENTITY,
+) {
+  const match = /^github\.com\/([^/]+)\/([^/]+)$/u.exec(ownerIdentity);
+  if (match === null)
+    throw new Error("owner identity must be github.com/OWNER/REPO");
+  return `${match[1]}/${match[2]}`;
+}
 
 export const CHECKSUM_TARGETS = Object.freeze(
   [ARCHIVE_ASSETS.cli, ARCHIVE_ASSETS.skills, INSTALLER_ASSET].sort(),
@@ -1423,6 +1443,8 @@ export const LATEST_METADATA_MAX_BYTES = 1024 * 1024;
 
 export const DISTRIBUTION_CONTRACT = Object.freeze({
   ownerIdentity: OWNER_IDENTITY,
+  stableVersionPatternSource: STABLE_VERSION_PATTERN_SOURCE,
+  safeAssetNamePatternSource: SAFE_ASSET_NAME_PATTERN_SOURCE,
   archiveAssets: ARCHIVE_ASSETS,
   archiveRoots: ARCHIVE_ROOTS,
   installerAsset: INSTALLER_ASSET,

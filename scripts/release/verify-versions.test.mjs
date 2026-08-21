@@ -5,7 +5,10 @@ import path from "node:path";
 import test from "node:test";
 import {
   VERSION_MANIFESTS,
+  assertStableTag,
   assertStableVersion,
+  compareStableVersions,
+  selectPreviousStableRelease,
   verifyVersions,
 } from "./verify-versions.mjs";
 
@@ -24,6 +27,30 @@ test("stable version policy rejects ambiguous version syntax", () => {
     assert.throws(() => assertStableVersion(invalid), /stable X\.Y\.Z/u);
   }
   assert.equal(assertStableVersion("0.1.0"), "0.1.0");
+});
+
+test("canonical stable version helpers compare and select only lower releases", () => {
+  assert.equal(assertStableTag("v1.2.3"), "v1.2.3");
+  assert.throws(() => assertStableTag("v01.2.3"), /stable X\.Y\.Z/u);
+  assert.equal(compareStableVersions("1.10.0", "1.9.9"), 1);
+  assert.equal(
+    compareStableVersions("9007199254740993.0.0", "9007199254740992.0.0"),
+    1,
+  );
+  assert.equal(
+    selectPreviousStableRelease(
+      [
+        [
+          { tag_name: "v1.9.9", draft: false, prerelease: false },
+          { tag_name: "v01.2.3", draft: false, prerelease: false },
+          { tag_name: "v1.10.0", draft: false, prerelease: true },
+        ],
+        [{ tag_name: "v2.0.0", draft: false, prerelease: false }],
+      ],
+      "v1.10.0",
+    ),
+    "v1.9.9",
+  );
 });
 
 test("seven canonical manifests and release tag must agree exactly", async () => {

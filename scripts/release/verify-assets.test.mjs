@@ -20,6 +20,14 @@ test("checksum contract accepts exactly the three sorted fixed assets", () => {
   assert.deepEqual([...parseChecksums(valid).keys()], CHECKSUM_TARGETS);
 });
 
+test("checksum parser applies the shared underscore-safe asset grammar", () => {
+  const underscored = valid.replace(
+    ARCHIVE_ASSETS.skills,
+    "openpage_skills.tar.gz",
+  );
+  assert.throws(() => parseChecksums(underscored), /Unknown checksum asset/u);
+});
+
 test("checksum contract rejects ambiguous or incomplete rows", () => {
   assert.throws(
     () =>

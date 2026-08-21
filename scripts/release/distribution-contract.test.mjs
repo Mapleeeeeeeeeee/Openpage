@@ -12,7 +12,11 @@ import {
   INSTALLER_ASSET,
   LATEST_METADATA_MAX_BYTES,
   OWNER_IDENTITY,
+  SAFE_ASSET_NAME_PATTERN,
+  SAFE_ASSET_NAME_PATTERN_SOURCE,
   SKILL_NAMES,
+  STABLE_VERSION_PATTERN_SOURCE,
+  githubRepositoryFromOwnerIdentity,
 } from "./distribution-contract.mjs";
 
 test("distribution contract exposes the complete fixed release surface", () => {
@@ -41,6 +45,8 @@ test("distribution contract exposes the complete fixed release surface", () => {
   ]);
   assert.deepEqual(DISTRIBUTION_CONTRACT, {
     ownerIdentity: OWNER_IDENTITY,
+    stableVersionPatternSource: STABLE_VERSION_PATTERN_SOURCE,
+    safeAssetNamePatternSource: SAFE_ASSET_NAME_PATTERN_SOURCE,
     archiveAssets: ARCHIVE_ASSETS,
     archiveRoots: ARCHIVE_ROOTS,
     installerAsset: INSTALLER_ASSET,
@@ -52,6 +58,22 @@ test("distribution contract exposes the complete fixed release surface", () => {
     assetSizeLimits: ASSET_SIZE_LIMITS,
     latestMetadataMaxBytes: LATEST_METADATA_MAX_BYTES,
   });
+});
+
+test("repository routes and serialized validation patterns come from the contract", () => {
+  assert.equal(
+    githubRepositoryFromOwnerIdentity("github.com/new-owner/renamed_repo"),
+    "new-owner/renamed_repo",
+  );
+  assert.throws(
+    () => githubRepositoryFromOwnerIdentity("gitlab.com/owner/repo"),
+    /github\.com\/OWNER\/REPO/u,
+  );
+  assert.equal(
+    new RegExp(`^${STABLE_VERSION_PATTERN_SOURCE}$`, "u").test("01.2.3"),
+    false,
+  );
+  assert.equal(SAFE_ASSET_NAME_PATTERN.test("asset_name.tar.gz"), true);
 });
 
 test("distribution contract collections cannot be mutated by consumers", () => {

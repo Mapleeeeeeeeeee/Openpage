@@ -199,8 +199,17 @@ export function assertReleasePolicy(source) {
   );
   assert.match(upgrade, /upgrade-prefix\/bin\/page" --version.*RELEASE_TAG#v/);
   assert.match(source, /steps\.previous\.outputs\.tag/);
+  assert.match(upgrade, /node scripts\/release\/select-previous-release\.mjs/u);
+  assert.match(
+    upgrade,
+    /--artifact "\$RUNNER_TEMP\/previous-release-selection\.json"/u,
+  );
+  assert.match(upgrade, /--github-output "\$GITHUB_OUTPUT"/u);
+  assert.match(upgrade, /name: previous-release-selection/u);
+  assert.doesNotMatch(upgrade, /node -e ['"]const fs=/u);
   assert.match(upgrade, /corrupt-assets\/\$OPENPAGE_CLI_ASSET/);
   assert.match(publish, /done < "\$OPENPAGE_ASSET_NAMES_FILE"/);
+  assert.doesNotMatch(publish, /A-Za-z0-9\._-/u);
   assert.match(publish, /gh release upload[^\n]+"\$@"/);
   assert.equal(
     (publish.match(/set -- "\$@" "release-assets\/\$asset"/gu) ?? []).length,

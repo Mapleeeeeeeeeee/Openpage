@@ -2,6 +2,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { STABLE_VERSION_PATTERN_SOURCE } from "./distribution-contract.mjs";
 
 export const VERSION_MANIFESTS = Object.freeze([
   "package.json",
@@ -12,8 +13,10 @@ export const VERSION_MANIFESTS = Object.freeze([
   "packages/artifact-policy/package.json",
   "packages/contracts/package.json",
 ]);
-export const STABLE_VERSION =
-  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u;
+export const STABLE_VERSION = new RegExp(
+  `^${STABLE_VERSION_PATTERN_SOURCE}$`,
+  "u",
+);
 
 export function assertStableVersion(version, label = "version") {
   if (typeof version !== "string" || !STABLE_VERSION.test(version)) {
@@ -22,6 +25,56 @@ export function assertStableVersion(version, label = "version") {
     );
   }
   return version;
+}
+
+export function assertStableTag(tag, label = "tag") {
+  if (typeof tag !== "string" || !tag.startsWith("v")) {
+    throw new Error(`${label} must be a stable vX.Y.Z tag`);
+  }
+  assertStableVersion(tag.slice(1), label);
+  return tag;
+}
+
+export function compareStableVersions(left, right) {
+  const leftParts = assertStableVersion(left, "left version").split(".");
+  const rightParts = assertStableVersion(right, "right version").split(".");
+  for (let index = 0; index < leftParts.length; index += 1) {
+    if (leftParts[index].length !== rightParts[index].length)
+      return leftParts[index].length < rightParts[index].length ? -1 : 1;
+    if (leftParts[index] !== rightParts[index])
+      return leftParts[index] < rightParts[index] ? -1 : 1;
+  }
+  return 0;
+}
+
+export function selectPreviousStableRelease(releases, currentTag) {
+  assertStableTag(currentTag, "current tag");
+  if (!Array.isArray(releases)) throw new Error("releases must be an array");
+  const currentVersion = currentTag.slice(1);
+  let previousTag;
+  for (const release of releases.flat()) {
+    if (
+      release === null ||
+      typeof release !== "object" ||
+      release.draft !== false ||
+      release.prerelease !== false ||
+      typeof release.tag_name !== "string"
+    )
+      continue;
+    try {
+      assertStableTag(release.tag_name, "release tag");
+    } catch {
+      continue;
+    }
+    const version = release.tag_name.slice(1);
+    if (compareStableVersions(version, currentVersion) >= 0) continue;
+    if (
+      previousTag === undefined ||
+      compareStableVersions(version, previousTag.slice(1)) > 0
+    )
+      previousTag = release.tag_name;
+  }
+  return previousTag;
 }
 
 export async function verifyVersions({ workspaceDirectory, tag } = {}) {
