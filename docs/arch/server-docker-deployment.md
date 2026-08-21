@@ -64,13 +64,15 @@ Runtime `WORKDIR` 是 `/opt/openpage`，啟動命令固定為 exec-form `node ap
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `Dockerfile`                      | Locked install、targeted build、pnpm production deploy、runtime filesystem、healthcheck與process contract。 | Runtime configuration、TLS、reverse proxy、Release publishing。                 |
 | `compose.yaml`                    | 單機預設值、port/volume mapping、container hardening、沿用image health狀態與stop policy。                   | Health probe定義、DNS、certificate、Management authentication、多replica。      |
-| `loadConfig`                      | 將 `METRICS_HOST` 驗證並轉成 typed config。                                                                 | 判斷是否正在 container 內、偷偷改變非 Docker 預設。                             |
+| `loadConfig`                      | 驗證`METRICS_HOST`與public origins，並以`public_host_conflict`/`metrics_host_invalid` stable issue ID分類。 | 判斷是否正在container內、以顯示訊息作machine contract或改變非Docker預設。       |
+| Public origin identity            | 以DNS語意比較Management/Artifact hostname，忽略大小寫、port與trailing root dot。                            | 改寫使用者設定的public URL或把不同DNS hostname視為相同。                        |
 | `MetricsServer`                   | 在指定 host/port 提供獨立 Prometheus listener，並等待 active connection 關閉。                              | 將 `/metrics` 掛進 Management 或 Artifact server、實作網路 ACL。                |
 | `main.ts` / `Application.close()` | 接收 SIGTERM 並依既有順序 drain listeners、停止 background work、關閉 SQLite。                              | Docker-specific branching、強制 `process.exit()`。                              |
 | `scripts/docker/platforms.mjs`    | 建立雙平台 OCI layout，遞迴驗證 descriptor、digest、media type 與 platform。                                | Push image、登入 registry、把 cross-build 宣稱成 cross-platform runtime smoke。 |
 | `scripts/docker/smoke.mjs`        | 建立唯一 Compose project，走真實 Server 與 Caddy container journey，並持久化run-owned state。               | Mock Docker API、`docker system prune`、使用固定 shared resource name。         |
 | `scripts/docker/smoke-state.mjs`  | 集中state schema、resource命名與ownership label。                                                           | 執行Docker命令或接受foreign workspace/state。                                   |
 | `scripts/docker/cleanup.mjs`      | 驗證state identity後精確清理該run資源。                                                                     | 無state刪除、跨run刪除或廣域prune。                                             |
+| `scripts/docker/command.mjs`      | 集中Docker subprocess、bounded diagnostic tail與禁止publish的command boundary。                             | Registry login/push、繞過wrapper啟動Docker或無界保存build log。                 |
 | CI Docker job                     | 在乾淨 runner 建置與執行 smoke，提供合併 gate。                                                             | 發布 GHCR、使用 release credentials、重複執行整套 pnpm quality job。            |
 
 ## Interface Design
@@ -92,6 +94,7 @@ export type MetricsServerOptions = {
 
 export class MetricsServer {
   constructor(registry: Registry, options: MetricsServerOptions);
+  address(): ReturnType<Server["address"]>;
   start(): Promise<void>;
   close(): Promise<void>;
 }
@@ -319,7 +322,7 @@ SIGTERM 的 request drain 另由 application integration test 以真實 Fastify 
 
 Smoke 失敗時輸出 `docker compose ps`、container inspect 與 bounded logs；log 不回顯 environment。Cleanup 不使用 `docker system prune`、無 filter 的 `docker rm` 或固定 shared volume 名稱。
 
-Invalid startup cases 不重用 healthy Server process。Smoke 以同一個已建置的native image建立獨立、帶run label的container，為三個listener配置ephemeral published ports，等待process結束後再檢查exit code與所有ports不可達。Log reader逐行解析JSON，只計算`level: "fatal"`的structured record並要求exactly one；任何無法解析的application log line、第二筆fatal或marker出現在stdout/stderr都讓測試失敗。Same-origin case驗證既有public URL rule；invalid Metrics host case驗證新schema在開listener前拒絕輸入。兩案完成後逐一remove exact container，並用run label確認沒有owned resource。
+Invalid startup cases 不重用 healthy Server process。Smoke 以同一個已建置的native image建立獨立、帶run label的container，為三個listener配置ephemeral published ports，等待process結束後再檢查exit code與所有ports不可達。Log reader逐行解析JSON，只計算`level: "fatal"`的structured record並要求exactly one；任何無法解析的application log line、第二筆fatal或marker出現在stdout/stderr都讓測試失敗。Same-origin case要求`CONFIG_PUBLIC_HOST_CONFLICT`；invalid Metrics host case要求`CONFIG_METRICS_HOST_INVALID`，兩者都在開listener前拒絕輸入。兩案完成後逐一remove exact container，並用run label確認沒有owned resource。
 
 History assertion不只比較array長度。Smoke保存v1/v2的deployment ID、version number、label、createdAt、isActive，以及site的`activeDeploymentId`；fresh container重啟後逐欄deep-equal。`lifecycle.lastActivityAt`可能因Artifact GET前進，不拿來冒充history equality。
 

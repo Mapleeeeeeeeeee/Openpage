@@ -49,6 +49,7 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 | `scripts/release/render-installer.mjs`                 | 將 installer template 與 canonical archive validator 組合成 `install-page.sh`；`--check` 防止生成檔漂移。                                                  |
 | `scripts/release/install-page.template.sh`             | Installer shell flow；archive validator 由 renderer 注入，不手動複製兩份政策。                                                                             |
 | `scripts/release/verify-assets.mjs`                    | 驗證固定 asset allowlist、checksums、archive manifests、版本與 executable contract。                                                                       |
+| `scripts/release/candidate-cli-smoke.mjs`              | 解出並搬移已驗證的candidate CLI asset，以bounded subprocess執行`page --version`與`page --help`。                                                           |
 | `scripts/release/verify-versions.mjs`                  | 驗證 tag 與 canonical package versions。                                                                                                                   |
 | `scripts/release/select-previous-release.mjs`          | 依canonical stable SemVer選出前一個Release並產生workflow output，不在YAML重寫版本規則。                                                                    |
 | `scripts/release/validate-workflow-upgrade-inputs.mjs` | 使用canonical tag/asset grammar驗證bootstrap upgrade輸入，shell不另維護規則。                                                                              |
@@ -241,7 +242,7 @@ Triggers 是 `pull_request` 與 `push` 到 `main`。Workflow-level permissions �
 CI使用三個可平行的jobs；branch protection要求三者全部成功：
 
 1. `quality`：frozen install後執行build、typecheck、test、coverage、acceptance、docs與release tests。
-2. `package`：獨立frozen install，建立兩份candidate assets，從verifier metadata取得完整asset allowlist並逐一比較bytes。
+2. `package`：獨立frozen install後依序build workspace、建立candidate assets、verify、搬移並執行candidate CLI，再建立第二份assets並依verifier metadata的完整allowlist逐一比較bytes。
 3. `docker`：使用pinned Buildx/QEMU完成雙平台build，再執行native Compose/Caddy smoke與always-run owned cleanup。
 
 不在 PR job 使用 secrets、不執行 `pull_request_target`、不授予 `contents: write`。效能 full soak 沿用既有 release／scheduled政策，不因 client distribution 重複接進每次 PR；installer acceptance 只做 bounded resource smoke。
