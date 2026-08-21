@@ -668,6 +668,130 @@ test("API URL preflight never writes through a macOS home config path when insta
   assert.deepEqual(await readFile(externalConfig), originalBytes);
 });
 
+test("invalid API URLs report a safe actionable diagnostic without changing client state", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-invalid-api-url-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
+  const secret = "do-not-print-this-token";
+  const cases = [
+    "file:///tmp/server",
+    `https://publisher.example/\n\"}\nOpenpage installer: forged\nTOKEN=${secret}`,
+  ];
+
+  for (const [index, apiUrl] of cases.entries()) {
+    const home = path.join(root, `home-${index}`);
+    const prefix = path.join(root, `prefix-${index}`);
+    const codexHome = path.join(root, `codex-${index}`);
+    const result = await invoke(
+      [
+        "--version",
+        "0.1.0",
+        "--prefix",
+        prefix,
+        "--api-url",
+        apiUrl,
+        "--skills",
+        "all",
+        "--non-interactive",
+      ],
+      { HOME: home, CODEX_HOME: codexHome, PATH: commandPath },
+    );
+
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, "");
+    assert.equal(
+      result.stderr,
+      "Openpage installer: config set preflight failed: INVALID_API_URL: API URL must be an HTTP or HTTPS origin without credentials, path, query, or fragment.\n",
+    );
+    assert.doesNotMatch(result.stderr, new RegExp(secret, "u"));
+    assert.doesNotMatch(result.stderr, /forged|runtime\.mjs|config-validation|TOKEN=/u);
+    await assert.rejects(readFile(path.join(prefix, "bin", "page")), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(prefix, "share", "openpage", "install-state.json")), { code: "ENOENT" });
+    for (const skillRoot of [path.join(codexHome, "skills"), path.join(home, ".claude", "skills")]) {
+      for (const skill of ["openpage-admin", "openpage-publish"]) {
+        await assert.rejects(readFile(path.join(skillRoot, skill, "SKILL.md")), { code: "ENOENT" });
+      }
+    }
+    for (const config of [
+      path.join(home, ".config", "openpage-nodejs", "config.json"),
+      path.join(home, "Library", "Preferences", "openpage-nodejs", "config.json"),
+    ]) {
+      await assert.rejects(readFile(config), { code: "ENOENT" });
+    }
+  }
+});
+
+test("a config commit error reports safe CLI context and rolls back CLI and Skills", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-config-commit-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const home = path.join(root, "home");
+  const codexHome = path.join(root, "codex-home");
+  const prefix = path.join(root, "prefix");
+  const environment = { HOME: home, CODEX_HOME: codexHome, PATH: commandPath };
+
+  const initial = await invoke(
+    [
+      "--version",
+      "0.0.0",
+      "--prefix",
+      prefix,
+      "--api-url",
+      "https://old.example",
+      "--non-interactive",
+    ],
+    environment,
+  );
+  assert.equal(initial.status, 0, initial.stderr);
+
+  const failed = await invoke(
+    [
+      "--version",
+      "0.1.0",
+      "--prefix",
+      prefix,
+      "--api-url",
+      "https://new.example",
+      "--skills",
+      "all",
+      "--non-interactive",
+    ],
+    { ...environment, OPENPAGE_FIXTURE_CONFIG_SET_FAIL_AFTER_PREFLIGHT: "1" },
+  );
+
+  assert.notEqual(failed.status, 0);
+  assert.equal(failed.stdout, "");
+  assert.equal(
+    failed.stderr,
+    "Openpage installer: config set failed: CONFIG_IO_ERROR: The CLI config could not be read or updated. Request ID: req_fixture-123\n",
+  );
+  assert.doesNotMatch(failed.stderr, /fixture-secret|config\.json|runtime\.mjs/u);
+  const launcher = path.join(prefix, "bin", "page");
+  assert.equal(
+    (await execFileAsync(launcher, ["--version"], { env: environment })).stdout.trim(),
+    "0.0.0",
+  );
+  const config = JSON.parse(
+    (await execFileAsync(launcher, ["config", "get", "api-url", "--json"], { env: environment })).stdout,
+  );
+  assert.equal(config.data.value, "https://old.example");
+  assert.equal(
+    JSON.parse(await readFile(path.join(prefix, "share", "openpage", "install-state.json"), "utf8"))
+      .currentVersion,
+    "0.0.0",
+  );
+  for (const skillRoot of [path.join(codexHome, "skills"), path.join(home, ".claude", "skills")]) {
+    for (const skill of ["openpage-admin", "openpage-publish"]) {
+      await assert.rejects(readFile(path.join(skillRoot, skill, "SKILL.md")), { code: "ENOENT" });
+    }
+  }
+});
+
 test("client journey installs, survives a corrupt upgrade, upgrades with Skills, and uninstalls without deleting config", async () => {
   const root = await mkdtemp(
     path.join(os.tmpdir(), "openpage-installer-acceptance-"),

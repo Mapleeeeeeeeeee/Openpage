@@ -36,6 +36,39 @@ function output(data) {
   );
 }
 
+function invalidApiUrl(value) {
+  process.stdout.write(
+    `${JSON.stringify({
+      ok: false,
+      error: {
+        code: "INVALID_API_URL",
+        message:
+          "API URL must be an HTTP or HTTPS origin without credentials, path, query, or fragment.",
+        details: { value },
+      },
+    })}\n`,
+  );
+  process.exit(2);
+}
+
+function injectedConfigError() {
+  process.stdout.write(
+    `${JSON.stringify({
+      ok: false,
+      error: {
+        code: "CONFIG_IO_ERROR",
+        message: `Could not update ${os.homedir()}/config.json; TOKEN=fixture-secret`,
+        details: {
+          path: `${os.homedir()}/config.json`,
+          requestId: "req_fixture-123",
+          token: "fixture-secret",
+        },
+      },
+    })}\n`,
+  );
+  process.exit(2);
+}
+
 if (
   command.length === 1 &&
   command[0] === "--version" &&
@@ -84,9 +117,29 @@ else if (command[0] === "config" && command[1] === "list") {
   command[2] === "api-url" &&
   command[3]
 ) {
-  const value = new URL(command[3]).toString().replace(/\/$/, "");
-  if (!value.startsWith("http://") && !value.startsWith("https://"))
-    throw new Error("invalid API URL");
+  if (
+    process.env.OPENPAGE_FIXTURE_CONFIG_SET_FAIL_AFTER_PREFLIGHT &&
+    !os.homedir().includes("config-validation-home")
+  ) {
+    injectedConfigError();
+  }
+  let parsed;
+  try {
+    parsed = new URL(command[3]);
+  } catch {
+    invalidApiUrl(command[3]);
+  }
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    invalidApiUrl(command[3]);
+  }
+  const value = parsed.origin;
   const config = await readConfig();
   config.apiUrl = value;
   await writeConfig(config);

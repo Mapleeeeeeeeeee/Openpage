@@ -614,7 +614,7 @@ function rollbackTransaction(paths, transaction) {
   for (const change of [...transaction.journal.skillChanges].reverse()) {
     assertSafeSkillChange(change, transaction.journal.id);
     if (change.staged) disposeDirectory(transaction, change.staged, (target) => assertTransactionDirectory(target, change.staged, transaction.journal.id), "Skill staging");
-    if (existsSync(change.backup)) {
+    if (change.backup && existsSync(change.backup)) {
       const skillName = path.basename(change.target);
       assertOwnedSkillTarget(change.backup, skillName);
       if (existsSync(change.target) || hasDisposal(transaction, change.target)) {
@@ -979,6 +979,46 @@ function executeCli(script, args, environment = process.env) {
   return run(process.execPath, [script, ...args], { env: environment });
 }
 
+const SAFE_CONFIG_CLI_MESSAGES = Object.freeze({
+  INVALID_API_URL: "API URL must be an HTTP or HTTPS origin without credentials, path, query, or fragment.",
+  CONFIG_INVALID: "The CLI config is invalid.",
+  CONFIG_IO_ERROR: "The CLI config could not be read or updated.",
+  USAGE_ERROR: "The CLI rejected the configuration command.",
+});
+
+function parseCliError(output) {
+  let document;
+  try { document = JSON.parse(output); } catch { return null; }
+  const code = document?.ok === false && typeof document?.error?.code === "string"
+    ? document.error.code
+    : null;
+  if (code === null || !/^[A-Z][A-Z0-9_]{0,63}$/u.test(code)) return null;
+  const message = SAFE_CONFIG_CLI_MESSAGES[code] ?? "The CLI rejected the configuration operation.";
+  const requestId = document?.error?.details?.requestId;
+  return {
+    code,
+    message,
+    requestId: typeof requestId === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(requestId)
+      ? requestId
+      : null,
+  };
+}
+
+function executeConfigCli(script, args, environment, operation) {
+  const result = spawnSync(process.execPath, [script, ...args], {
+    encoding: "utf8",
+    stdio: "pipe",
+    env: environment,
+  });
+  if (result.error) fail(`${operation} failed`);
+  if (result.status !== 0) {
+    const error = parseCliError(result.stdout ?? "");
+    if (error === null) fail(`${operation} failed`);
+    fail(`${operation} failed: ${error.code}: ${error.message}${error.requestId === null ? "" : ` Request ID: ${error.requestId}`}`);
+  }
+  return parseCliJson(result.stdout ?? "", operation);
+}
+
 function parseCliJson(output, operation) {
   let document;
   try { document = JSON.parse(output); } catch { fail(`${operation} did not return one JSON document`); }
@@ -1005,22 +1045,22 @@ function validateApiUrl(script, apiUrl, temp) {
     LOCALAPPDATA: isolatedData,
   };
   delete environment.PAGE_API_URL;
-  const set = parseCliJson(executeCli(script, ["config", "set", "api-url", apiUrl, "--json"], environment), "config set preflight");
-  const get = parseCliJson(executeCli(script, ["config", "get", "api-url", "--json"], environment), "config get preflight");
+  const set = executeConfigCli(script, ["config", "set", "api-url", apiUrl, "--json"], environment, "config set preflight");
+  const get = executeConfigCli(script, ["config", "get", "api-url", "--json"], environment, "config get preflight");
   if (get.source !== "user" || get.value !== set.value) fail("API URL preflight did not persist the normalized value");
   return set.value;
 }
 
 function currentStoredConfig(script) {
   const environment = { ...process.env }; delete environment.PAGE_API_URL;
-  const data = parseCliJson(executeCli(script, ["config", "list", "--json"], environment), "config list");
+  const data = executeConfigCli(script, ["config", "list", "--json"], environment, "config list");
   return data?.values?.["api-url"]?.stored ?? null;
 }
 
 function setConfig(script, value) {
   const environment = { ...process.env }; delete environment.PAGE_API_URL;
-  if (value === null) executeCli(script, ["config", "unset", "api-url", "--json"], environment);
-  else executeCli(script, ["config", "set", "api-url", value, "--json"], environment);
+  if (value === null) executeConfigCli(script, ["config", "unset", "api-url", "--json"], environment, "config unset");
+  else executeConfigCli(script, ["config", "set", "api-url", value, "--json"], environment, "config set");
 }
 
 function restoreConfig(config, script) {
