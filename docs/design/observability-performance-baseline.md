@@ -87,6 +87,7 @@ Log level不寫進API response。未來若建立正式alert與值班制度，再
 `component`使用固定集合：
 
 ```text
+application
 http
 publishing
 artifact
@@ -95,6 +96,7 @@ database
 retention
 scheduler
 audit
+metrics
 cli
 ```
 

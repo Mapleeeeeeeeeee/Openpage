@@ -79,6 +79,7 @@ start_server() {
   ARTIFACT_PUBLIC_BASE_URL="http://127.0.0.1:$artifact_port" \
   APP_DATA_DIR="$data_directory" AUDIT_RETENTION_DAYS=90 \
   METRICS_ENABLED="$metrics_enabled" METRICS_PORT="$metrics_port" \
+  PAGE_API_TOKEN="${PAGE_API_TOKEN:-}" \
   node "$workspace_directory/apps/server/dist/main.js" >"$log_file" 2>&1 &
   server_pid=$!
 }
@@ -102,7 +103,7 @@ if (lines.length !== 1) throw new Error(`expected one stderr line, received ${li
 const event = JSON.parse(lines[0]);
 const expected = {
   level: "fatal",
-  component: "scheduler",
+  component: "application",
   event: "application.start.failed",
   diagnostic: "STARTUP_FAILED",
   retryable: false,
@@ -212,7 +213,7 @@ for ((attempt = 0; attempt < 100; attempt += 1)); do
   sleep 0.05
 done
 [[ -f "$blocker_ready" ]] || fail "port blocker did not become ready"
-start_server "$temporary_directory/collision-data" "$collision_management_port" "$collision_artifact_port" true "$collision_metrics_port" "$temporary_directory/collision.log"
+PAGE_API_TOKEN="private-collision-token" start_server "$temporary_directory/private-collision-data" "$collision_management_port" "$collision_artifact_port" true "$collision_metrics_port" "$temporary_directory/collision.log"
 for ((attempt = 0; attempt < 100; attempt += 1)); do
   if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
   sleep 0.05
@@ -220,12 +221,34 @@ done
 if kill -0 "$server_pid" 2>/dev/null; then fail "server remained alive after metrics bind collision"; fi
 if wait "$server_pid"; then fail "metrics bind collision exited successfully"; fi
 server_pid=""
+node --input-type=module - "$temporary_directory/collision.log" "$temporary_directory/private-collision-data" <<'NODE' || fail "metrics startup failure JSON was invalid"
+import { readFileSync } from "node:fs";
+const [, , logPath, privateRoot] = process.argv;
+const raw = readFileSync(logPath, "utf8");
+const events = raw.trimEnd().split("\n").map((line) => JSON.parse(line));
+const failures = events.filter((event) => event.event === "application.start.failed");
+if (failures.length !== 1) throw new Error(`expected one startup failure, received ${failures.length}`);
+const failure = failures[0];
+if (failure.level !== "fatal") throw new Error(`level was ${JSON.stringify(failure.level)}`);
+if (failure.component !== "metrics") throw new Error(`component was ${JSON.stringify(failure.component)}`);
+if (failure.diagnostic !== "STARTUP_FAILED") throw new Error(`diagnostic was ${JSON.stringify(failure.diagnostic)}`);
+const errors = [failure.error];
+let foundAddressInUse = false;
+while (errors.length > 0) {
+  const error = errors.pop();
+  if (error === null || typeof error !== "object") continue;
+  if (error.systemCode === "EADDRINUSE") foundAddressInUse = true;
+  errors.push(error.cause, ...(Array.isArray(error.aggregate) ? error.aggregate : []));
+}
+if (!foundAddressInUse) throw new Error("sanitized cause omitted EADDRINUSE");
+if (raw.includes(privateRoot) || raw.includes("private-collision-token")) throw new Error("metrics startup log exposed private input");
+NODE
 if curl -fsS --connect-timeout 1 "http://127.0.0.1:$collision_management_port/health" >/dev/null 2>&1; then fail "management listener survived metrics bind failure"; fi
 if curl -fsS --connect-timeout 1 "http://127.0.0.1:$collision_artifact_port/robots.txt" >/dev/null 2>&1; then fail "artifact listener survived metrics bind failure"; fi
-[[ ! -d "$temporary_directory/collision-data/tmp" || -z "$(find "$temporary_directory/collision-data/tmp" -mindepth 1 -print -quit)" ]] || fail "metrics startup failure left temporary artifact residue"
+[[ ! -d "$temporary_directory/private-collision-data/tmp" || -z "$(find "$temporary_directory/private-collision-data/tmp" -mindepth 1 -print -quit)" ]] || fail "metrics startup failure left temporary artifact residue"
 terminate_process_bounded "$blocker_pid" 50 0.1
 blocker_pid=""
-start_server "$temporary_directory/collision-data" "$collision_management_port" "$collision_artifact_port" false "$collision_metrics_port" "$temporary_directory/restart.log"
+start_server "$temporary_directory/private-collision-data" "$collision_management_port" "$collision_artifact_port" false "$collision_metrics_port" "$temporary_directory/restart.log"
 wait_for_health "http://127.0.0.1:$collision_management_port" || fail "data directory could not restart after metrics bind failure"
 terminate_process_bounded "$server_pid" 50 0.1
 server_pid=""

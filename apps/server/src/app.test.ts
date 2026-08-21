@@ -25,6 +25,7 @@ import {
 import {
   ApplicationLifecycleError,
   ApplicationStartupCancelledError,
+  ApplicationStartupPhaseError,
 } from "./application-lifecycle-error.js";
 import type { ProcessSamplerAdapters } from "./observability/process-sampler.js";
 import { loadConfig } from "./config.js";
@@ -47,6 +48,27 @@ afterEach(async () => {
 });
 
 describe("runtime composition", () => {
+  it("classifies database initialization failures without masking the cause", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const emptyMigrations = path.join(
+      fixture.paths.webDistributionDirectory,
+      "empty-migrations",
+    );
+    await mkdir(emptyMigrations);
+
+    const error = await createApplicationResources(fixture.config, {
+      migrationsDirectory: emptyMigrations,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApplicationStartupPhaseError);
+    expect(error).toMatchObject({
+      component: "database",
+      cause: expect.objectContaining({
+        message: expect.stringMatching(/No migrations found/iu),
+      }),
+    });
+  });
+
   it("observes a malformed Management URL once without logging its raw path", async () => {
     const fixture = await createFixture({ useEphemeralPorts: true });
     const lines: string[] = [];
@@ -640,7 +662,12 @@ describe("runtime composition", () => {
     });
     application.database.exec("DROP TABLE site_retention");
 
-    await expect(application.start()).rejects.toThrow(/site_retention/iu);
+    await expect(application.start()).rejects.toMatchObject({
+      component: "retention",
+      cause: expect.objectContaining({
+        message: expect.stringMatching(/site_retention/iu),
+      }),
+    });
 
     expect(application.managementServer.server.listening).toBe(false);
     expect(application.artifactServer.server.listening).toBe(false);
@@ -649,6 +676,41 @@ describe("runtime composition", () => {
     await expect(application.close()).resolves.toBeUndefined();
     await expect(application.close()).resolves.toBeUndefined();
   });
+
+  it.each([
+    ["audit cleanup", "audit"],
+    ["Artifact listener", "artifact"],
+  ] as const)(
+    "preserves the typed component and original cause when %s startup fails",
+    async (boundary, component) => {
+      const fixture = await createFixture({ useEphemeralPorts: true });
+      const application = await createApplication(
+        fixture.config,
+        fixture.paths,
+      );
+      const failure = new Error(`${boundary} failure marker`);
+      if (component === "audit") {
+        application.auditCleanupScheduler.start = async () => {
+          throw failure;
+        };
+      } else {
+        application.artifactServer.listen = async () => {
+          throw failure;
+        };
+      }
+
+      const error = await application
+        .start()
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ApplicationStartupPhaseError);
+      expect(error).toMatchObject({ component, cause: failure });
+      expect(application.managementServer.server.listening).toBe(false);
+      expect(application.artifactServer.server.listening).toBe(false);
+      expect(application.database.open).toBe(false);
+      await expect(application.close()).resolves.toBeUndefined();
+    },
+  );
 
   it("reports close-driven startup cancellation with its exported lifecycle error", async () => {
     const fixture = await createFixture({ useEphemeralPorts: true });
@@ -702,7 +764,8 @@ describe("runtime composition", () => {
     );
     try {
       await expect(application.start()).rejects.toMatchObject({
-        code: "EADDRINUSE",
+        component: "http",
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
       });
 
       expect(application.managementServer.server.listening).toBe(false);
@@ -746,7 +809,8 @@ describe("runtime composition", () => {
     );
     try {
       await expect(application.start()).rejects.toMatchObject({
-        code: "EADDRINUSE",
+        component: "metrics",
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
       });
       expect(application.managementServer.server.listening).toBe(false);
       expect(application.artifactServer.server.listening).toBe(false);
@@ -789,7 +853,10 @@ describe("runtime composition", () => {
       { processSamplerAdapters: adapters },
     );
 
-    await expect(application.start()).rejects.toBe(samplerFailure);
+    await expect(application.start()).rejects.toMatchObject({
+      component: "metrics",
+      cause: samplerFailure,
+    });
     expect(application.managementServer.server.listening).toBe(false);
     expect(application.artifactServer.server.listening).toBe(false);
     expect(application.database.open).toBe(false);
@@ -1010,6 +1077,16 @@ describe("runtime composition", () => {
         Object.assign(new Error("fastify closed"), {
           code: "FST_ERR_REOPENED_CLOSE_SERVER",
         }),
+      ),
+    ).toBe(true);
+    expect(
+      isCloseDrivenStartupError(
+        new ApplicationStartupPhaseError(
+          "metrics",
+          Object.assign(new Error("closed"), {
+            code: "FST_ERR_REOPENED_CLOSE_SERVER",
+          }),
+        ),
       ),
     ).toBe(true);
     expect(

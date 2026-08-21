@@ -44,6 +44,7 @@ import type { AppConfig } from "./config.js";
 import {
   ApplicationLifecycleError,
   ApplicationStartupCancelledError,
+  ApplicationStartupPhaseError,
 } from "./application-lifecycle-error.js";
 import {
   AsyncOperationContextStore,
@@ -59,6 +60,7 @@ import {
   type Component,
   type OperationalEventName,
   type SafeDiagnosticCode,
+  type StartupComponent,
 } from "./observability/structured-logger.js";
 import type { ServiceLogger } from "./domain/models.js";
 import {
@@ -147,6 +149,7 @@ export async function createApplicationResources(
   > = {},
 ): Promise<ApplicationResources> {
   const clock = adapters.clock ?? systemClock;
+  const ownsStructuredLogger = adapters.structuredLogger === undefined;
   const appRoot = path.resolve(paths.migrationsDirectory, "..");
   const structuredLogger =
     adapters.structuredLogger ?? createStructuredLogger();
@@ -161,12 +164,20 @@ export async function createApplicationResources(
   );
   const retentionLogger =
     adapters.retentionLogger ?? operationalLogger.retention;
-  await assertAtomicStorageDirectories(config.dataDirectory);
-  const database = openDatabase({
-    databasePath: path.join(config.dataDirectory, "db", "app.sqlite"),
-    migrationsDirectory: paths.migrationsDirectory,
-    migrationClock: () => clock.now(),
-  });
+  let database: Database.Database;
+  try {
+    await assertAtomicStorageDirectories(config.dataDirectory);
+    database = await runStartupPhase("database", () =>
+      openDatabase({
+        databasePath: path.join(config.dataDirectory, "db", "app.sqlite"),
+        migrationsDirectory: paths.migrationsDirectory,
+        migrationClock: () => clock.now(),
+      }),
+    );
+  } catch (error: unknown) {
+    if (ownsStructuredLogger) structuredLogger.dispose?.();
+    throw error;
+  }
 
   try {
     const auditWriteObserver = new StructuredAuditWriteObserver(
@@ -268,6 +279,7 @@ export async function createApplicationResources(
     };
   } catch (error: unknown) {
     database.close();
+    if (ownsStructuredLogger) structuredLogger.dispose?.();
     throw error;
   }
 }
@@ -278,25 +290,32 @@ export async function createApplication(
   adapters: ApplicationRuntimeAdapters = {},
 ): Promise<Application> {
   const clock = adapters.clock ?? systemClock;
+  const ownsStructuredLogger = adapters.structuredLogger === undefined;
+  const structuredLogger =
+    adapters.structuredLogger ?? createStructuredLogger();
   const applicationMetrics = config.metricsEnabled
     ? new ApplicationMetrics()
     : null;
   const metrics = applicationMetrics ?? adapters.metrics ?? NOOP_METRICS;
   const retentionLogger = adapters.retentionLogger;
-  const resources = await createApplicationResources(config, paths, {
-    clock,
-    ...(retentionLogger === undefined ? {} : { retentionLogger }),
-    ...(adapters.structuredLogger === undefined
-      ? {}
-      : { structuredLogger: adapters.structuredLogger }),
-    ...(adapters.operationContextStore === undefined
-      ? {}
-      : { operationContextStore: adapters.operationContextStore }),
-    metrics,
-    ...(adapters.storageResourceObserver === undefined
-      ? {}
-      : { storageResourceObserver: adapters.storageResourceObserver }),
-  });
+  let resources: ApplicationResources;
+  try {
+    resources = await createApplicationResources(config, paths, {
+      clock,
+      ...(retentionLogger === undefined ? {} : { retentionLogger }),
+      structuredLogger,
+      ...(adapters.operationContextStore === undefined
+        ? {}
+        : { operationContextStore: adapters.operationContextStore }),
+      metrics,
+      ...(adapters.storageResourceObserver === undefined
+        ? {}
+        : { storageResourceObserver: adapters.storageResourceObserver }),
+    });
+  } catch (error: unknown) {
+    if (ownsStructuredLogger) structuredLogger.dispose?.();
+    throw error;
+  }
   const roots = {
     appRoot: path.resolve(paths.migrationsDirectory, ".."),
     dataDirectory: config.dataDirectory,
@@ -452,6 +471,9 @@ export async function createApplication(
       () => processSampler?.stop(),
       () => metricsServer?.close(),
       () => resources.database.close(),
+      () => {
+        if (ownsStructuredLogger) resources.structuredLogger.dispose?.();
+      },
     ]) {
       try {
         await cleanup();
@@ -518,6 +540,9 @@ export async function createApplication(
       () => retentionScheduler.stop(),
       () => auditCleanupScheduler.stop(),
       () => closeDatabase(),
+      () => {
+        if (ownsStructuredLogger) resources.structuredLogger.dispose?.();
+      },
     ]);
     return errors;
   };
@@ -538,23 +563,27 @@ export async function createApplication(
         if (isClosed) throw new ApplicationStartupCancelledError();
       };
       try {
-        await auditCleanupScheduler.start();
+        await runStartupPhase("audit", () => auditCleanupScheduler.start());
         assertStartupActive();
-        await retentionScheduler.start();
+        await runStartupPhase("retention", () => retentionScheduler.start());
         assertStartupActive();
-        await artifactServer.listen({
-          host: config.artifactHost,
-          port: config.artifactPort,
-        });
+        await runStartupPhase("artifact", () =>
+          artifactServer.listen({
+            host: config.artifactHost,
+            port: config.artifactPort,
+          }),
+        );
         assertStartupActive();
-        await managementServer.listen({
-          host: config.managementHost,
-          port: config.managementPort,
-        });
+        await runStartupPhase("http", () =>
+          managementServer.listen({
+            host: config.managementHost,
+            port: config.managementPort,
+          }),
+        );
         assertStartupActive();
-        await metricsServer?.start();
+        await runStartupPhase("metrics", () => metricsServer?.start());
         assertStartupActive();
-        processSampler?.start();
+        await runStartupPhase("metrics", () => processSampler?.start());
         assertStartupActive();
         hasStarted = true;
       } catch (error: unknown) {
@@ -562,7 +591,9 @@ export async function createApplication(
           closeRequested && isCloseDrivenStartupError(error)
             ? error instanceof ApplicationStartupCancelledError
               ? error
-              : new ApplicationStartupCancelledError({ cause: error })
+              : new ApplicationStartupCancelledError({
+                  cause: unwrapStartupPhaseError(error),
+                })
             : error;
         if (closeRequested) {
           const lateListenerErrors: unknown[] = [];
@@ -635,7 +666,12 @@ export async function createApplication(
       ]);
       const metricsError = await metricsClose;
       if (metricsError !== null) errors.push(metricsError);
-      await collectAsync(errors, [() => closeDatabase()]);
+      await collectAsync(errors, [
+        () => closeDatabase(),
+        () => {
+          if (ownsStructuredLogger) resources.structuredLogger.dispose?.();
+        },
+      ]);
       if (errors.length > 0) {
         throw new ApplicationLifecycleError("shutdown", null, errors);
       }
@@ -670,6 +706,9 @@ async function closeRawListener(server: FastifyInstance): Promise<void> {
 }
 
 export function isCloseDrivenStartupError(error: unknown): boolean {
+  if (error instanceof ApplicationStartupPhaseError) {
+    return isCloseDrivenStartupError(error.cause);
+  }
   if (
     error instanceof ApplicationStartupCancelledError ||
     error instanceof MetricsServerClosedError
@@ -682,6 +721,22 @@ export function isCloseDrivenStartupError(error: unknown): boolean {
     (error as Error & { code?: unknown }).code ===
       "FST_ERR_REOPENED_CLOSE_SERVER"
   );
+}
+
+function unwrapStartupPhaseError(error: unknown): unknown {
+  return error instanceof ApplicationStartupPhaseError ? error.cause : error;
+}
+
+async function runStartupPhase<T>(
+  component: StartupComponent,
+  operation: () => T | Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error: unknown) {
+    if (error instanceof ApplicationStartupPhaseError) throw error;
+    throw new ApplicationStartupPhaseError(component, error);
+  }
 }
 
 export function managementMultipartStagingDirectory(): string {

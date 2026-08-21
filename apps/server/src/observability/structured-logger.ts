@@ -6,6 +6,7 @@ import { z } from "zod";
 
 const logLevelSchema = z.enum(["debug", "info", "warn", "error", "fatal"]);
 const componentSchema = z.enum([
+  "application",
   "http",
   "publishing",
   "artifact",
@@ -14,6 +15,7 @@ const componentSchema = z.enum([
   "retention",
   "scheduler",
   "audit",
+  "metrics",
   "cli",
 ]);
 const operationalEventNameSchema = z.enum([
@@ -54,6 +56,16 @@ const statusClassSchema = z.enum(["2xx", "3xx", "4xx", "5xx"]);
 const httpMethodSchema = z.enum(["GET", "HEAD", "POST", "PATCH", "DELETE"]);
 export type LogLevel = z.infer<typeof logLevelSchema>;
 export type Component = z.infer<typeof componentSchema>;
+export type StartupComponent = Extract<
+  Component,
+  | "application"
+  | "audit"
+  | "retention"
+  | "artifact"
+  | "http"
+  | "metrics"
+  | "database"
+>;
 export type OperationalEventName = z.infer<typeof operationalEventNameSchema>;
 export type SafeDiagnosticCode = z.infer<typeof safeDiagnosticCodeSchema>;
 export type OperationalOutcome = z.infer<typeof operationalOutcomeSchema>;
@@ -106,9 +118,14 @@ export type OperationalEvent = {
 export type OperationalEventInput = Omit<OperationalEvent, "timestamp">;
 export interface StructuredLogger {
   write(event: OperationalEventInput): void;
+  dispose?(): void;
 }
 export type LoggerClock = { now(): Date };
-export type LogStream = { write(chunk: string): unknown };
+export type LogStream = {
+  write(chunk: string): unknown;
+  on?(event: "error", listener: (error: unknown) => void): unknown;
+  off?(event: "error", listener: (error: unknown) => void): unknown;
+};
 
 const KNOWN_ERROR_CLASS_NAMES = [
   "Error",
@@ -119,6 +136,7 @@ const KNOWN_ERROR_CLASS_NAMES = [
   "DomainError",
   "ArtifactStorageError",
   "ApplicationStartupCancelledError",
+  "ApplicationStartupPhaseError",
 ] as const;
 const KNOWN_ERROR_CLASSES = new Set<string>(KNOWN_ERROR_CLASS_NAMES);
 const SYSTEM_CODE = /^(?:E[A-Z0-9_]{0,63}|SQLITE_[A-Z0-9_]{1,56})$/u;
@@ -195,6 +213,12 @@ const operationalEventInputSchema: z.ZodType<OperationalEventInput> = z
 const FALLBACK =
   '{"level":"error","component":"http","event":"structured_logger.failed"}\n';
 const defaultClock: LoggerClock = { now: () => new Date() };
+type StreamFailureSubscriber = () => void;
+type StreamErrorCoordinator = {
+  subscribers: Set<StreamFailureSubscriber>;
+  listener: (error: unknown) => void;
+};
+const streamErrorCoordinators = new WeakMap<object, StreamErrorCoordinator>();
 
 export function emptyMeasurements(): OperationalMeasurements {
   return {
@@ -217,6 +241,42 @@ export function createStructuredLogger(
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
   const clock = options.clock ?? defaultClock;
+  let stdoutFailed = false;
+  let stderrFailed = false;
+  let fallbackAttempted = false;
+  let disposed = false;
+
+  const writeFallback = (): void => {
+    if (fallbackAttempted || disposed) return;
+    fallbackAttempted = true;
+    try {
+      stderr.write(FALLBACK);
+    } catch {
+      stderrFailed = true;
+    }
+  };
+  const failStdout = (): void => {
+    if (stdoutFailed || disposed) return;
+    stdoutFailed = true;
+    writeFallback();
+  };
+  const failStderr = (): void => {
+    if (stderrFailed || disposed) return;
+    stderrFailed = true;
+    writeFallback();
+  };
+  const unsubscribe =
+    stdout === stderr
+      ? subscribeToStreamFailure(stdout, () => {
+          stdoutFailed = true;
+          stderrFailed = true;
+          writeFallback();
+        })
+      : combineUnsubscribers(
+          subscribeToStreamFailure(stdout, failStdout),
+          subscribeToStreamFailure(stderr, failStderr),
+        );
+
   return {
     write(input) {
       const validated = operationalEventInputSchema.parse(input);
@@ -228,20 +288,66 @@ export function createStructuredLogger(
         timestamp: now.toISOString() as Rfc3339UtcMilliseconds,
         ...validated,
       };
+      const targetIsStderr =
+        validated.level === "error" || validated.level === "fatal";
+      if (
+        (targetIsStderr && stderrFailed) ||
+        (!targetIsStderr && stdoutFailed)
+      ) {
+        return;
+      }
       try {
         const line = `${JSON.stringify(event)}\n`;
-        (validated.level === "error" || validated.level === "fatal"
-          ? stderr
-          : stdout
-        ).write(line);
+        (targetIsStderr ? stderr : stdout).write(line);
       } catch {
-        try {
-          stderr.write(FALLBACK);
-        } catch {
-          /* no recursive logging */
-        }
+        if (targetIsStderr) failStderr();
+        else failStdout();
       }
     },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      unsubscribe();
+    },
+  };
+}
+
+function combineUnsubscribers(
+  first: () => void,
+  second: () => void,
+): () => void {
+  return () => {
+    first();
+    second();
+  };
+}
+
+function subscribeToStreamFailure(
+  stream: LogStream,
+  subscriber: StreamFailureSubscriber,
+): () => void {
+  if (stream.on === undefined || stream.off === undefined)
+    return () => undefined;
+  const streamObject = stream as object;
+  let coordinator = streamErrorCoordinators.get(streamObject);
+  if (coordinator === undefined) {
+    const subscribers = new Set<StreamFailureSubscriber>();
+    const listener = (): void => {
+      for (const current of [...subscribers]) current();
+    };
+    coordinator = { subscribers, listener };
+    streamErrorCoordinators.set(streamObject, coordinator);
+    stream.on("error", listener);
+  }
+  coordinator.subscribers.add(subscriber);
+  let subscribed = true;
+  return () => {
+    if (!subscribed) return;
+    subscribed = false;
+    coordinator?.subscribers.delete(subscriber);
+    if (coordinator?.subscribers.size !== 0) return;
+    stream.off?.("error", coordinator.listener);
+    streamErrorCoordinators.delete(streamObject);
   };
 }
 

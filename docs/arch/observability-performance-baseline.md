@@ -170,8 +170,8 @@ import type { ErrorCode } from "@static-html-publishing/contracts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "fatal";
 export type Component =
-  | "http" | "publishing" | "artifact" | "storage"
-  | "database" | "retention" | "scheduler" | "audit" | "cli";
+  | "application" | "http" | "publishing" | "artifact" | "storage"
+  | "database" | "retention" | "scheduler" | "audit" | "metrics" | "cli";
 
 export type OperationalEventName =
   | "request.completed" | "request.aborted" | "site.created"
@@ -241,12 +241,13 @@ export type OperationalEventInput = Omit<OperationalEvent, "timestamp">;
 
 export interface StructuredLogger {
   write(event: OperationalEventInput): void;
+  dispose?(): void;
 }
 ```
 
 Logger不保存 raw `Error.message`，也不保存 stack第一行，因為兩者可能包含 filename、Site name／label、token、body或絕對路徑。`diagnostic`只接受上列 enum；人類可讀文字由 logger內的 static template map依 enum產生，呼叫端不能傳 message。`sanitizeError(error, roots)`只保留 Error class、errno／SQLite code，以及從第二行起 parse出的 stack frames。Class name只接受已知 built-in／application error classes；其他值寫成 `Error`。System code只從辨識過的 Node errno或SQLite error property取值，且需符合 `[A-Z0-9_]{1,64}`，否則為 `null`。已知 path prefix先按長度由長到短替換成 `$APP_DATA_DIR`、`$APP_ROOT`；其他絕對路徑只保留 package與 basename，不保留 query、URL或原字串。
 
-Cause chain最多 5 層，遇到 cycle即停止並設 `truncated=true`。每個 `AggregateError`最多保存前10個 sanitized child，巢狀 aggregate仍受同一 5 層總深度限制；超出時只設 `truncated`，不記 raw error。`measurements`是固定欄位且未使用值一律為 `null`，不接受 `Record`或 caller自訂 key。序列化或 stream write失敗時只以不經 logger的固定 fallback行寫到 stderr一次，避免遞迴。
+Cause chain最多 5 層，遇到 cycle即停止並設 `truncated=true`。每個 `AggregateError`最多保存前10個 sanitized child，巢狀 aggregate仍受同一 5 層總深度限制；超出時只設 `truncated`，不記 raw error。`measurements`是固定欄位且未使用值一律為 `null`，不接受 `Record`或 caller自訂 key。同步 write失敗或stream發出非同步`error`時，logger最多向stderr寫一次固定fallback；stderr也失敗時停止輸出，不遞迴也不讓`error`成為未處理事件。共用stream只安裝一個`error` listener，logger結束使用後以`dispose()`解除。
 
 `StructuredLogger`擁有 injected `clock.now(): Date`，每次 `write()` emit前只呼叫一次並以 `toISOString()`產生 `YYYY-MM-DDTHH:mm:ss.sssZ`。Caller型別沒有 `timestamp`，runtime strict validator也拒絕帶 timestamp的 raw object，因此不能覆寫、預算或沿用舊時間。Bootstrap在 `loadConfig()`前建立同一 logger implementation，只注入已知 `$APP_ROOT`與 system clock；config完成後建立帶 `$APP_DATA_DIR`的 child sanitizer，但 timestamp格式不變。UT用 fixed clock逐 byte驗證 production與bootstrap行，並驗證非法日期、非毫秒格式及 caller注入 timestamp都不會成為輸出 event。
 
@@ -672,7 +673,7 @@ Comparator只讀 tracked JSON，不解析 Markdown。不同 fingerprint或 overr
 6. 依序 listen Artifact、Management、Metrics；metrics port不能自動改用隨機值。
 7. Metrics listen成功後才啟動 sampler與 event-loop monitor，最後標記 started。
 
-若任一步失敗，逆序停止已啟動的 timer與 listeners，最後關 DB。`ApplicationLifecycleError`保存 primary startup error與所有 cleanup errors；fatal log以 primary為主並列 sanitized causes，不能用 broad catch吞掉次要失敗。
+若任一步失敗，逆序停止已啟動的 timer與 listeners，最後關 DB。每個startup boundary以typed error保存component與原始cause：migration／DB為`database`、Audit cleanup為`audit`、retention startup為`retention`、Artifact bind為`artifact`、Management bind為`http`、Metrics bind與sampler為`metrics`，config等其他bootstrap failure為`application`。`ApplicationLifecycleError`保存 primary startup error與所有 cleanup errors；fatal log以 primary為主並列 sanitized causes，不能用 broad catch吞掉次要失敗。
 
 ### Shutdown
 

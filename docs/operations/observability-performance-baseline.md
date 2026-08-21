@@ -21,7 +21,7 @@ Production每行log都是一個JSON object。Application不輪替檔案；由sys
 | `error` | cleanup、reconcile、unexpected 500等操作失敗 |
 | `fatal` | config、migration、integrity或listener startup failure，process無法正常啟動 |
 
-`component`是事件發生的元件分類，例如`http`、`publishing`、`storage`、`database`、`retention`、`scheduler`、`audit`。這是常見的低基數分類方式，方便篩選；不是SEV-0／SEV-1 incident等級。
+`component`是事件發生的元件分類，例如`application`、`http`、`publishing`、`storage`、`database`、`retention`、`scheduler`、`audit`、`metrics`。這是常見的低基數分類方式，方便篩選；不是SEV-0／SEV-1 incident等級。啟動失敗會標示實際失敗的元件；config等無法歸到子元件的錯誤使用`application`。
 
 常用欄位：
 
@@ -214,6 +214,6 @@ Structured logger本身無法序列化或寫出log時，會直接向stderr嘗試
 {"level":"error","component":"http","event":"structured_logger.failed"}
 ```
 
-Fallback不包含原error內容，也不會遞迴呼叫logger。
+Fallback不包含原error內容。stdout同步write失敗或發出非同步`error`時最多嘗試一次fallback；stderr也失敗時停止輸出，不會遞迴或使Server因未處理的stream error結束。
 
 Structured logs、Audit與metrics都不取代外部備份、主機存取控制或正式incident response制度。

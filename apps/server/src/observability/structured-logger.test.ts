@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -203,7 +205,7 @@ describe("structured logger", () => {
     ).toBeNull();
   });
 
-  it("uses a fixed non-recursive stderr fallback when serialization fails", () => {
+  it("uses a fixed non-recursive stderr fallback when output fails", () => {
     let fallback = "";
     const throwing: LogStream = {
       write: () => {
@@ -220,4 +222,90 @@ describe("structured logger", () => {
       '{"level":"error","component":"http","event":"structured_logger.failed"}\n',
     );
   });
+
+  it("attempts the fixed fallback once when the primary stderr write fails", () => {
+    const lines: string[] = [];
+    let attempts = 0;
+    const stderr: LogStream = {
+      write(chunk) {
+        attempts += 1;
+        if (attempts === 1) throw new Error("primary stderr secret");
+        lines.push(chunk);
+      },
+    };
+
+    createStructuredLogger({ stderr }).write(
+      event({ level: "error", outcome: "failed" }),
+    );
+
+    expect(attempts).toBe(2);
+    expect(lines).toEqual([
+      '{"level":"error","component":"http","event":"structured_logger.failed"}\n',
+    ]);
+  });
+
+  it("handles an asynchronous stdout failure once and keeps later writes bounded", () => {
+    const stdout = new ObservableLogStream();
+    const stderr = new ObservableLogStream();
+    const logger = createStructuredLogger({ stdout, stderr });
+
+    stdout.emit("error", new Error("token=private /private/path"));
+    stdout.emit("error", new Error("a second private failure"));
+    logger.write(event());
+
+    expect(stderr.lines).toEqual([
+      '{"level":"error","component":"http","event":"structured_logger.failed"}\n',
+    ]);
+    expect(stderr.lines.join("")).not.toContain("private");
+    logger.dispose?.();
+  });
+
+  it("swallows stderr failures without recursive fallback or unhandled errors", () => {
+    const stdout = new ObservableLogStream(() => {
+      throw new Error("stdout secret");
+    });
+    const stderr = new ObservableLogStream(() => {
+      throw new Error("stderr secret");
+    });
+    const logger = createStructuredLogger({ stdout, stderr });
+
+    expect(() => logger.write(event())).not.toThrow();
+    expect(() =>
+      stderr.emit("error", new Error("async stderr secret")),
+    ).not.toThrow();
+    expect(() => logger.write(event({ level: "error" }))).not.toThrow();
+    expect(stderr.writeAttempts).toBe(1);
+    logger.dispose?.();
+  });
+
+  it("shares one stream listener and removes it after the final logger is disposed", () => {
+    const stdout = new ObservableLogStream();
+    const stderr = new ObservableLogStream();
+    const first = createStructuredLogger({ stdout, stderr });
+    const second = createStructuredLogger({ stdout, stderr });
+
+    expect(stdout.listenerCount("error")).toBe(1);
+    expect(stderr.listenerCount("error")).toBe(1);
+    first.dispose?.();
+    expect(stdout.listenerCount("error")).toBe(1);
+    second.dispose?.();
+    expect(stdout.listenerCount("error")).toBe(0);
+    expect(stderr.listenerCount("error")).toBe(0);
+  });
 });
+
+class ObservableLogStream extends EventEmitter implements LogStream {
+  readonly lines: string[] = [];
+  writeAttempts = 0;
+
+  constructor(private readonly beforeWrite?: () => void) {
+    super();
+  }
+
+  write(chunk: string): unknown {
+    this.writeAttempts += 1;
+    this.beforeWrite?.();
+    this.lines.push(chunk);
+    return true;
+  }
+}

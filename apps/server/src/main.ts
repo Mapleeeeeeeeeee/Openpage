@@ -2,6 +2,10 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import { createApplication, type ApplicationPaths } from "./app.js";
+import {
+  ApplicationLifecycleError,
+  ApplicationStartupPhaseError,
+} from "./application-lifecycle-error.js";
 import { loadConfig } from "./config.js";
 import { createSystemOperationContext } from "./observability/operation-context.js";
 import {
@@ -11,6 +15,7 @@ import {
   type OperationalEventName,
   type SafeDiagnosticCode,
   type StructuredLogger,
+  type Component,
 } from "./observability/structured-logger.js";
 
 const workspaceDirectory = fileURLToPath(new URL("../../../", import.meta.url));
@@ -54,8 +59,11 @@ export async function run(): Promise<void> {
         "UNEXPECTED_FAILURE",
         error,
         false,
+        "scheduler",
       );
       process.exitCode = 1;
+    } finally {
+      bootstrapLogger.dispose?.();
     }
   };
 
@@ -78,7 +86,9 @@ if (isEntryPoint) {
       "STARTUP_FAILED",
       error,
       true,
+      startupComponentForError(error),
     );
+    bootstrapLogger.dispose?.();
     process.exitCode = 1;
   });
 }
@@ -90,11 +100,12 @@ function writeLifecycleFailure(
   diagnostic: SafeDiagnosticCode,
   error: unknown,
   fatal: boolean,
+  component: Component,
 ): void {
   const context = createSystemOperationContext(operation);
   logger.write({
     level: fatal ? "fatal" : "error",
-    component: "scheduler",
+    component,
     event,
     diagnostic,
     retryable: false,
@@ -111,4 +122,25 @@ function writeLifecycleFailure(
     error: sanitizeError(error, { appRoot: workspaceDirectory }),
     measurements: emptyMeasurements(),
   });
+}
+
+export function startupComponentForError(error: unknown): Component {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  while (
+    typeof current === "object" &&
+    current !== null &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (current instanceof ApplicationStartupPhaseError) {
+      return current.component;
+    }
+    if (current instanceof ApplicationLifecycleError) {
+      current = current.primary ?? current.cause;
+      continue;
+    }
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return "application";
 }

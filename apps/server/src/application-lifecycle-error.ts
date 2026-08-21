@@ -1,7 +1,19 @@
+import type { StartupComponent } from "./observability/structured-logger.js";
+
 export class ApplicationStartupCancelledError extends Error {
   public constructor(options?: ErrorOptions) {
     super("Application was closed during startup", options);
     this.name = "ApplicationStartupCancelledError";
+  }
+}
+
+export class ApplicationStartupPhaseError extends Error {
+  public constructor(
+    readonly component: StartupComponent,
+    cause: unknown,
+  ) {
+    super("Application startup phase failed", { cause });
+    this.name = "ApplicationStartupPhaseError";
   }
 }
 
