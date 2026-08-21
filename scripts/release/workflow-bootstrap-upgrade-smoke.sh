@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 5 ]; then
-  printf '%s\n' "Usage: workflow-bootstrap-upgrade-smoke.sh ASSETS TAG WORK PREFIX HOME" >&2
+if [ "$#" -ne 6 ]; then
+  printf '%s\n' "Usage: workflow-bootstrap-upgrade-smoke.sh ASSETS TAG WORK PREFIX HOME INSTALLER_ASSET" >&2
   exit 2
 fi
 
@@ -11,6 +11,11 @@ tag=$2
 work=$3
 prefix=$4
 client_home=$5
+installer_asset=$6
+
+case "$installer_asset" in
+  *[!A-Za-z0-9._-]*|'') printf '%s\n' "installer asset name is invalid" >&2; exit 2 ;;
+esac
 
 case "$tag" in
   v0.0.0) printf '%s\n' "candidate must be newer than bootstrap" >&2; exit 2 ;;
@@ -33,7 +38,7 @@ sudo "$node_path" scripts/release/github-origin-harness.mjs \
   --assets "$assets" --tag "$tag" \
   --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
   sudo -u "$runner_user" env HOME="$client_home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
-  sh "$assets/install-page.sh" --version "$tag" --prefix "$prefix" --non-interactive
+  sh "$assets/$installer_asset" --version "$tag" --prefix "$prefix" --non-interactive
 
 test "$(HOME="$client_home" "$prefix/bin/page" --version)" = "${tag#v}"
 test "$(readlink "$prefix/share/openpage/current")" = "versions/${tag#v}"

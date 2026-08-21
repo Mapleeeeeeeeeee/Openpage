@@ -36,16 +36,29 @@ jobs:
           pnpm release:versions --tag "$RELEASE_TAG"
           mkdir release-assets release-assets-second
           pnpm release:package --output release-assets --tag "$RELEASE_TAG"
-          pnpm release:verify --assets release-assets --version "${RELEASE_TAG#v}"
           mkdir release-metadata
-          node scripts/release/verify-assets.mjs --assets release-assets --version "${RELEASE_TAG#v}" > release-metadata/distribution.json
-          jq -er '.ok == true and (.distribution.assetNames | length > 0)' release-metadata/distribution.json >/dev/null
-          jq -r '.distribution.assetNames[]' release-metadata/distribution.json > release-metadata/release-assets.txt
+          pnpm release:verify --assets release-assets --version "${RELEASE_TAG#v}" > release-metadata/distribution.json
           pnpm release:package --output release-assets-second --tag "$RELEASE_TAG"
-          diff -u release-assets/checksums.txt release-assets-second/checksums.txt
+      - name: Resolve verified distribution metadata
+        run: |
+          set -eu
+          metadata=release-metadata/distribution.json
+          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
+          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
+          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
+          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
+            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
+      - name: Prove deterministic packaging
+        run: |
+          diff -u "release-assets/$OPENPAGE_CHECKSUMS_ASSET" "release-assets-second/$OPENPAGE_CHECKSUMS_ASSET"
           while IFS= read -r asset; do
             cmp "release-assets/$asset" "release-assets-second/$asset"
-          done < release-metadata/release-assets.txt
+          done < "$OPENPAGE_ASSET_NAMES_FILE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-assets
@@ -82,13 +95,27 @@ jobs:
         with:
           name: release-metadata
           path: release-metadata
+      - name: Resolve verified distribution metadata
+        run: |
+          set -eu
+          metadata=release-metadata/distribution.json
+          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
+          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
+          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
+          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
+            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
       - name: Verify the exact candidate installer
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          before=$(shasum -a 256 release-assets/install-page.sh | awk '{print $1}')
-          expected=$(awk '$2 == "install-page.sh" {print $1}' release-assets/checksums.txt)
+          before=$(shasum -a 256 "release-assets/$OPENPAGE_INSTALLER_ASSET" | awk '{print $1}')
+          expected=$(awk -v asset="$OPENPAGE_INSTALLER_ASSET" '$2 == asset {print $1}' "release-assets/$OPENPAGE_CHECKSUMS_ASSET")
           test "$before" = "$expected"
           work="$RUNNER_TEMP/openpage smoke"
           mkdir -p "$work/home"
@@ -105,7 +132,7 @@ jobs:
             --assets "$PWD/release-assets" --tag "$RELEASE_TAG" \
             --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
             sudo -u "$runner_user" env HOME="$work/home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
-            sh "$PWD/release-assets/install-page.sh" --version "$RELEASE_TAG" --prefix "$work/prefix with spaces" \
+            sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG" --prefix "$work/prefix with spaces" \
               --api-url https://publisher.example.test --skills all --non-interactive
           page="$work/prefix with spaces/bin/page"
           test "$("$page" --version)" = "${RELEASE_TAG#v}"
@@ -113,7 +140,7 @@ jobs:
           "$page" config get api-url --json | grep -F 'publisher.example.test' >/dev/null
           test -f "$work/home/.codex/skills/openpage-publish/SKILL.md"
           test -f "$work/home/.claude/skills/openpage-admin/SKILL.md"
-          after=$(shasum -a 256 release-assets/install-page.sh | awk '{print $1}')
+          after=$(shasum -a 256 "release-assets/$OPENPAGE_INSTALLER_ASSET" | awk '{print $1}')
           test "$after" = "$before"
           case "$(uname -s)" in
             Darwin) config="$work/home/Library/Preferences/openpage-nodejs/config.json" ;;
@@ -121,7 +148,7 @@ jobs:
             *) echo 'unsupported smoke platform' >&2; exit 1 ;;
           esac
           config_before=$(shasum -a 256 "$config" | awk '{print $1}')
-          HOME="$work/home" sh "$PWD/release-assets/install-page.sh" --uninstall \
+          HOME="$work/home" sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --uninstall \
             --prefix "$work/prefix with spaces" --skills all --non-interactive
           test ! -e "$page" && test ! -L "$page"
           test ! -e "$work/home/.codex/skills/openpage-publish"
@@ -153,6 +180,20 @@ jobs:
         with:
           name: release-metadata
           path: release-metadata
+      - name: Resolve verified distribution metadata
+        run: |
+          set -eu
+          metadata=release-metadata/distribution.json
+          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
+          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
+          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
+          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
+            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
       - name: Find the previous stable release
         id: previous
         env:
@@ -171,7 +212,7 @@ jobs:
           echo 'upgradeSource: bootstrap-v0.0.0'
           bash scripts/release/workflow-bootstrap-upgrade-smoke.sh \
             "$PWD/release-assets" "$RELEASE_TAG" "$RUNNER_TEMP/bootstrap-upgrade" \
-            "$RUNNER_TEMP/upgrade-prefix" "$RUNNER_TEMP/upgrade-home"
+            "$RUNNER_TEMP/upgrade-prefix" "$RUNNER_TEMP/upgrade-home" "$OPENPAGE_INSTALLER_ASSET"
       - name: Install the previous release
         if: steps.previous.outputs.tag != ''
         env:
@@ -183,9 +224,9 @@ jobs:
           mkdir "$RUNNER_TEMP/previous-assets"
           while IFS= read -r asset; do
             gh release download "$PREVIOUS_TAG" --repo "${{ github.repository }}" --pattern "$asset" --dir "$RUNNER_TEMP/previous-assets"
-          done < release-metadata/release-assets.txt
+          done < "$OPENPAGE_ASSET_NAMES_FILE"
           pnpm release:verify --assets "$RUNNER_TEMP/previous-assets" --version "${PREVIOUS_TAG#v}"
-          HOME="$RUNNER_TEMP/upgrade-home" sh "$RUNNER_TEMP/previous-assets/install-page.sh" \
+          HOME="$RUNNER_TEMP/upgrade-home" sh "$RUNNER_TEMP/previous-assets/$OPENPAGE_INSTALLER_ASSET" \
             --version "$PREVIOUS_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
       - name: Upgrade to the exact candidate and reject corrupted bytes
         env:
@@ -204,16 +245,15 @@ jobs:
             --assets "$PWD/release-assets" --tag "$RELEASE_TAG" \
             --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
             sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
-            sh "$PWD/release-assets/install-page.sh" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
+            sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
           test "$("$RUNNER_TEMP/upgrade-prefix/bin/page" --version)" = "${RELEASE_TAG#v}"
           cp -R release-assets "$work/corrupt-assets"
-          cli_asset=$(jq -r '.distribution.archiveAssets.cli' release-metadata/distribution.json)
-          printf x >> "$work/corrupt-assets/$cli_asset"
+          printf x >> "$work/corrupt-assets/$OPENPAGE_CLI_ASSET"
           if sudo "$node_path" scripts/release/github-origin-harness.mjs \
             --assets "$work/corrupt-assets" --tag "$RELEASE_TAG" \
             --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
             sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
-            sh "$PWD/release-assets/install-page.sh" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive; then
+            sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive; then
             echo 'corrupted archive was accepted' >&2
             exit 1
           fi
@@ -234,6 +274,20 @@ jobs:
         with:
           name: release-metadata
           path: release-metadata
+      - name: Resolve verified distribution metadata
+        run: |
+          set -eu
+          metadata=release-metadata/distribution.json
+          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
+          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
+          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
+          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
+          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
+          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
+            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
       - name: Verify assets and create a new draft
         id: create
         env:
@@ -246,10 +300,9 @@ jobs:
             echo "release $RELEASE_TAG already exists; refusing to update it" >&2
             exit 1
           fi
-          checksums_asset=$(jq -r '.distribution.checksumsAsset' release-metadata/distribution.json)
-          (cd release-assets && sha256sum -c "$checksums_asset")
+          (cd release-assets && sha256sum -c "$OPENPAGE_CHECKSUMS_ASSET")
           find release-assets -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort > "$RUNNER_TEMP/actual-assets.txt"
-          LC_ALL=C sort release-metadata/release-assets.txt > "$RUNNER_TEMP/expected-assets.txt"
+          LC_ALL=C sort "$OPENPAGE_ASSET_NAMES_FILE" > "$RUNNER_TEMP/expected-assets.txt"
           cmp "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/actual-assets.txt"
           release_id=$(gh api --method POST "repos/$REPOSITORY/releases" \
             -f tag_name="$RELEASE_TAG" -f name="$RELEASE_TAG" -F draft=true -F prerelease=false --jq .id)
@@ -267,11 +320,11 @@ jobs:
           while IFS= read -r asset; do
             case "$asset" in (*[!A-Za-z0-9._-]*|'') echo "invalid release asset: $asset" >&2; exit 1;; esac
             set -- "$@" "release-assets/$asset"
-          done < release-metadata/release-assets.txt
+          done < "$OPENPAGE_ASSET_NAMES_FILE"
           test "$#" -gt 0
           gh release upload "$RELEASE_TAG" --repo "$REPOSITORY" "$@"
           names=$(gh api "repos/$REPOSITORY/releases/$RELEASE_ID/assets" --jq 'sort_by(.name) | map(.name) | join("\n")')
-          expected=$(LC_ALL=C sort release-metadata/release-assets.txt)
+          expected=$(LC_ALL=C sort "$OPENPAGE_ASSET_NAMES_FILE")
           test "$names" = "$expected"
           test "$(gh api "repos/$REPOSITORY/releases/$RELEASE_ID/assets" --jq 'map(select(.size <= 0)) | length')" = 0
           gh api --method PATCH "repos/$REPOSITORY/releases/$RELEASE_ID" -F draft=false >/dev/null

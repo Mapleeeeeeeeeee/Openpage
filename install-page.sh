@@ -661,10 +661,10 @@ function assertLauncher(paths) {
 
 function assertManagedInstall(paths, validateLauncher = true) {
   const payloadStat = lstatMaybe(paths.payload);
-  const versionsStat = lstatMaybe(paths.versions);
-  const stateStat = lstatMaybe(paths.state);
   if (!payloadStat?.isDirectory() || payloadStat.isSymbolicLink() || (payloadStat.mode & 0o777) !== 0o755) fail(`managed payload directory is missing or altered: ${paths.payload}`);
+  const versionsStat = lstatMaybe(paths.versions);
   if (!versionsStat?.isDirectory() || versionsStat.isSymbolicLink() || (versionsStat.mode & 0o777) !== 0o755) fail(`managed versions directory is missing or altered: ${paths.versions}`);
+  const stateStat = lstatMaybe(paths.state);
   if (!stateStat?.isFile() || stateStat.isSymbolicLink() || (stateStat.mode & 0o777) !== 0o600) fail(`managed state file is missing or altered: ${paths.state}`);
   const state = readJson(paths.state);
   if (!hasExactKeys(state, ["schemaVersion", "owner", "canonicalPrefix", "currentVersion", "cliAssetSha256", "installerVersion"]) || !isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
@@ -1675,12 +1675,10 @@ export function validateParsedArchive(entries, product) {
         fail(`CLI manifest is missing required entry: ${required}`);
     }
   } else {
-    for (const required of [
-      "openpage-admin",
-      "openpage-admin/SKILL.md",
-      "openpage-publish",
-      "openpage-publish/SKILL.md",
-    ]) {
+    for (const required of SKILL_NAMES.flatMap((name) => [
+      name,
+      `${name}/SKILL.md`,
+    ])) {
       if (!manifestByPath.has(required))
         fail(`Skills manifest is missing required entry: ${required}`);
     }

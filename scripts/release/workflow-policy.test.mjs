@@ -35,6 +35,29 @@ function assertCheckoutDoesNotPersistCredentials(source) {
   assert.equal(disabled.length, checkouts.length);
 }
 
+function assertDistributionMetadataResolution(job) {
+  for (const lookup of [
+    ".distribution.checksumsAsset",
+    ".distribution.installerAsset",
+    ".distribution.archiveAssets.cli",
+    ".distribution.assetNames",
+  ]) {
+    assert.equal(
+      job.split(lookup).length - 1,
+      1,
+      `${lookup} must be resolved exactly once per job`,
+    );
+  }
+  for (const variable of [
+    "OPENPAGE_CHECKSUMS_ASSET",
+    "OPENPAGE_INSTALLER_ASSET",
+    "OPENPAGE_CLI_ASSET",
+    "OPENPAGE_ASSET_NAMES_FILE",
+  ]) {
+    assert.match(job, new RegExp(`${variable}=%s`));
+  }
+}
+
 export function assertCiPolicy(source) {
   assert.match(
     source,
@@ -73,14 +96,12 @@ export function assertReleasePolicy(source) {
     publish,
     /needs: \[verify-and-package, install-smoke, upgrade-smoke\]/,
   );
-  assert.doesNotMatch(
-    publish,
-    /actions\/checkout|\b(?:node|pnpm)\b|install-page\.sh\s+--/,
-  );
+  assert.doesNotMatch(publish, /actions\/checkout|\b(?:node|pnpm)\b/);
+  assert.doesNotMatch(publish, /OPENPAGE_INSTALLER_ASSET[^\n]*\s--/);
   assert.match(publish, /release already exists|already exists; refusing/);
   assert.match(publish, /-F draft=true/);
   assert.match(publish, /-F draft=false/);
-  const checksum = publish.indexOf('sha256sum -c "$checksums_asset"');
+  const checksum = publish.indexOf('sha256sum -c "$OPENPAGE_CHECKSUMS_ASSET"');
   const createDraft = publish.indexOf("-F draft=true");
   assert.ok(checksum >= 0 && checksum < createDraft);
   assert.match(
@@ -99,9 +120,13 @@ export function assertReleasePolicy(source) {
   );
   assert.match(source, /matrix:\n        os: \[ubuntu-latest, macos-14\]/);
   const installSmoke = jobSource(source, "install-smoke");
+  const verifyAndPackage = jobSource(source, "verify-and-package");
+  const upgrade = jobSource(source, "upgrade-smoke");
+  for (const job of [verifyAndPackage, installSmoke, upgrade, publish])
+    assertDistributionMetadataResolution(job);
   assert.match(
     installSmoke,
-    /install-page\.sh" --uninstall[\s\\]*\n\s+--prefix .* --skills all --non-interactive/,
+    /\$OPENPAGE_INSTALLER_ASSET" --uninstall[\s\\]*\n\s+--prefix .* --skills all --non-interactive/,
   );
   assert.match(installSmoke, /test ! -e "\$page" && test ! -L "\$page"/);
   for (const target of [".codex", ".claude"]) {
@@ -122,9 +147,11 @@ export function assertReleasePolicy(source) {
     /shasum -a 256 "\$work\/prefix with spaces\/bin\/foreign-client"[^\n]+"\$foreign_before"/,
   );
   assert.match(source, /github-origin-harness\.mjs/);
-  const upgrade = jobSource(source, "upgrade-smoke");
   assert.match(upgrade, /workflow-bootstrap-upgrade-smoke\.sh/);
-  assert.match(upgrade, /"\$PWD\/release-assets" "\$RELEASE_TAG"/);
+  assert.match(
+    upgrade,
+    /workflow-bootstrap-upgrade-smoke\.sh[\s\\]*\n\s+"\$PWD\/release-assets" "\$RELEASE_TAG"[^\n]*[\s\\]*\n\s+[^\n]*"\$OPENPAGE_INSTALLER_ASSET"/,
+  );
   assert.match(upgrade, /actions\/download-artifact@[a-f0-9]{40}/);
   assert.match(
     upgrade,
@@ -133,26 +160,29 @@ export function assertReleasePolicy(source) {
   assert.equal(
     (
       upgrade.match(
-        /sh "\$PWD\/release-assets\/install-page\.sh" --version "\$RELEASE_TAG"/gu,
+        /sh "\$PWD\/release-assets\/\$OPENPAGE_INSTALLER_ASSET" --version "\$RELEASE_TAG"/gu,
       ) ?? []
     ).length,
     2,
   );
   assert.match(upgrade, /upgrade-prefix\/bin\/page" --version.*RELEASE_TAG#v/);
   assert.match(source, /steps\.previous\.outputs\.tag/);
-  assert.match(source, /\.distribution\.archiveAssets\.cli/);
-  assert.match(
-    source,
-    /\.distribution\.assetNames\[\][^\n]*release-metadata\/release-assets\.txt/,
-  );
-  assert.match(publish, /done < release-metadata\/release-assets\.txt/);
+  assert.match(upgrade, /corrupt-assets\/\$OPENPAGE_CLI_ASSET/);
+  assert.match(publish, /done < "\$OPENPAGE_ASSET_NAMES_FILE"/);
   assert.match(publish, /gh release upload[^\n]+"\$@"/);
-  assert.doesNotMatch(publish, /release-assets\/[A-Za-z0-9._-]+/);
+  assert.equal(
+    (publish.match(/set -- "\$@" "release-assets\/\$asset"/gu) ?? []).length,
+    1,
+  );
+  assert.doesNotMatch(
+    publish,
+    /set -- "\$@" "release-assets\/(?!\$asset")[^"\n]+"/u,
+  );
   for (const asset of ASSET_NAMES) {
     assert.doesNotMatch(
-      publish,
+      source,
       new RegExp(asset.replaceAll(".", "\\.")),
-      `publish must consume the verified allowlist instead of spelling ${asset}`,
+      `release jobs must consume verifier metadata instead of spelling ${asset}`,
     );
   }
   assertCheckoutDoesNotPersistCredentials(source);
@@ -163,12 +193,13 @@ export function assertBootstrapUpgradeScript(source) {
   const before = source.indexOf("materialize-bootstrap.mjs --prefix");
   const harness = source.indexOf("github-origin-harness.mjs");
   const candidate = source.indexOf(
-    'sh "$assets/install-page.sh" --version "$tag"',
+    'sh "$assets/$installer_asset" --version "$tag"',
   );
   const after = source.indexOf('"$prefix/bin/page" --version)" = "${tag#v}"');
   assert.ok(before >= 0 && before < harness);
   assert.ok(harness < candidate && candidate < after);
   assert.match(source, /--assets "\$assets" --tag "\$tag"/);
+  assert.match(source, /installer_asset=\$6/);
   assert.match(source, /grep -Fx 0\.0\.0/);
   assert.match(source, /versions\/0\.0\.0\/manifest\.json/);
   assert.doesNotMatch(
@@ -292,7 +323,7 @@ test("policy rejects publishing before checksum verification", async () => {
   assert.throws(() =>
     assertReleasePolicy(
       source.replace(
-        'sha256sum -c "$checksums_asset"',
+        'sha256sum -c "$OPENPAGE_CHECKSUMS_ASSET"',
         "printf 'unchecked\\n'",
       ),
     ),
@@ -305,7 +336,7 @@ test("policy rejects a bootstrap smoke that does not feed the exact candidate up
     "utf8",
   );
   const marker =
-    'sh "$PWD/release-assets/install-page.sh" --version "$RELEASE_TAG"';
+    'sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG"';
   const offset = source.lastIndexOf(marker);
   assert.notEqual(offset, -1);
   const mutation = `${source.slice(0, offset)}sh install-page.sh --version "$RELEASE_TAG"${source.slice(offset + marker.length)}`;
@@ -325,6 +356,37 @@ test("policy rejects a bootstrap smoke that does not feed the exact candidate up
   assert.throws(() =>
     assertBootstrapUpgradeScript(
       script.replace("github-origin-harness.mjs", "unverified-server.mjs"),
+    ),
+  );
+});
+
+test("policy rejects duplicated metadata resolution and hardcoded release asset names", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  const lookup =
+    "checksums_asset=$(jq -er '.distribution.checksumsAsset | select";
+  assert.notEqual(source.indexOf(lookup), -1);
+  assert.throws(() =>
+    assertReleasePolicy(
+      source.replace(lookup, `${lookup}\n          # ${lookup}`),
+    ),
+  );
+  assert.throws(() =>
+    assertReleasePolicy(
+      source.replace(
+        '"release-assets/$OPENPAGE_INSTALLER_ASSET"',
+        '"release-assets/install-page.sh"',
+      ),
+    ),
+  );
+  assert.throws(() =>
+    assertReleasePolicy(
+      source.replace(
+        '"$RUNNER_TEMP/upgrade-home" "$OPENPAGE_INSTALLER_ASSET"',
+        '"$RUNNER_TEMP/upgrade-home"',
+      ),
     ),
   );
 });

@@ -739,12 +739,10 @@ export function validateParsedArchive(entries, product) {
         fail(`CLI manifest is missing required entry: ${required}`);
     }
   } else {
-    for (const required of [
-      "openpage-admin",
-      "openpage-admin/SKILL.md",
-      "openpage-publish",
-      "openpage-publish/SKILL.md",
-    ]) {
+    for (const required of SKILL_NAMES.flatMap((name) => [
+      name,
+      `${name}/SKILL.md`,
+    ])) {
       if (!manifestByPath.has(required))
         fail(`Skills manifest is missing required entry: ${required}`);
     }
