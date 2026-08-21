@@ -378,8 +378,16 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
       process.kill(process.pid, "SIGKILL");
     }
     if (process.env.OPENPAGE_THROW_RETIRE_REMOVE && String(target).includes("/.retired-")) throw Object.assign(new Error("injected retirement removal failure"), { code: "EIO" });
+    const ownedKind = String(target).includes("/.lock-retired-") ? "lock" : String(target).includes("/.openpage-installer-retired-") ? "control" : null;
+    if (ownedKind === process.env.OPENPAGE_OWNED_RETIRE_KIND && process.env.OPENPAGE_OWNED_RETIRE_STEP === "delete-failure") throw Object.assign(new Error("injected owned retirement removal failure"), { code: "EIO" });
+    if (ownedKind === process.env.OPENPAGE_OWNED_RETIRE_KIND && process.env.OPENPAGE_OWNED_RETIRE_STEP === "delete-partial") {
+      const entries = fs.readdirSync(target);
+      if (entries.length > 0) originalRm(require("node:path").join(String(target), entries[0]), { recursive: true, force: true });
+      process.kill(process.pid, "SIGKILL");
+    }
     const result = originalRm.apply(this, arguments);
     if (process.env.OPENPAGE_KILL_RETIRE_STEP === "tombstone-removed" && String(target).includes("/.retired-")) process.kill(process.pid, "SIGKILL");
+    if (ownedKind === process.env.OPENPAGE_OWNED_RETIRE_KIND && process.env.OPENPAGE_OWNED_RETIRE_STEP === "delete-removed") process.kill(process.pid, "SIGKILL");
     return result;
   };
   fs.unlinkSync = function (target) {
@@ -399,6 +407,8 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
           (retirement.state === "renamed" && process.env.OPENPAGE_KILL_RETIRE_STEP === "record-renamed")) killAfterRename = true;
     }
     if (destinationText.includes("/.retired-") && process.env.OPENPAGE_KILL_RETIRE_STEP === "tombstone-renamed") killAfterRename = true;
+    const ownedRenameKind = destinationText.includes("/.lock-retired-") ? "lock" : destinationText.includes("/.openpage-installer-retired-") ? "control" : null;
+    if (ownedRenameKind === process.env.OPENPAGE_OWNED_RETIRE_KIND && process.env.OPENPAGE_OWNED_RETIRE_STEP === "renamed") killAfterRename = true;
     if ((process.env.OPENPAGE_KILL_PHASE || process.env.OPENPAGE_THROW_JOURNAL_PHASE) && destinationText.endsWith("/journal.json")) {
       const journal = JSON.parse(fs.readFileSync(source, "utf8"));
       killAfterRename = journal.phase === process.env.OPENPAGE_KILL_PHASE && journal.operation === process.env.OPENPAGE_KILL_OPERATION;
@@ -1857,6 +1867,51 @@ test("every durable transaction retirement step and removal failure recovers on 
     await assert.rejects(readFile(path.join(control, "retired-transaction.json")), { code: "ENOENT" });
     assert.deepEqual(await readdir(path.join(control, "transactions")), []);
     assert.equal((await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim(), "0.1.0");
+  }
+});
+
+test("normal locks, stale locks, and empty control roots recover from owned retirement rename and delete failures", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-owned-retirement-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
+  const injector = await createFaultInjector(root);
+  const steps = ["renamed", "delete-partial", "delete-failure", "delete-removed"];
+  for (const kind of ["normal-lock", "stale-lock", "control"]) {
+    for (const step of steps) {
+      const scenario = path.join(root, `${kind}-${step}`);
+      const prefix = path.join(scenario, "prefix");
+      const environment = { HOME: path.join(scenario, "home"), PATH: commandPath };
+      await mkdir(environment.HOME, { recursive: true });
+      if (kind !== "normal-lock") {
+        const installed = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+        assert.equal(installed.status, 0, installed.stderr);
+      }
+      const control = path.join(prefix, "share", ".openpage-installer");
+      if (kind === "stale-lock") {
+        const owner = JSON.parse(await readFile(path.join(control, "owner.json"), "utf8"));
+        const lock = path.join(control, "lock");
+        await mkdir(lock, { mode: 0o700 });
+        await writeFile(path.join(lock, "owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: owner.owner, canonicalPrefix: prefix, pid: 2147483647, transactionId: null })}\n`);
+      }
+      const operationArgs = kind === "control"
+        ? ["--uninstall", "--prefix", prefix, "--non-interactive"]
+        : ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"];
+      const interrupted = await invoke(operationArgs, {
+        ...environment,
+        NODE_OPTIONS: `--require=${injector}`,
+        OPENPAGE_OWNED_RETIRE_KIND: kind === "control" ? "control" : "lock",
+        OPENPAGE_OWNED_RETIRE_STEP: step,
+      });
+      assert.notEqual(interrupted.status, 0, `${kind}/${step} did not interrupt retirement`);
+      const recovered = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+      assert.equal(recovered.status, 0, `${kind}/${step}: ${recovered.stderr}`);
+      assert.equal((await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim(), "0.1.0");
+      await assert.rejects(readFile(path.join(control, "lock", "owner.json")), { code: "ENOENT" });
+      assert.deepEqual((await readdir(control)).filter((entry) => entry.startsWith(".lock-retire")), []);
+      assert.deepEqual((await readdir(path.join(prefix, "share"))).filter((entry) => entry.startsWith(".openpage-installer-retire")), []);
+    }
   }
 });
 

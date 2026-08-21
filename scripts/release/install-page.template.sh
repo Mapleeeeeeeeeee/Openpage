@@ -266,6 +266,7 @@ function lockOwner(paths, transactionId = null) {
 }
 
 function acquireLock(paths) {
+  reapLockRetirements(paths);
   cleanupLockStaging(paths);
   const existing = lstatMaybe(paths.lock);
   if (existing) {
@@ -277,7 +278,7 @@ function acquireLock(paths) {
       if (error instanceof Error && error.message.startsWith("another installer")) throw error;
       if (error?.code !== "ESRCH") fail(`cannot determine installer lock owner: ${error?.message ?? error}`);
     }
-    rmSync(paths.lock, { recursive: true });
+    retireLock(paths, marker);
   }
   const staged = path.join(paths.control, `.lock-new-${process.pid}-${randomBytes(8).toString("hex")}`);
   try {
@@ -318,20 +319,20 @@ function releaseLock(paths) {
   if (!existsSync(markerFile)) return;
   const marker = readJson(markerFile);
   if (!isOwnedMarker(marker, { canonicalPrefix: paths.prefix, pid: process.pid })) fail("installer lock ownership changed while running");
-  rmSync(paths.lock, { recursive: true });
+  retireLock(paths, marker);
 }
 
 function removeEmptyControl(paths) {
+  reapLockRetirements(paths);
   if (!assertOwnedControl(paths) || existsSync(paths.active) || existsSync(paths.payload)) return;
   if (readdirSync(paths.transactions).length !== 0) return;
   const entries = readdirSync(paths.control).sort();
   if (entries.length !== 2 || entries[0] !== "owner.json" || entries[1] !== "transactions") return;
-  rmSync(paths.transactions, { recursive: true });
-  rmSync(paths.controlOwner);
-  rmSync(paths.control, { recursive: true });
+  retireOwnedDirectory(paths, "control", paths.control, paths.share, (target) => assertEmptyControlAt(target, paths.prefix));
 }
 
 function createControl(paths) {
+  reapControlRetirements(paths);
   if (assertOwnedControl(paths)) {
     mkdirSync(paths.transactions, { recursive: true, mode: 0o700 });
     return;
@@ -344,6 +345,111 @@ function createControl(paths) {
   catch (error) { rmSync(temporary, { recursive: true, force: true }); if (!assertOwnedControl(paths)) throw error; }
   mkdirSync(paths.transactions, { recursive: true, mode: 0o700 });
   fsyncDirectory(paths.share);
+}
+
+function assertEmptyControlAt(target, prefix) {
+  const stat = lstatMaybe(target);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) fail(`installer control retirement source is unsafe: ${target}`);
+  const markerFile = path.join(target, "owner.json");
+  const markerStat = lstatMaybe(markerFile);
+  if (!markerStat?.isFile() || markerStat.isSymbolicLink() || !isOwnedMarker(readJson(markerFile), { canonicalPrefix: prefix })) fail(`installer control retirement ownership mismatch: ${target}`);
+  const transactions = path.join(target, "transactions");
+  const transactionsStat = lstatMaybe(transactions);
+  if (!transactionsStat?.isDirectory() || transactionsStat.isSymbolicLink() || readdirSync(transactions).length !== 0) fail(`installer control retirement transactions are not empty: ${target}`);
+  const entries = readdirSync(target).sort();
+  if (entries.length !== 2 || entries[0] !== "owner.json" || entries[1] !== "transactions") fail(`installer control retirement contains unexpected paths: ${target}`);
+}
+
+function assertRetiredLockAt(target, paths, markerSha256) {
+  const stat = lstatMaybe(target);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) fail(`installer lock retirement source is unsafe: ${target}`);
+  const entries = readdirSync(target);
+  if (entries.length !== 1 || entries[0] !== "owner.json") fail(`installer lock retirement contains unexpected paths: ${target}`);
+  const markerFile = path.join(target, "owner.json");
+  const markerStat = lstatMaybe(markerFile);
+  if (!markerStat?.isFile() || markerStat.isSymbolicLink() || sha256(markerFile) !== markerSha256 || !isOwnedMarker(readJson(markerFile), { canonicalPrefix: paths.prefix })) fail(`installer lock retirement ownership mismatch: ${target}`);
+}
+
+function retirementRecordFile(parent, kind, id) {
+  return path.join(parent, kind === "lock" ? `.lock-retirement-${id}.json` : `.openpage-installer-retirement-${id}.json`);
+}
+
+function retirementTombstone(parent, kind, id) {
+  return path.join(parent, kind === "lock" ? `.lock-retired-${id}` : `.openpage-installer-retired-${id}`);
+}
+
+function validateOwnedDirectoryRetirement(paths, recordFile, retirement) {
+  if (!hasExactKeys(retirement, ["schemaVersion", "owner", "kind", "id", "prefix", "source", "tombstone", "state", "identity", "markerSha256"]) ||
+      !isOwnedMarker(retirement, { prefix: paths.prefix }) || !["lock", "control"].includes(retirement.kind) ||
+      !/^[0-9a-f]{16}$/.test(retirement.id) || !["prepared", "renamed"].includes(retirement.state) ||
+      !/^[0-9a-f]{64}$/.test(retirement.markerSha256)) fail("owned directory retirement record is invalid");
+  const parent = retirement.kind === "lock" ? paths.control : paths.share;
+  const source = retirement.kind === "lock" ? paths.lock : paths.control;
+  if (recordFile !== retirementRecordFile(parent, retirement.kind, retirement.id) || retirement.source !== source || retirement.tombstone !== retirementTombstone(parent, retirement.kind, retirement.id)) fail("owned directory retirement paths are invalid");
+}
+
+function retireLock(paths, marker) {
+  const markerFile = path.join(paths.lock, "owner.json");
+  if (sha256(markerFile) !== createHash("sha256").update(`${JSON.stringify(marker)}\n`).digest("hex")) fail("installer lock marker bytes changed while retiring");
+  retireOwnedDirectory(paths, "lock", paths.lock, paths.control, (target, markerSha256) => assertRetiredLockAt(target, paths, markerSha256));
+}
+
+function retireOwnedDirectory(paths, kind, source, parent, verifySource) {
+  const id = randomBytes(8).toString("hex");
+  const recordFile = retirementRecordFile(parent, kind, id);
+  const markerFile = path.join(source, "owner.json");
+  const retirement = { schemaVersion: 1, owner: OWNER_IDENTITY, kind, id, prefix: paths.prefix, source, tombstone: retirementTombstone(parent, kind, id), state: "prepared", identity: null, markerSha256: sha256(markerFile) };
+  verifySource(source, retirement.markerSha256);
+  writeAtomic(recordFile, `${JSON.stringify(retirement)}\n`);
+  completeOwnedDirectoryRetirement(paths, recordFile, retirement, verifySource);
+}
+
+function completeOwnedDirectoryRetirement(paths, recordFile, retirement, verifySource) {
+  validateOwnedDirectoryRetirement(paths, recordFile, retirement);
+  if (retirement.state === "prepared") {
+    const sourceStat = lstatMaybe(retirement.source);
+    const tombstoneStat = lstatMaybe(retirement.tombstone);
+    if (sourceStat && tombstoneStat) fail("owned directory and retirement tombstone both exist");
+    if (sourceStat) {
+      verifySource(retirement.source, retirement.markerSha256);
+      renameDurable(retirement.source, retirement.tombstone);
+    } else if (tombstoneStat) verifySource(retirement.tombstone, retirement.markerSha256);
+    else { unlinkDurable(recordFile); return; }
+    retirement.identity = directoryIdentity(retirement.tombstone);
+    retirement.state = "renamed";
+    writeAtomic(recordFile, `${JSON.stringify(retirement)}\n`);
+  }
+  if (!lstatMaybe(retirement.tombstone)) { unlinkDurable(recordFile); return; }
+  if (!sameDirectoryIdentity(retirement.tombstone, retirement.identity)) fail("owned directory retirement tombstone changed concurrently; refusing deletion");
+  rmSync(retirement.tombstone, { recursive: true });
+  fsyncDirectory(path.dirname(retirement.tombstone));
+  unlinkDurable(recordFile);
+}
+
+function reapLockRetirements(paths) {
+  if (!existsSync(paths.control)) return;
+  for (const entry of readdirSync(paths.control).sort()) {
+    if (!/^\.lock-retirement-[0-9a-f]{16}\.json$/.test(entry)) continue;
+    const recordFile = path.join(paths.control, entry);
+    const retirement = readOwnedRetirementRecord(recordFile);
+    completeOwnedDirectoryRetirement(paths, recordFile, retirement, (target, markerSha256) => assertRetiredLockAt(target, paths, markerSha256));
+  }
+}
+
+function reapControlRetirements(paths) {
+  if (!existsSync(paths.share)) return;
+  for (const entry of readdirSync(paths.share).sort()) {
+    if (!/^\.openpage-installer-retirement-[0-9a-f]{16}\.json$/.test(entry)) continue;
+    const recordFile = path.join(paths.share, entry);
+    const retirement = readOwnedRetirementRecord(recordFile);
+    completeOwnedDirectoryRetirement(paths, recordFile, retirement, (target) => assertEmptyControlAt(target, paths.prefix));
+  }
+}
+
+function readOwnedRetirementRecord(recordFile) {
+  const stat = lstatMaybe(recordFile);
+  if (!stat?.isFile() || stat.isSymbolicLink()) fail(`owned directory retirement record is unsafe: ${recordFile}`);
+  return readJson(recordFile);
 }
 
 function capturePath(target) {
