@@ -312,4 +312,88 @@ describe("loadConfig", () => {
     expect(config.artifactPublicBaseUrl).toBe("http://[2001:db8::2]:3200");
     expect(config.webDevelopmentServerUrl).toBe("https://[::1]:5173");
   });
+
+  it.each([
+    [
+      "exact hostname with different ports",
+      "https://publisher.example.test:3100",
+      "https://publisher.example.test:3200",
+    ],
+    [
+      "hostname case with different schemes and ports",
+      "https://PUBLISHER.example.test:3100",
+      "http://publisher.EXAMPLE.test:3200",
+    ],
+    [
+      "trailing DNS root dot",
+      "https://publisher.example.test.:3100",
+      "https://publisher.example.test:3200",
+    ],
+    [
+      "case and repeated trailing DNS root dots with different ports",
+      "https://PUBLISHER.example.test..:3100",
+      "http://publisher.EXAMPLE.test.:3200",
+    ],
+  ])(
+    "rejects public URLs sharing a DNS host by %s",
+    (_description, managementPublicUrl, artifactPublicBaseUrl) => {
+      try {
+        loadConfig({
+          MANAGEMENT_PUBLIC_URL: managementPublicUrl,
+          ARTIFACT_PUBLIC_BASE_URL: artifactPublicBaseUrl,
+        });
+        expect.fail("Expected configuration validation to fail");
+      } catch (error: unknown) {
+        expect(error).toBeInstanceOf(ZodError);
+        expect((error as ZodError).issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: "custom",
+              message: "Management and artifact public hosts must be different",
+              path: ["ARTIFACT_PUBLIC_BASE_URL"],
+            }),
+          ]),
+        );
+      }
+    },
+  );
+
+  it("compares Unicode and punycode DNS names as the same public host", () => {
+    expect(() =>
+      loadConfig({
+        MANAGEMENT_PUBLIC_URL: "https://b\u00fccher.example.:3100",
+        ARTIFACT_PUBLIC_BASE_URL: "http://xn--bcher-kva.example:3200",
+      }),
+    ).toThrow(ZodError);
+  });
+
+  it("compares canonical IPv6 literals without applying DNS root-dot handling", () => {
+    expect(() =>
+      loadConfig({
+        MANAGEMENT_PUBLIC_URL: "https://[2001:0DB8:0:0:0:0:0:1]:3100",
+        ARTIFACT_PUBLIC_BASE_URL: "http://[2001:db8::1]:3200",
+      }),
+    ).toThrow(ZodError);
+
+    const config = loadConfig({
+      MANAGEMENT_PUBLIC_URL: "https://[2001:db8::1]:3100",
+      ARTIFACT_PUBLIC_BASE_URL: "http://[2001:db8::2]:3200",
+    });
+    expect(config.managementPublicUrl).toBe("https://[2001:db8::1]:3100");
+    expect(config.artifactPublicBaseUrl).toBe("http://[2001:db8::2]:3200");
+  });
+
+  it("preserves configured public URL spelling for distinct DNS hosts", () => {
+    const config = loadConfig({
+      MANAGEMENT_PUBLIC_URL: "https://PUBLISHER.example.test.:3100/",
+      ARTIFACT_PUBLIC_BASE_URL: "http://pages.example.test.:3200/",
+    });
+
+    expect(config.managementPublicUrl).toBe(
+      "https://PUBLISHER.example.test.:3100",
+    );
+    expect(config.artifactPublicBaseUrl).toBe(
+      "http://pages.example.test.:3200",
+    );
+  });
 });

@@ -166,7 +166,8 @@ const environmentSchema = z
     if (
       managementUrl !== null &&
       artifactUrl !== null &&
-      managementUrl.hostname === artifactUrl.hostname
+      canonicalPublicHostname(managementUrl.hostname) ===
+        canonicalPublicHostname(artifactUrl.hostname)
     ) {
       context.addIssue({
         code: "custom",
@@ -235,4 +236,14 @@ export function loadConfig(
 
 function stripTrailingSlash(value: string): string {
   return value.replace(/\/$/u, "");
+}
+
+function canonicalPublicHostname(hostname: string): string {
+  if (hostname.startsWith("[") && hostname.endsWith("]")) {
+    return hostname;
+  }
+  if (isIP(hostname) !== 0) {
+    return hostname;
+  }
+  return hostname.toLowerCase().replace(/\.+$/u, "");
 }
