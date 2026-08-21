@@ -35,14 +35,31 @@ export async function capture(command, args, options = {}) {
       env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const stdout = [];
-    const stderr = [];
+    const captureOutput = options.capture !== false;
+    const tailBytes = options.diagnosticTailBytes ?? 64 * 1024;
+    if (!Number.isSafeInteger(tailBytes) || tailBytes < 0)
+      throw new TypeError(
+        "diagnosticTailBytes must be a non-negative safe integer",
+      );
+    let stdout = Buffer.alloc(0);
+    let stderr = Buffer.alloc(0);
+    const retain = (current, chunk) => {
+      if (captureOutput) return Buffer.concat([current, chunk]);
+      if (tailBytes === 0) return Buffer.alloc(0);
+      if (chunk.length >= tailBytes)
+        return chunk.subarray(chunk.length - tailBytes);
+      const overflow = current.length + chunk.length - tailBytes;
+      return Buffer.concat([
+        overflow > 0 ? current.subarray(overflow) : current,
+        chunk,
+      ]);
+    };
     child.stdout.on("data", (chunk) => {
-      stdout.push(chunk);
+      stdout = retain(stdout, chunk);
       if (options.echo === true) process.stdout.write(chunk);
     });
     child.stderr.on("data", (chunk) => {
-      stderr.push(chunk);
+      stderr = retain(stderr, chunk);
       if (options.echo === true) process.stderr.write(chunk);
     });
     child.once("error", reject);
@@ -50,8 +67,8 @@ export async function capture(command, args, options = {}) {
       resolve({
         code: code ?? (signal === null ? 1 : 128),
         signal,
-        stdout: Buffer.concat(stdout).toString("utf8"),
-        stderr: Buffer.concat(stderr).toString("utf8"),
+        stdout: stdout.toString("utf8"),
+        stderr: stderr.toString("utf8"),
       });
     });
   });

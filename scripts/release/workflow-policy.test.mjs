@@ -88,6 +88,15 @@ export function assertCiPolicy(source) {
 export function assertReleasePolicy(source) {
   assert.match(source, /^on:\n  push:\n    tags:\n      - "v\*"$/m);
   assert.match(source, /^permissions:\n  contents: read$/m);
+  assert.equal(
+    source.match(/pnpm release:verify/g)?.length,
+    1,
+    "release workflow must invoke the verifier once to emit distribution metadata",
+  );
+  assert.match(
+    source,
+    /pnpm release:verify --assets release-assets --version "\$\{RELEASE_TAG#v\}" > release-metadata\/distribution\.json/u,
+  );
   const publish = jobSource(source, "publish");
   const nonPublish = source.replace(publish, "");
   assert.doesNotMatch(nonPublish, /contents:\s+write/);

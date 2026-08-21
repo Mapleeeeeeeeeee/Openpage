@@ -59,6 +59,12 @@ const SKILLS_ARCHIVE_ROOT = DISTRIBUTION_CONTRACT.archiveRoots.skills;
 const PHASES = ["prepared", "payload-installed", "links-switched", "state-written", "side-effects-written", "committed"];
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
 const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
+const DOWNLOAD_LIMITS = Object.freeze({
+  latestMetadata: 1024 * 1024,
+  [CHECKSUMS_ASSET]: 64 * 1024,
+  [CLI_ASSET]: 128 * 1024 * 1024,
+  [SKILLS_ASSET]: 128 * 1024 * 1024,
+});
 
 function fail(message) {
   throw new Error(message);
@@ -134,12 +140,29 @@ function run(command, args, options = {}) {
   return result.stdout ?? "";
 }
 
-function curlTo(url, destination) {
-  run("curl", ["--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--output", destination, url]);
+function curlTo(url, destination, maxBytes) {
+  run("curl", ["--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--max-filesize", String(maxBytes), "--output", destination, url]);
+  const downloaded = lstatSync(destination);
+  if (!downloaded.isFile() || downloaded.isSymbolicLink() || downloaded.size > maxBytes) {
+    rmSync(destination, { force: true });
+    fail(`download exceeded the ${maxBytes}-byte limit`);
+  }
 }
 
 function sha256(file) {
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
+  const digest = createHash("sha256");
+  const descriptor = openSync(file, "r");
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  try {
+    while (true) {
+      const bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      digest.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(descriptor);
+  }
+  return digest.digest("hex");
 }
 
 function parseChecksums(text) {
@@ -445,7 +468,7 @@ function assertSafeSkillChange(change, transactionId) {
 
 function resolveLatestTag(temp) {
   const metadata = path.join(temp, "latest.json");
-  curlTo(`${API_ORIGIN}/repos/Mapleeeeeeeeeee/Openpage/releases/latest`, metadata);
+  curlTo(`${API_ORIGIN}/repos/Mapleeeeeeeeeee/Openpage/releases/latest`, metadata, DOWNLOAD_LIMITS.latestMetadata);
   const release = readJson(metadata);
   if (release.draft || release.prerelease || typeof release.tag_name !== "string") fail("latest release metadata is not a stable release");
   return normalizeVersion(release.tag_name);
@@ -454,14 +477,14 @@ function resolveLatestTag(temp) {
 function downloadAssets(tag, skills, temp) {
   const base = `${DOWNLOAD_ORIGIN}/releases/download/${tag}`;
   const checksumFile = path.join(temp, CHECKSUMS_ASSET);
-  curlTo(`${base}/${CHECKSUMS_ASSET}`, checksumFile);
+  curlTo(`${base}/${CHECKSUMS_ASSET}`, checksumFile, DOWNLOAD_LIMITS[CHECKSUMS_ASSET]);
   const checksums = parseChecksums(readFileSync(checksumFile, "utf8"));
   const names = [CLI_ASSET];
   if (skills !== "none") names.push(SKILLS_ASSET);
   const result = { checksums };
   for (const name of names) {
     const destination = path.join(temp, name);
-    curlTo(`${base}/${name}`, destination);
+    curlTo(`${base}/${name}`, destination, DOWNLOAD_LIMITS[name]);
     if (sha256(destination) !== checksums.get(name)) fail(`SHA-256 mismatch for ${name}`);
     result[name] = destination;
   }
@@ -1123,17 +1146,21 @@ class ExactStreamReader {
   }
 
   async drainZeros() {
+    const validate = (chunk) => {
+      this.#total += chunk.length;
+      if (this.#total > LIMITS.uncompressedBytes)
+        fail("uncompressed size limit exceeded");
+      if (!chunk.every((byte) => byte === 0))
+        fail("archive has trailing non-zero data");
+    };
+    if (this.#offset < this.#chunk.length) {
+      validate(this.#chunk.subarray(this.#offset));
+      this.#offset = this.#chunk.length;
+    }
     while (true) {
-      let foundNonZero = false;
-      const present = await this.read(
-        1,
-        (chunk) => {
-          foundNonZero = chunk[0] !== 0;
-        },
-        true,
-      );
-      if (!present) return;
-      if (foundNonZero) fail("archive has trailing non-zero data");
+      const next = await this.#iterator.next();
+      if (next.done) return;
+      validate(Buffer.from(next.value));
     }
   }
 }

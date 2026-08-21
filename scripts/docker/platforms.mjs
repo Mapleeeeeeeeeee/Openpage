@@ -45,7 +45,7 @@ async function main() {
         `type=oci,dest=${layout},tar=false`,
         workspace,
       ],
-      { echo: true },
+      { echo: true, capture: false },
     );
     const platforms = await validateLayout(layout);
     console.log(`Verified OCI platforms: ${[...platforms].sort().join(", ")}`);

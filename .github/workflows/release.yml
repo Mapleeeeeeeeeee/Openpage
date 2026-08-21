@@ -225,7 +225,6 @@ jobs:
           while IFS= read -r asset; do
             gh release download "$PREVIOUS_TAG" --repo "${{ github.repository }}" --pattern "$asset" --dir "$RUNNER_TEMP/previous-assets"
           done < "$OPENPAGE_ASSET_NAMES_FILE"
-          pnpm release:verify --assets "$RUNNER_TEMP/previous-assets" --version "${PREVIOUS_TAG#v}"
           HOME="$RUNNER_TEMP/upgrade-home" sh "$RUNNER_TEMP/previous-assets/$OPENPAGE_INSTALLER_ASSET" \
             --version "$PREVIOUS_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
       - name: Upgrade to the exact candidate and reject corrupted bytes

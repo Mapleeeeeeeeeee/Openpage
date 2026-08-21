@@ -154,6 +154,9 @@ test("Build and smoke scripts cannot publish container images", async () => {
   assert.match(platforms, /linux\/arm64/u);
   assert.match(smoke, /"--load"/u);
   assert.match(smoke, /scripts\/docker\/compose\.smoke\.yaml/u);
+  assert.match(platforms, /echo: true, capture: false/u);
+  assert.match(smoke, /"pull", CADDY_IMAGE[\s\S]{0,120}capture: false/u);
+  assert.match(smoke, /"buildx",[\s\S]{0,260}capture: false/u);
   assert.match(smoke, /Runtime image contains development-only paths/u);
   assert.match(smoke, /State\.ExitCode === 0/u);
   assert.match(smoke, /State\.OOMKilled === false/u);

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
   lstat,
@@ -22,6 +21,7 @@ import {
   DISTRIBUTION_CONTRACT,
 } from "./distribution-contract.mjs";
 import { verifyArchive } from "./archive-policy.mjs";
+import { sha256File } from "./archive-manifest.mjs";
 import { assertStableVersion } from "./verify-versions.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -58,10 +58,22 @@ export function parseChecksums(text) {
   return result;
 }
 
-async function digest(filePath) {
-  return createHash("sha256")
-    .update(await readFile(filePath))
-    .digest("hex");
+const ASSET_SIZE_LIMITS = Object.freeze({
+  [CHECKSUMS_ASSET]: 64 * 1024,
+  [INSTALLER_ASSET]: 4 * 1024 * 1024,
+  [ARCHIVE_ASSETS.cli]: 128 * 1024 * 1024,
+  [ARCHIVE_ASSETS.skills]: 128 * 1024 * 1024,
+});
+
+async function assertBoundedRegularFile(assetsDirectory, name) {
+  const filePath = path.join(assetsDirectory, name);
+  const metadata = await lstat(filePath);
+  if (!metadata.isFile() || metadata.isSymbolicLink())
+    throw new Error(`${name} must be a regular file`);
+  const limit = ASSET_SIZE_LIMITS[name];
+  if (metadata.size > limit)
+    throw new Error(`${name} exceeds the ${limit}-byte release asset limit`);
+  return { filePath, metadata };
 }
 
 export async function verifyReleaseAssets({
@@ -75,15 +87,21 @@ export async function verifyReleaseAssets({
   ) {
     throw new Error(`Release asset allowlist mismatch: ${names.join(", ")}`);
   }
+  const boundedAssets = new Map();
+  for (const name of ASSET_NAMES)
+    boundedAssets.set(
+      name,
+      await assertBoundedRegularFile(assetsDirectory, name),
+    );
   const checksums = parseChecksums(
-    await readFile(path.join(assetsDirectory, CHECKSUMS_ASSET), "utf8"),
+    await readFile(boundedAssets.get(CHECKSUMS_ASSET).filePath, "utf8"),
   );
   for (const [name, expected] of checksums) {
-    const actual = await digest(path.join(assetsDirectory, name));
+    const actual = await sha256File(boundedAssets.get(name).filePath);
     if (actual !== expected) throw new Error(`Checksum mismatch for ${name}`);
   }
   const installer = path.join(assetsDirectory, INSTALLER_ASSET);
-  const installerStats = await lstat(installer);
+  const installerStats = boundedAssets.get(INSTALLER_ASSET).metadata;
   if (!installerStats.isFile() || (installerStats.mode & 0o777) !== 0o755)
     throw new Error("install-page.sh must be a mode 0755 regular file");
   await execFileAsync("sh", ["-n", installer], { encoding: "utf8" });

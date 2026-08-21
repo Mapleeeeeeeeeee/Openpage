@@ -59,7 +59,7 @@ try {
       image,
       workspace,
     ],
-    { echo: true },
+    { echo: true, capture: false },
   );
   await startServer();
   const container = await serverContainerId();
@@ -398,7 +398,10 @@ async function stopAndRestart(originalContainer, origins, journey) {
 }
 
 async function caddyJourney(origins, journey) {
-  await run("docker", ["pull", CADDY_IMAGE], { echo: true });
+  await run("docker", ["pull", CADDY_IMAGE], {
+    echo: true,
+    capture: false,
+  });
   const password = `pw-${randomBytes(8).toString("hex")}`;
   const hashContainer = ownedResourceName(runId, "caddy-hash");
   state.extraContainers.push(hashContainer);

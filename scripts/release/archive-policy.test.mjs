@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import {
   chmod,
   mkdir,
@@ -285,6 +285,22 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
       extractTo: path.join(temporary, "extract"),
     });
     assert.equal(manifest.version, "1.2.3");
+
+    const paddedArchive = path.join(temporary, "skills-padded.tar.gz");
+    await writeFile(
+      paddedArchive,
+      gzipSync(
+        Buffer.concat([
+          gunzipSync(await readFile(archive)),
+          Buffer.alloc(8 * 1024 * 1024),
+        ]),
+      ),
+    );
+    assert.equal(
+      (await verifyArchive({ archivePath: paddedArchive, product: "skills" }))
+        .version,
+      "1.2.3",
+    );
 
     const damaged = gzipSync(
       tar([

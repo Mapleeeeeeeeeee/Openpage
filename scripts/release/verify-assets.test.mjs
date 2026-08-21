@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { chmod, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   ARCHIVE_ASSETS,
+  CHECKSUMS_ASSET,
   CHECKSUM_TARGETS,
   INSTALLER_ASSET,
 } from "./distribution-contract.mjs";
-import { parseChecksums } from "./verify-assets.mjs";
+import { parseChecksums, verifyReleaseAssets } from "./verify-assets.mjs";
 
 const hash = "a".repeat(64);
 const valid =
@@ -46,4 +50,23 @@ test("checksum contract rejects ambiguous or incomplete rows", () => {
       ),
     /Duplicate checksum/u,
   );
+});
+
+test("asset verification rejects an oversized regular file before hashing it", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "openpage-assets-size-"));
+  try {
+    await writeFile(path.join(directory, CHECKSUMS_ASSET), valid);
+    await writeFile(path.join(directory, INSTALLER_ASSET), "#!/bin/sh\n");
+    await chmod(path.join(directory, INSTALLER_ASSET), 0o755);
+    await writeFile(path.join(directory, ARCHIVE_ASSETS.skills), "skills");
+    const oversized = await open(path.join(directory, ARCHIVE_ASSETS.cli), "w");
+    await oversized.truncate(128 * 1024 * 1024 + 1);
+    await oversized.close();
+    await assert.rejects(
+      verifyReleaseAssets({ assetsDirectory: directory }),
+      /openpage-page-cli\.tar\.gz exceeds the 134217728-byte/u,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

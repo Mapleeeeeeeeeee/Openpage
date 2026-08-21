@@ -187,17 +187,21 @@ class ExactStreamReader {
   }
 
   async drainZeros() {
+    const validate = (chunk) => {
+      this.#total += chunk.length;
+      if (this.#total > LIMITS.uncompressedBytes)
+        fail("uncompressed size limit exceeded");
+      if (!chunk.every((byte) => byte === 0))
+        fail("archive has trailing non-zero data");
+    };
+    if (this.#offset < this.#chunk.length) {
+      validate(this.#chunk.subarray(this.#offset));
+      this.#offset = this.#chunk.length;
+    }
     while (true) {
-      let foundNonZero = false;
-      const present = await this.read(
-        1,
-        (chunk) => {
-          foundNonZero = chunk[0] !== 0;
-        },
-        true,
-      );
-      if (!present) return;
-      if (foundNonZero) fail("archive has trailing non-zero data");
+      const next = await this.#iterator.next();
+      if (next.done) return;
+      validate(Buffer.from(next.value));
     }
   }
 }

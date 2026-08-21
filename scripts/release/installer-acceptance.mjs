@@ -229,6 +229,10 @@ case "$url" in
   *) printf '%s\\n' "unexpected fixed-origin URL: $url" >&2; exit 22 ;;
 esac
 asset=\${url##*/}
+if [ "\${OPENPAGE_OVERSIZE_ASSET:-}" = "$asset" ]; then
+  node -e 'require("node:fs").writeFileSync(process.argv[1], Buffer.alloc(Number(process.argv[2])))' "$destination" "\${OPENPAGE_OVERSIZE_BYTES:?}"
+  exit 0
+fi
 /bin/cp "$release/$asset" "$destination"
 `;
   await writeFile(path.join(bin, "curl"), curl, { mode: 0o755 });
@@ -394,6 +398,34 @@ async function invokeKilledAtPhase(
   assert.equal(code, null);
   assert.equal(signal, "SIGKILL");
 }
+
+test("installer rejects an oversized response before parsing or installing it", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-download-limit-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+  });
+  const prefix = path.join(root, "prefix");
+  const result = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    {
+      HOME: path.join(root, "home"),
+      PATH: commandPath,
+      OPENPAGE_OVERSIZE_ASSET: "checksums.txt",
+      OPENPAGE_OVERSIZE_BYTES: String(64 * 1024 + 1),
+    },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /download exceeded the 65536-byte limit/u);
+  await assert.rejects(readFile(path.join(prefix, "bin", "page")), {
+    code: "ENOENT",
+  });
+});
 
 test("client journey installs, survives a corrupt upgrade, upgrades with Skills, and uninstalls without deleting config", async () => {
   const root = await mkdtemp(
