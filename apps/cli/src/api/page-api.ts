@@ -98,6 +98,7 @@ type GeneratedResponse = { status: number; data: unknown };
 type GeneratedOperation = (
   fetchTransport: typeof globalThis.fetch,
 ) => Promise<GeneratedResponse>;
+type RequestAbortPolicy = "return-on-abort" | "wait-for-operation";
 
 export type PageApiClientOptions = {
   apiUrl: string;
@@ -124,6 +125,7 @@ export class PageApiClient implements PageApi {
       listSitesRoute,
       siteListResponseSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
+      "return-on-abort",
       (options, fetchTransport) => generatedListSites(options, fetchTransport),
     );
   }
@@ -135,6 +137,7 @@ export class PageApiClient implements PageApi {
       listAuditEventsRoute,
       auditPageSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
+      "return-on-abort",
       (options, fetchTransport) =>
         generatedListAuditEvents(
           {
@@ -171,6 +174,7 @@ export class PageApiClient implements PageApi {
       createSiteRoute,
       siteDetailResponseSchema,
       ARTIFACT_UPLOAD_TIMEOUT_MS,
+      "wait-for-operation",
       (options, fetchTransport) =>
         generatedCreateSite(
           {
@@ -193,6 +197,7 @@ export class PageApiClient implements PageApi {
         getSiteRoute,
         siteDetailResponseSchema,
         MANAGEMENT_REQUEST_TIMEOUT_MS,
+        "return-on-abort",
         (options, fetchTransport) =>
           generatedGetSite(target.siteId, options, fetchTransport),
       );
@@ -210,6 +215,7 @@ export class PageApiClient implements PageApi {
       getSiteBySlugRoute,
       siteDetailResponseSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
+      "return-on-abort",
       (options, fetchTransport) =>
         generatedGetSiteBySlug(target.slug, options, fetchTransport),
     );
@@ -225,6 +231,7 @@ export class PageApiClient implements PageApi {
       createDeploymentRoute,
       siteDetailResponseSchema,
       ARTIFACT_UPLOAD_TIMEOUT_MS,
+      "wait-for-operation",
       (options, fetchTransport) =>
         generatedCreateDeployment(
           siteId,
@@ -248,6 +255,7 @@ export class PageApiClient implements PageApi {
       rollbackSiteRoute,
       siteDetailResponseSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
+      "return-on-abort",
       (options, fetchTransport) =>
         generatedRollbackSite(
           siteId,
@@ -266,6 +274,7 @@ export class PageApiClient implements PageApi {
       updateSiteRetentionRoute,
       siteDetailResponseSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
+      "return-on-abort",
       (options, fetchTransport) =>
         generatedUpdateSiteRetention(
           siteId,
@@ -281,6 +290,7 @@ export class PageApiClient implements PageApi {
       restoreSiteRoute,
       siteDetailResponseSchema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
+      "return-on-abort",
       (options, fetchTransport) =>
         generatedRestoreSite(siteId, options, fetchTransport),
     );
@@ -291,6 +301,7 @@ export class PageApiClient implements PageApi {
       deleteSiteRoute,
       deleteSiteRoute.success.schema,
       MANAGEMENT_REQUEST_TIMEOUT_MS,
+      "return-on-abort",
       (options, fetchTransport) =>
         generatedDeleteSite(siteId, options, fetchTransport),
     );
@@ -300,6 +311,7 @@ export class PageApiClient implements PageApi {
     contract: ManagementRouteContract,
     schema: ResponseSchema<T>,
     timeoutMs: number,
+    abortPolicy: RequestAbortPolicy,
     operation: (
       options: RequestInit,
       fetchTransport: typeof globalThis.fetch,
@@ -377,7 +389,7 @@ export class PageApiClient implements PageApi {
           requireCapturedRequestId(requestId, response.status),
         );
       },
-      { waitForOperationAfterAbort: true },
+      { waitForOperationAfterAbort: abortPolicy === "wait-for-operation" },
     );
   }
 

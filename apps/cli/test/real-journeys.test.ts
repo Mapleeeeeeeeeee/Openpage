@@ -896,7 +896,7 @@ async function runBuilt(
         child.kill("SIGKILL");
         reject(
           new Error(
-            `Built CLI did not exit within ${timeoutMilliseconds} milliseconds`,
+            `Built CLI ${JSON.stringify(argv)} did not exit within ${timeoutMilliseconds} milliseconds`,
           ),
         );
       }, timeoutMilliseconds);

@@ -4,7 +4,10 @@ import type { SiteDetailResponse } from "@static-html-publishing/contracts";
 
 import { AnonymousCredentialProvider } from "./credential-provider.js";
 import { parseSiteTarget } from "../targets/site-target.js";
-import { MANAGEMENT_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
+import {
+  ARTIFACT_UPLOAD_TIMEOUT_MS,
+  MANAGEMENT_REQUEST_TIMEOUT_MS,
+} from "./request-timeout.js";
 import { PageApiClient, type FetchTransport } from "./page-api.js";
 
 const SITE_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -557,6 +560,75 @@ describe("PageApiClient", () => {
     });
     await vi.advanceTimersByTimeAsync(MANAGEMENT_REQUEST_TIMEOUT_MS);
     await assertion;
+  });
+
+  it("returns an ordinary request timeout when the transport ignores abort", async () => {
+    vi.useFakeTimers();
+    let rejectTransport!: (error: unknown) => void;
+    const client = clientFor(
+      vi.fn<FetchTransport>(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectTransport = reject;
+          }),
+      ),
+    );
+
+    const request = client.listSites();
+    const assertion = expect(request).rejects.toMatchObject({
+      exitCode: 6,
+      code: "REQUEST_TIMEOUT",
+      details: { timeoutMs: MANAGEMENT_REQUEST_TIMEOUT_MS },
+    });
+    await vi.advanceTimersByTimeAsync(MANAGEMENT_REQUEST_TIMEOUT_MS);
+    await assertion;
+
+    rejectTransport(new TypeError("late transport failure"));
+    await vi.runAllTicks();
+  });
+
+  it("waits for an aborted upload transport to release its body", async () => {
+    vi.useFakeTimers();
+    let uploadSettled = false;
+    const fetchTransport = vi.fn<FetchTransport>(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal === null || signal === undefined) {
+            throw new Error("Expected an upload abort signal");
+          }
+          signal.addEventListener(
+            "abort",
+            () => {
+              setTimeout(() => {
+                uploadSettled = true;
+                reject(signal.reason);
+              }, 5);
+            },
+            { once: true },
+          );
+        }),
+    );
+    const client = clientFor(fetchTransport);
+    let requestFinished = false;
+    const request = client
+      .createSite({ artifact: new File(["html"], "index.html") })
+      .finally(() => {
+        requestFinished = true;
+      });
+    const assertion = expect(request).rejects.toMatchObject({
+      exitCode: 6,
+      code: "REQUEST_TIMEOUT",
+      details: { timeoutMs: ARTIFACT_UPLOAD_TIMEOUT_MS },
+    });
+
+    await vi.advanceTimersByTimeAsync(ARTIFACT_UPLOAD_TIMEOUT_MS);
+    expect(requestFinished).toBe(false);
+    expect(uploadSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(5);
+    await assertion;
+    expect(requestFinished).toBe(true);
+    expect(uploadSettled).toBe(true);
   });
 });
 
