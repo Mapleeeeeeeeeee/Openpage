@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { open, readFile, rm, unlink } from "node:fs/promises";
+import { open, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,12 +33,34 @@ export type RunPerformanceOptions = {
   profile: PerformanceProfile;
   baselineName?: string;
   signal?: AbortSignal;
+  resultsDirectory?: string;
+  readyFile?: string;
 };
+
+export class PerformanceRunAggregateError extends AggregateError {
+  public constructor(errors: readonly unknown[]) {
+    super(errors, "Performance run and cleanup both failed");
+    this.name = "PerformanceRunAggregateError";
+  }
+}
+
+export function combineRunFailures(
+  primary: unknown,
+  cleanup: unknown,
+): PerformanceRunAggregateError {
+  return new PerformanceRunAggregateError([
+    ...failureLeaves(primary),
+    ...failureLeaves(cleanup),
+  ]);
+}
 
 export async function runPerformance(
   options: RunPerformanceOptions,
 ): Promise<PerformanceResultV1> {
-  const lock = await acquireRunLock(options.workspaceRoot);
+  const resultsDirectory =
+    options.resultsDirectory ??
+    path.join(options.workspaceRoot, "performance-results");
+  const lock = await acquireRunLockDirectory(resultsDirectory);
   const startedAt = new Date();
   const runId = randomUUID();
   let harness: PerformanceProcessHarness | null = null;
@@ -49,6 +71,7 @@ export async function runPerformance(
     residueBytes: 0,
   };
   let failure: { stage: string; message: string } | null = null;
+  let primaryError: unknown = null;
   let workloads: PerformanceResultV1["workloads"] = [];
   try {
     const baseline = await readBaseline(
@@ -57,6 +80,18 @@ export async function runPerformance(
     );
     try {
       harness = await PerformanceProcessHarness.start(options.workspaceRoot);
+      if (options.readyFile !== undefined) {
+        await writeFile(
+          options.readyFile,
+          `${JSON.stringify({
+            pid: process.pid,
+            managementUrl: harness.managementUrl,
+            artifactUrl: harness.artifactUrl,
+            metricsUrl: harness.metricsUrl,
+          })}\n`,
+          { encoding: "utf8", mode: 0o600, flag: "wx" },
+        );
+      }
       let timeoutTriggered = false;
       const timeout = setTimeout(() => {
         timeoutTriggered = true;
@@ -66,7 +101,14 @@ export async function runPerformance(
       const abort = (): void => void harness?.close();
       options.signal?.addEventListener("abort", abort, { once: true });
       try {
-        workloads = await runProfileWorkloads(harness, options.profile);
+        workloads = await runProfileWorkloads(harness, options.profile, {
+          workloadStarted(id) {
+            process.stderr.write(`[perf] start ${id}\n`);
+          },
+          workloadCompleted(id) {
+            process.stderr.write(`[perf] complete ${id}\n`);
+          },
+        });
         if (timeoutTriggered)
           failure = {
             stage: "timeout",
@@ -78,6 +120,7 @@ export async function runPerformance(
             message: "Benchmark run was interrupted",
           };
       } catch (error: unknown) {
+        primaryError = error;
         failure = {
           stage: timeoutTriggered
             ? "timeout"
@@ -93,10 +136,24 @@ export async function runPerformance(
       } finally {
         clearTimeout(timeout);
         options.signal?.removeEventListener("abort", abort);
-        cleanup = await harness.close();
-        harness = null;
+        try {
+          cleanup = await harness.close();
+        } catch (cleanupError: unknown) {
+          const combined = combineRunFailures(
+            primaryError ??
+              new Error(failure?.message ?? "Performance run failed"),
+            cleanupError,
+          );
+          failure = {
+            stage: "cleanup",
+            message: combined.errors.map(safeMessage).join("; "),
+          };
+        } finally {
+          harness = null;
+        }
       }
     } catch (error: unknown) {
+      primaryError ??= error;
       failure ??= { stage: "harness", message: safeMessage(error) };
       if (harness === null) {
         cleanup = {
@@ -157,12 +214,18 @@ export async function runPerformance(
       failure,
     };
     const result = performanceResultSchema.parse(candidate);
-    await writeLatestReport(options.workspaceRoot, result);
+    await writeLatestReport(options.workspaceRoot, result, resultsDirectory);
     return result;
   } finally {
     if (harness !== null) await harness.close().catch(() => undefined);
     await lock.release();
   }
+}
+
+function failureLeaves(error: unknown): unknown[] {
+  if (error instanceof AggregateError)
+    return error.errors.flatMap((leaf: unknown) => failureLeaves(leaf));
+  return [error];
 }
 
 async function readBaseline(
@@ -184,27 +247,38 @@ async function readBaseline(
 export async function acquireRunLock(
   root: string,
 ): Promise<{ release(): Promise<void> }> {
-  const directory = path.join(root, "performance-results");
+  return await acquireRunLockDirectory(path.join(root, "performance-results"));
+}
+
+async function acquireRunLockDirectory(
+  directory: string,
+): Promise<{ release(): Promise<void> }> {
   await import("node:fs/promises").then(({ mkdir }) =>
     mkdir(directory, { recursive: true }),
   );
   const lockPath = path.join(directory, ".benchmark.lock");
   try {
     const handle = await open(lockPath, "wx", 0o600);
-    await handle.writeFile(`${process.pid}\n`, "utf8");
+    await handle.writeFile(
+      `${JSON.stringify({ kind: "page-performance-lock-v1", pid: process.pid })}\n`,
+      "utf8",
+    );
     await handle.close();
   } catch (error: unknown) {
     if (!hasCode(error, "EEXIST")) throw error;
-    const owner = Number.parseInt(
+    const owner = parseRunLockOwner(
       await readFile(lockPath, "utf8").catch(() => "0"),
-      10,
     );
-    if (owner > 0 && processIsAlive(owner))
-      throw new Error(`A performance run is already active (pid ${owner})`);
+    if (owner === null)
+      throw new Error(
+        "Performance lock is malformed or owned by an unknown producer",
+      );
+    if (processIsAlive(owner.pid))
+      throw new Error(`A performance run is already active (pid ${owner.pid})`);
     await unlink(lockPath).catch((unlinkError: unknown) => {
       if (!hasCode(unlinkError, "ENOENT")) throw unlinkError;
     });
-    return await acquireRunLock(root);
+    return await acquireRunLockDirectory(directory);
   }
   let released = false;
   return {
@@ -215,6 +289,27 @@ export async function acquireRunLock(
       }
     },
   };
+}
+
+export function parseRunLockOwner(
+  contents: string,
+): { format: "typed" | "legacy"; pid: number } | null {
+  try {
+    const parsed = JSON.parse(contents) as { kind?: unknown; pid?: unknown };
+    if (
+      parsed.kind === "page-performance-lock-v1" &&
+      typeof parsed.pid === "number" &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0
+    )
+      return { format: "typed", pid: parsed.pid };
+  } catch {
+    // Version 1 initially stored only the PID. Keep stale-lock recovery safe.
+  }
+  const legacy = Number.parseInt(contents, 10);
+  return Number.isInteger(legacy) && legacy > 0
+    ? { format: "legacy", pid: legacy }
+    : null;
 }
 
 function processIsAlive(pid: number): boolean {
@@ -268,18 +363,29 @@ const isEntryPoint =
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isEntryPoint) {
   const abortController = new AbortController();
-  const stop = (): void => {
-    process.exitCode = 1;
+  let receivedSignal: "SIGINT" | "SIGTERM" | null = null;
+  const stop = (signal: "SIGINT" | "SIGTERM"): void => {
+    if (receivedSignal !== null) return;
+    receivedSignal = signal;
+    process.stderr.write(`[perf] shutdown ${signal}\n`);
     abortController.abort();
   };
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
+  const onSigint = (): void => stop("SIGINT");
+  const onSigterm = (): void => stop("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
   try {
     const parsed = parseArguments(process.argv.slice(2));
+    const testResultsDirectory = resolveTestOutputPath("PERF_TEST_RESULTS_DIR");
+    const testReadyFile = resolveTestOutputPath("PERF_TEST_READY_FILE");
     const result = await runPerformance({
       workspaceRoot,
       profile: profileForName(parsed.profileName),
       signal: abortController.signal,
+      ...(testResultsDirectory === undefined
+        ? {}
+        : { resultsDirectory: testResultsDirectory }),
+      ...(testReadyFile === undefined ? {} : { readyFile: testReadyFile }),
       ...(parsed.baselineName === undefined
         ? {}
         : { baselineName: parsed.baselineName }),
@@ -290,9 +396,31 @@ if (isEntryPoint) {
     process.stdout.write(
       `Performance ${result.profile.identity}: ${result.status}; ${result.workloads.length} workloads; ${warnings} warnings\n`,
     );
-    if (result.status !== "complete") process.exitCode = 1;
+    if (receivedSignal !== null)
+      process.exitCode = receivedSignal === "SIGINT" ? 130 : 143;
+    else if (result.status !== "complete") process.exitCode = 1;
   } catch (error: unknown) {
     process.stderr.write(`${safeMessage(error)}\n`);
-    process.exitCode = 1;
+    process.exitCode =
+      receivedSignal === "SIGINT"
+        ? 130
+        : receivedSignal === "SIGTERM"
+          ? 143
+          : 1;
+  } finally {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
   }
+}
+
+function resolveTestOutputPath(name: string): string | undefined {
+  const value = process.env[name];
+  if (value === undefined) return undefined;
+  if (process.env.NODE_ENV !== "test")
+    throw new Error(`${name} is available only when NODE_ENV=test`);
+  const resolved = path.resolve(value);
+  const relative = path.relative(os.tmpdir(), resolved);
+  if (relative.startsWith("..") || path.isAbsolute(relative))
+    throw new Error(`${name} must stay inside the system temp directory`);
+  return resolved;
 }

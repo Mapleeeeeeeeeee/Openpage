@@ -6,8 +6,9 @@ import type { PerformanceBaselineV1, PerformanceResultV1 } from "./schema.ts";
 export async function writeLatestReport(
   workspaceRoot: string,
   result: PerformanceResultV1,
+  resultsDirectory = path.join(workspaceRoot, "performance-results"),
 ): Promise<void> {
-  const directory = path.join(workspaceRoot, "performance-results");
+  const directory = resultsDirectory;
   await mkdir(directory, { recursive: true });
   await Promise.all([
     atomicWrite(

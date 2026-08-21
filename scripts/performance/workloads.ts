@@ -17,10 +17,15 @@ import {
   verifyDirectoryFixture,
   verifyZipFixture,
 } from "./fixture-verifier.ts";
+import { SingleFlightPoller } from "./resource-sampler.ts";
 
 export async function runProfileWorkloads(
   harness: PerformanceProcessHarness,
   profile: PerformanceProfile,
+  observer: {
+    workloadStarted?(id: string): void;
+    workloadCompleted?(id: string): void;
+  } = {},
 ): Promise<WorkloadResult[]> {
   const fixtureDirectory = path.join(harness.tempRoot, "fixtures");
   await mkdir(fixtureDirectory, { recursive: true });
@@ -29,9 +34,11 @@ export async function runProfileWorkloads(
   const readArtifactUrl = await deployFixture(harness, oneMiBHtml);
   const results: WorkloadResult[] = [];
   for (const workload of profile.workloads) {
+    observer.workloadStarted?.(workload.id);
     results.push(
       await runWorkload(harness, workload, fixtureDirectory, readArtifactUrl),
     );
+    observer.workloadCompleted?.(workload.id);
   }
   return results;
 }
@@ -517,40 +524,29 @@ async function measureWorkload<K extends WorkloadDefinition>(
   let peakHeap = before.heapUsedBytes;
   let peakFd = initialExternal.openFileDescriptors;
   let diskPeak = diskBefore;
-  let resourceSamplerTail = Promise.resolve();
-  const sampler = setInterval(() => {
-    resourceSamplerTail = resourceSamplerTail.then(async () => {
-      const [resources, disk] = await Promise.all([
-        harness.sampleExternalResources(),
-        harness.diskSnapshot(),
-      ]);
-      if (resources.rssBytes.available)
-        peakRss = Math.max(peakRss, resources.rssBytes.value);
-      if (
-        resources.openFileDescriptors.available &&
-        (!peakFd.available ||
-          resources.openFileDescriptors.value > peakFd.value)
-      )
-        peakFd = resources.openFileDescriptors;
-      diskPeak = maxDiskSnapshot(diskPeak, disk);
-    });
-  }, 100);
-  let childSamplerTail = Promise.resolve();
-  const childSampler = setInterval(() => {
-    childSamplerTail = childSamplerTail.then(async () => {
-      const sample = await harness.peekMemory();
-      peakRss = Math.max(peakRss, sample.rssBytes);
-      peakHeap = Math.max(peakHeap, sample.heapUsedBytes);
-    });
+  const resourceSampler = new SingleFlightPoller(async () => {
+    const resources = await harness.sampleExternalResources();
+    if (resources.rssBytes.available)
+      peakRss = Math.max(peakRss, resources.rssBytes.value);
+    if (
+      resources.openFileDescriptors.available &&
+      (!peakFd.available || resources.openFileDescriptors.value > peakFd.value)
+    )
+      peakFd = resources.openFileDescriptors;
+  }, 500);
+  const childSampler = new SingleFlightPoller(async () => {
+    const sample = await harness.peekMemory();
+    peakRss = Math.max(peakRss, sample.rssBytes);
+    peakHeap = Math.max(peakHeap, sample.heapUsedBytes);
   }, 1_000);
+  resourceSampler.start();
+  childSampler.start();
   const started = performance.now();
   let latencies: number[];
   try {
     latencies = await operation();
   } finally {
-    clearInterval(sampler);
-    clearInterval(childSampler);
-    await Promise.all([childSamplerTail, resourceSamplerTail]);
+    await Promise.all([resourceSampler.stop(), childSampler.stop()]);
   }
   const wallDurationMs = performance.now() - started;
   const after = await harness.sample();
@@ -869,13 +865,17 @@ function maxDiskSnapshot(
   left: DiskSnapshot,
   right: DiskSnapshot,
 ): DiskSnapshot {
-  return {
+  const peak = {
     database: Math.max(left.database, right.database),
     wal: Math.max(left.wal, right.wal),
     shm: Math.max(left.shm, right.shm),
     artifacts: Math.max(left.artifacts, right.artifacts),
     temporary: Math.max(left.temporary, right.temporary),
-    total: Math.max(left.total, right.total),
+  };
+  return {
+    ...peak,
+    total:
+      peak.database + peak.wal + peak.shm + peak.artifacts + peak.temporary,
   };
 }
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fork, type ChildProcess } from "node:child_process";
 import {
   mkdtemp,
   readFile,
@@ -10,6 +11,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { comparePerformance } from "../performance/comparator.ts";
 import { QUICK_PROFILE } from "../performance/profiles.ts";
@@ -33,6 +35,14 @@ import {
   verifyZipFixture,
 } from "../performance/fixture-verifier.ts";
 import { completeResult } from "./performance-test-fixtures.ts";
+import {
+  type PollerTimerAdapter,
+  recursiveSize,
+  SingleFlightPoller,
+} from "../performance/resource-sampler.ts";
+import { combineRunFailures } from "../performance/run.ts";
+
+const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 test("strict result rejects unknown, non-finite, negative, insufficient, and incomplete profile data", () => {
   const valid = completeResult(QUICK_PROFILE);
@@ -564,6 +574,184 @@ test(
     }
   },
 );
+
+test(
+  "single-flight disk sampling scans 10k files once while an idle child keeps completing heartbeats",
+  { timeout: 30_000 },
+  async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "page-sampler-stress-"));
+    const files = path.join(root, "artifacts");
+    await mkdir(files);
+    for (let offset = 0; offset < 10_000; offset += 250) {
+      await Promise.all(
+        Array.from({ length: 250 }, (_, index) =>
+          writeFile(path.join(files, String(offset + index)), "x"),
+        ),
+      );
+    }
+    const child = fork(
+      path.join(
+        workspaceRoot,
+        "scripts/test/fixtures/performance-heartbeat-child.ts",
+      ),
+      [],
+      {
+        cwd: workspaceRoot,
+        execArgv: ["--experimental-strip-types"],
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+      },
+    );
+    try {
+      const reset = waitForChildMessage(child, "reset");
+      child.send({ type: "reset" });
+      await reset;
+      let measuredBytes = 0;
+      const poller = new SingleFlightPoller(async () => {
+        measuredBytes = await recursiveSize(root);
+      }, 500);
+      const first = poller.pollNow();
+      const duplicates = Array.from({ length: 100 }, () => poller.pollNow());
+      await Promise.all([first, ...duplicates]);
+      assert.equal(measuredBytes, 10_000);
+      assert.deepEqual(poller.stats(), {
+        completed: 1,
+        maxConcurrent: 1,
+        ticks: 0,
+        skipped: 0,
+      });
+      await poller.pollNow();
+      await poller.stop();
+      assert.deepEqual(poller.stats(), {
+        completed: 2,
+        maxConcurrent: 1,
+        ticks: 0,
+        skipped: 0,
+      });
+      const stoppedMessage = waitForChildMessage(child, "stopped");
+      child.send({ type: "stop" });
+      const stopped = await stoppedMessage;
+      assert.ok(stopped.count > 0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill("SIGKILL");
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("automatic single-flight cadence skips overlap and stop clears then awaits the active tail", async () => {
+  const timer = new ManualPollerTimer();
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const poller = new SingleFlightPoller(async () => await barrier, 500, timer);
+  poller.start();
+  assert.equal(timer.milliseconds, 500);
+  timer.tick();
+  timer.tick();
+  let stopped = false;
+  const stopping = poller.stop().then(() => {
+    stopped = true;
+  });
+  assert.equal(stopped, false);
+  assert.equal(timer.cleared, 1);
+  release();
+  await stopping;
+  assert.deepEqual(poller.stats(), {
+    completed: 1,
+    maxConcurrent: 1,
+    ticks: 2,
+    skipped: 1,
+  });
+});
+
+test("automatic sampler rejection is observed once by stop without an unhandled tail", async () => {
+  const timer = new ManualPollerTimer();
+  const failure = new Error("sampler failed");
+  const poller = new SingleFlightPoller(
+    async () => {
+      throw failure;
+    },
+    1_000,
+    timer,
+  );
+  poller.start();
+  timer.tick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await assert.rejects(poller.stop(), (error: unknown) => error === failure);
+  await poller.stop();
+  assert.equal(timer.cleared, 1);
+});
+
+test("run and cleanup dual failure preserves leaf identity and causal order exactly once", () => {
+  const primary = new Error("primary");
+  const cleanupOne = new Error("cleanup-one");
+  const cleanupTwo = new Error("cleanup-two");
+  const combined = combineRunFailures(
+    primary,
+    new AggregateError([cleanupOne, cleanupTwo]),
+  );
+  assert.deepEqual(combined.errors, [primary, cleanupOne, cleanupTwo]);
+  assert.strictEqual(combined.errors[0], primary);
+  assert.equal(new Set(combined.errors).size, 3);
+});
+
+async function waitForChildMessage(
+  child: ChildProcess,
+  type: "reset" | "heartbeat" | "stopped",
+): Promise<{ count: number }> {
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => finish(new Error(`Heartbeat child did not send ${type}`)),
+      10_000,
+    );
+    const onMessage = (message: unknown): void => {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        (message as { type?: unknown }).type === type &&
+        typeof (message as { count?: unknown }).count === "number"
+      )
+        finish(null, message as { count: number });
+    };
+    const onExit = (): void =>
+      finish(new Error("Heartbeat child exited before the expected message"));
+    const finish = (error: Error | null, value?: { count: number }): void => {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      if (error === null && value !== undefined) resolve(value);
+      else reject(error ?? new Error("Heartbeat message was invalid"));
+    };
+    child.on("message", onMessage);
+    child.once("exit", onExit);
+  });
+}
+
+class ManualPollerTimer implements PollerTimerAdapter {
+  callback: (() => void) | null = null;
+  milliseconds: number | null = null;
+  cleared = 0;
+
+  public setInterval(callback: () => void, milliseconds: number): unknown {
+    this.callback = callback;
+    this.milliseconds = milliseconds;
+    return this;
+  }
+
+  public clearInterval(handle: unknown): void {
+    assert.strictEqual(handle, this);
+    this.cleared += 1;
+    this.callback = null;
+  }
+
+  public tick(): void {
+    const callback = this.callback;
+    if (callback === null) throw new Error("Timer is not active");
+    callback();
+  }
+}
 
 function setMetric(
   workload: WorkloadResult,

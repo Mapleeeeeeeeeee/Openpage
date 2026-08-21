@@ -33,6 +33,16 @@ export function completeResult(
         },
       };
     }
+    if (definition.kind === "retention-sweep") {
+      workloadMetrics.diskBytes.after.artifacts =
+        workloadMetrics.diskBytes.before.artifacts / 2;
+      workloadMetrics.diskBytes.after.temporary = 0;
+      workloadMetrics.diskBytes.after.total =
+        workloadMetrics.diskBytes.after.database +
+        workloadMetrics.diskBytes.after.wal +
+        workloadMetrics.diskBytes.after.shm +
+        workloadMetrics.diskBytes.after.artifacts;
+    }
     return {
       id: definition.id,
       kind: definition.kind,
@@ -102,7 +112,7 @@ export function metrics(): WorkloadResult["metrics"] {
     eventLoopDelayP95Ms: available(5),
     eventLoopDelayP99Ms: available(8),
     mutationWaitP95Ms: available(2),
-    tempDiskPeakBytes: available(1_000),
+    tempDiskPeakBytes: available(200),
     sqliteBytes: available(2_000),
     walBytes: available(500),
     openFileDescriptorsPeak: available(20),

@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,11 +20,12 @@ import { fileURLToPath } from "node:url";
 import {
   PerformanceCleanupError,
   PerformanceProcessHarness,
+  verifyPerformanceRootOwnership,
 } from "../performance/process-harness.ts";
 import { QUICK_PROFILE } from "../performance/profiles.ts";
 import { runProfileWorkloads } from "../performance/workloads.ts";
 import { assertNoFdLeak } from "../performance/workloads.ts";
-import { acquireRunLock } from "../performance/run.ts";
+import { acquireRunLock, runPerformance } from "../performance/run.ts";
 
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -188,14 +200,141 @@ test("run lock rejects a parallel benchmark and becomes reusable after release",
   const root = await mkdtemp(path.join(os.tmpdir(), "page-performance-lock-"));
   try {
     const first = await acquireRunLock(root);
+    const lockPath = path.join(root, "performance-results/.benchmark.lock");
+    const activeContents = await readFile(lockPath, "utf8");
     await assert.rejects(acquireRunLock(root), /already active/u);
+    assert.equal(await readFile(lockPath, "utf8"), activeContents);
     await first.release();
+    for (const foreign of [
+      "not-a-lock\n",
+      `${JSON.stringify({ kind: "foreign-lock", pid: process.pid })}\n`,
+      `${process.pid}\n`,
+    ]) {
+      await writeFile(lockPath, foreign, { flag: "wx" });
+      await assert.rejects(acquireRunLock(root));
+      assert.equal(await readFile(lockPath, "utf8"), foreign);
+      await rm(lockPath);
+    }
+    await writeFile(lockPath, "2147483647\n", { flag: "wx" });
     const second = await acquireRunLock(root);
     await second.release();
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("root ownership verification preserves missing, mismatched, symlinked, and identity-swapped roots", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "page-root-owner-test-"));
+  const root = path.join(parent, "page-performance-owned");
+  await mkdir(root, { mode: 0o700 });
+  const token = "00000000-0000-4000-8000-000000000001";
+  const markerPath = path.join(root, ".performance-harness-owner.json");
+  const marker = `${JSON.stringify({
+    kind: "page-performance-root-v1",
+    pid: process.pid,
+    rootName: path.basename(root),
+    token,
+  })}\n`;
+  await writeFile(markerPath, marker, { mode: 0o600 });
+  const rootStats = await lstat(root);
+  const identity = {
+    path: root,
+    device: rootStats.dev,
+    inode: rootStats.ino,
+    token,
+  };
+  try {
+    await verifyPerformanceRootOwnership(identity);
+    await rm(markerPath);
+    await assert.rejects(verifyPerformanceRootOwnership(identity));
+    assert.equal((await stat(root)).isDirectory(), true);
+    await writeFile(markerPath, marker.replace(token, "wrong"));
+    await assert.rejects(verifyPerformanceRootOwnership(identity));
+    await rm(markerPath);
+    await symlink(path.join(parent, "missing-marker"), markerPath);
+    await assert.rejects(verifyPerformanceRootOwnership(identity));
+    assert.equal((await lstat(markerPath)).isSymbolicLink(), true);
+    await rm(markerPath);
+    await writeFile(markerPath, marker);
+    const original = `${root}-original`;
+    await rename(root, original);
+    await mkdir(root, { mode: 0o700 });
+    await writeFile(markerPath, marker);
+    await assert.rejects(verifyPerformanceRootOwnership(identity));
+    assert.equal((await stat(root)).isDirectory(), true);
+    assert.equal((await stat(original)).isDirectory(), true);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test(
+  "timed-out reduced run cleans completely and an immediate isolated retry completes",
+  { timeout: 60_000 },
+  async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "page-timeout-retry-"));
+    const firstResults = path.join(root, "first");
+    const secondResults = path.join(root, "second");
+    await Promise.all([mkdir(firstResults), mkdir(secondResults)]);
+    const workspaceLatest = path.join(
+      workspaceRoot,
+      "performance-results/latest.json",
+    );
+    const latestBefore = await readFile(workspaceLatest);
+    try {
+      const workload = {
+        ...QUICK_PROFILE.workloads[0]!,
+        warmup: { kind: "samples" as const, value: 0 },
+        requiredSamples: 1,
+      };
+      const timedOut = await runPerformance({
+        workspaceRoot,
+        resultsDirectory: firstResults,
+        profile: {
+          ...QUICK_PROFILE,
+          identity: "quick-timeout-test",
+          overridden: true,
+          commandTimeoutMs: 1,
+          workloads: [workload],
+        },
+      });
+      assert.equal(timedOut.status, "incomplete");
+      assert.deepEqual(timedOut.cleanup, {
+        childExited: true,
+        listenersClosed: true,
+        tempRootRemoved: true,
+        residueBytes: 0,
+      });
+      const retry = await runPerformance({
+        workspaceRoot,
+        resultsDirectory: secondResults,
+        profile: {
+          ...QUICK_PROFILE,
+          identity: "quick-retry-test",
+          overridden: true,
+          commandTimeoutMs: 60_000,
+          workloads: [workload],
+        },
+      });
+      assert.equal(retry.status, "complete");
+      assert.equal(
+        JSON.parse(
+          await readFile(path.join(firstResults, "latest.json"), "utf8"),
+        ).status,
+        "incomplete",
+      );
+      assert.equal(
+        JSON.parse(
+          await readFile(path.join(secondResults, "latest.json"), "utf8"),
+        ).status,
+        "complete",
+      );
+      assert.deepEqual(await readFile(workspaceLatest), latestBefore);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test(
   "forced child exit is reaped and owned temp data is removed without claiming graceful listener shutdown",

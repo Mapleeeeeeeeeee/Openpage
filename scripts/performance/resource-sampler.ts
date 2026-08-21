@@ -13,6 +13,105 @@ export type ProcessResourceSnapshot = {
   openFileDescriptors: Availability<number>;
 };
 
+export interface PollerTimerAdapter {
+  setInterval(callback: () => void, milliseconds: number): unknown;
+  clearInterval(handle: unknown): void;
+}
+
+const nodePollerTimer: PollerTimerAdapter = {
+  setInterval(callback, milliseconds) {
+    const timer = setInterval(callback, milliseconds);
+    timer.unref();
+    return timer;
+  },
+  clearInterval(handle) {
+    clearInterval(handle as NodeJS.Timeout);
+  },
+};
+
+export class SingleFlightPoller {
+  readonly #sample: () => Promise<void>;
+  readonly #intervalMs: number;
+  readonly #timerAdapter: PollerTimerAdapter;
+  #timer: unknown | null = null;
+  #inFlight: Promise<void> | null = null;
+  #stopped = false;
+  #active = 0;
+  #completed = 0;
+  #maxConcurrent = 0;
+  #ticks = 0;
+  #skipped = 0;
+  #automaticError: unknown = null;
+
+  public constructor(
+    sample: () => Promise<void>,
+    intervalMs: number,
+    timerAdapter: PollerTimerAdapter = nodePollerTimer,
+  ) {
+    if (!Number.isInteger(intervalMs) || intervalMs < 500)
+      throw new Error("Resource sampler interval must be at least 500ms");
+    this.#sample = sample;
+    this.#intervalMs = intervalMs;
+    this.#timerAdapter = timerAdapter;
+  }
+
+  public start(): void {
+    if (this.#stopped || this.#timer !== null) return;
+    this.#timer = this.#timerAdapter.setInterval(() => {
+      this.#ticks += 1;
+      if (this.#inFlight !== null) {
+        this.#skipped += 1;
+        return;
+      }
+      void this.pollNow().catch((error: unknown) => {
+        if (this.#automaticError === null) this.#automaticError = error;
+      });
+    }, this.#intervalMs);
+  }
+
+  public pollNow(): Promise<void> {
+    if (this.#stopped) return Promise.resolve();
+    if (this.#inFlight !== null) return this.#inFlight;
+    this.#active += 1;
+    this.#maxConcurrent = Math.max(this.#maxConcurrent, this.#active);
+    const operation = this.#sample().finally(() => {
+      this.#active -= 1;
+      this.#completed += 1;
+      if (this.#inFlight === operation) this.#inFlight = null;
+    });
+    this.#inFlight = operation;
+    return operation;
+  }
+
+  public async stop(): Promise<void> {
+    this.#stopped = true;
+    if (this.#timer !== null) this.#timerAdapter.clearInterval(this.#timer);
+    this.#timer = null;
+    try {
+      await this.#inFlight;
+    } catch (error: unknown) {
+      if (this.#automaticError === null) this.#automaticError = error;
+    }
+    const error = this.#automaticError;
+    this.#automaticError = null;
+    if (error !== null) throw error;
+  }
+
+  public stats(): {
+    completed: number;
+    maxConcurrent: number;
+    ticks: number;
+    skipped: number;
+  } {
+    return {
+      completed: this.#completed,
+      maxConcurrent: this.#maxConcurrent,
+      ticks: this.#ticks,
+      skipped: this.#skipped,
+    };
+  }
+}
+
 export async function readProcessResources(
   pid: number,
 ): Promise<ProcessResourceSnapshot> {
