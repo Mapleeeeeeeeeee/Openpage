@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isIP } from "node:net";
 
 import {
   DEFAULT_SITE_RETENTION_DAYS,
@@ -27,6 +28,25 @@ const strictBoolean = z
   .enum(["true", "false"])
   .default("false")
   .transform((value) => value === "true");
+
+const hostnameLabelPattern = /^(?!-)[a-z\d-]{1,63}(?<!-)$/iu;
+const listenerHost = z
+  .string()
+  .default("127.0.0.1")
+  .superRefine((value, context) => {
+    const isHostname =
+      value.length <= 253 &&
+      value.length > 0 &&
+      !whitespacePattern.test(value) &&
+      value.split(".").every((label) => hostnameLabelPattern.test(label));
+    if (isIP(value) === 0 && !isHostname) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Host must be an IPv4 address, IPv6 address, or RFC 1123 hostname",
+      });
+    }
+  });
 
 const originRootUrl = (defaultValue: string) =>
   z
@@ -106,6 +126,7 @@ const environmentSchema = z
     ),
     AUDIT_RETENTION_DAYS: positiveInteger(90, 3_650),
     METRICS_ENABLED: strictBoolean,
+    METRICS_HOST: listenerHost,
     METRICS_PORT: positiveInteger(9_464, 65_535),
     WEB_DEV_SERVER_URL: originRootUrl("http://127.0.0.1:5173"),
   })
@@ -174,6 +195,7 @@ export type AppConfig = {
   retentionSweepIntervalSeconds: number;
   auditRetentionDays: number;
   metricsEnabled: boolean;
+  metricsHost: string;
   metricsPort: number;
   webDevelopmentServerUrl: string;
 };
@@ -205,6 +227,7 @@ export function loadConfig(
     retentionSweepIntervalSeconds: parsed.RETENTION_SWEEP_INTERVAL_SECONDS,
     auditRetentionDays: parsed.AUDIT_RETENTION_DAYS,
     metricsEnabled: parsed.METRICS_ENABLED,
+    metricsHost: parsed.METRICS_HOST,
     metricsPort: parsed.METRICS_PORT,
     webDevelopmentServerUrl: stripTrailingSlash(parsed.WEB_DEV_SERVER_URL),
   };

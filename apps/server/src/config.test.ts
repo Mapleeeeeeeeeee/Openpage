@@ -35,6 +35,7 @@ describe("loadConfig", () => {
       retentionSweepIntervalSeconds: 60,
       auditRetentionDays: 90,
       metricsEnabled: false,
+      metricsHost: "127.0.0.1",
       metricsPort: 9_464,
     });
   });
@@ -100,6 +101,40 @@ describe("loadConfig", () => {
       loadConfig({ METRICS_ENABLED: "false", MANAGEMENT_PORT: "9464" })
         .metricsEnabled,
     ).toBe(false);
+  });
+
+  it.each(["127.0.0.1", "0.0.0.0", "::1", "localhost", "metrics.internal"])(
+    "accepts METRICS_HOST=%j as a listener address",
+    (host) => {
+      expect(loadConfig({ METRICS_HOST: host }).metricsHost).toBe(host);
+    },
+  );
+
+  it.each([
+    "",
+    " ",
+    " metrics.internal",
+    "metrics.internal ",
+    "https://metrics.internal",
+    "metrics.internal:9464",
+    "metrics.internal/path",
+    "-metrics.internal",
+    "metrics-.internal",
+    "metrics_internal",
+    `${"a".repeat(64)}.internal`,
+    `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(62)}`,
+  ])("rejects invalid METRICS_HOST=%j", (host) => {
+    try {
+      loadConfig({ METRICS_HOST: host });
+      expect.fail("Expected configuration validation to fail");
+    } catch (error: unknown) {
+      expect(error).toBeInstanceOf(ZodError);
+      expect((error as ZodError).issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: "custom", path: ["METRICS_HOST"] }),
+        ]),
+      );
+    }
   });
 
   it.each([

@@ -9,17 +9,24 @@ export class MetricsServerClosedError extends Error {
   }
 }
 
+export type MetricsServerOptions = {
+  host: string;
+  port: number;
+};
+
 export class MetricsServer {
   readonly #registry: Registry;
+  readonly #host: string;
   readonly #port: number;
   #server: Server | null = null;
   #startPromise: Promise<void> | null = null;
   #closePromise: Promise<void> | null = null;
   #closed = false;
 
-  public constructor(registry: Registry, port: number) {
+  public constructor(registry: Registry, options: MetricsServerOptions) {
     this.#registry = registry;
-    this.#port = port;
+    this.#host = options.host;
+    this.#port = options.port;
   }
 
   public async start(): Promise<void> {
@@ -65,7 +72,7 @@ export class MetricsServer {
       };
       server.once("error", onError);
       server.once("listening", onListening);
-      server.listen(this.#port, "127.0.0.1");
+      server.listen(this.#port, this.#host);
     });
     this.#startPromise = startPromise;
     try {
@@ -82,14 +89,18 @@ export class MetricsServer {
   public async close(): Promise<void> {
     this.#closed = true;
     if (this.#closePromise !== null) return await this.#closePromise;
-    const server = this.#server;
-    if (server === null) return;
-    this.#server = null;
-    const closePromise = new Promise<void>((resolve, reject) => {
-      server.close((error) =>
-        error === undefined ? resolve() : reject(error),
-      );
-    });
+    const closePromise = (async () => {
+      const startPromise = this.#startPromise;
+      if (startPromise !== null) await startPromise.catch(() => undefined);
+      const server = this.#server;
+      if (server === null) return;
+      this.#server = null;
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) =>
+          error === undefined ? resolve() : reject(error),
+        );
+      });
+    })();
     this.#closePromise = closePromise;
     try {
       await closePromise;
