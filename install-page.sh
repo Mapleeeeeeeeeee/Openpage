@@ -57,7 +57,7 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 
 const INSTALLER_VERSION = "0.1.0";
-const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","stableVersionPatternSource":"(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)","safeAssetNamePatternSource":"[A-Za-z0-9._-]+","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
+const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","archiveSchemaVersion":1,"stableVersionPatternSource":"(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)","safeAssetNamePatternSource":"[A-Za-z0-9._-]+","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
 const OWNER_IDENTITY = DISTRIBUTION_CONTRACT.ownerIdentity;
 const API_ORIGIN = "https://api.github.com";
 const DOWNLOAD_ORIGIN = `https://${OWNER_IDENTITY}`;
@@ -71,6 +71,7 @@ const PHASES = ["prepared", "payload-installed", "links-switched", "state-writte
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
 const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
 const DOWNLOAD_LIMITS = DISTRIBUTION_CONTRACT.assetSizeLimits;
+const ARCHIVE_SCHEMA_VERSION = DISTRIBUTION_CONTRACT.archiveSchemaVersion;
 const STABLE_VERSION = new RegExp(`^${DISTRIBUTION_CONTRACT.stableVersionPatternSource}$`, "u");
 const SAFE_ASSET_NAME = new RegExp(`^${DISTRIBUTION_CONTRACT.safeAssetNamePatternSource}$`, "u");
 
@@ -711,7 +712,7 @@ function cleanupCommitted(paths, transaction) {
   }
   if (transaction.journal.operation === "install") {
     const currentVersion = transaction.journal.currentVersion;
-    if (typeof currentVersion !== "string" || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(currentVersion)) fail("committed install journal is missing its current version");
+    if (typeof currentVersion !== "string" || !STABLE_VERSION.test(currentVersion)) fail("committed install journal is missing its current version");
     pruneVersions(paths, currentVersion, transaction.journal.previousCurrentVersion, transaction);
   }
   finishTransaction(paths, transaction);
@@ -941,7 +942,7 @@ function assertVersionTree(target, version, expectedAssetSha256) {
   if (!manifestStat.isFile() || manifestStat.isSymbolicLink() || (manifestStat.mode & 0o777) !== 0o644 || !markerStat.isFile() || markerStat.isSymbolicLink() || (markerStat.mode & 0o777) !== 0o600) fail(`managed version metadata identity changed: ${target}`);
   if (sha256(manifestFile) !== marker.manifestSha256) fail(`managed version manifest was modified: ${target}`);
   const manifest = readJson(manifestFile);
-  if (!hasExactKeys(manifest, ["schemaVersion", "product", "version", "entries"]) || manifest.schemaVersion !== 1 || manifest.product !== "cli" || manifest.version !== version || !Array.isArray(manifest.entries)) fail(`managed version manifest identity is invalid: ${target}`);
+  if (!hasExactKeys(manifest, ["schemaVersion", "product", "version", "entries"]) || manifest.schemaVersion !== ARCHIVE_SCHEMA_VERSION || manifest.product !== "cli" || manifest.version !== version || !Array.isArray(manifest.entries)) fail(`managed version manifest identity is invalid: ${target}`);
   const expectedPaths = new Set(["manifest.json", ...manifest.entries.map((entry) => entry.path)]);
   const actualPaths = [];
   function walk(directory, relative = "") {
@@ -1130,7 +1131,7 @@ function assertManagedInstall(paths, validateLauncher = true) {
   const stateStat = lstatMaybe(paths.state);
   if (!stateStat?.isFile() || stateStat.isSymbolicLink() || (stateStat.mode & 0o777) !== 0o600) fail(`managed state file is missing or altered: ${paths.state}`);
   const state = readJson(paths.state);
-  if (!hasExactKeys(state, ["schemaVersion", "owner", "canonicalPrefix", "currentVersion", "cliAssetSha256", "installerVersion"]) || !isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
+  if (!hasExactKeys(state, ["schemaVersion", "owner", "canonicalPrefix", "currentVersion", "cliAssetSha256", "installerVersion"]) || !isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !STABLE_VERSION.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
   const payloadEntries = readdirSync(paths.payload).sort();
   if (payloadEntries.length !== 3 || payloadEntries[0] !== "current" || payloadEntries[1] !== "install-state.json" || payloadEntries[2] !== "versions") fail(`managed payload contains unowned or missing paths: ${paths.payload}`);
   const currentStat = lstatMaybe(paths.current);
@@ -1139,7 +1140,7 @@ function assertManagedInstall(paths, validateLauncher = true) {
   const versionNames = readdirSync(paths.versions);
   if (versionNames.length === 0) fail(`managed versions directory is empty: ${paths.versions}`);
   for (const installedVersion of versionNames) {
-    if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(installedVersion)) fail(`managed versions directory contains an unowned path: ${installedVersion}`);
+    if (!STABLE_VERSION.test(installedVersion)) fail(`managed versions directory contains an unowned path: ${installedVersion}`);
     assertVersionTree(path.join(paths.versions, installedVersion), installedVersion, installedVersion === state.currentVersion ? state.cliAssetSha256 : undefined);
   }
   if (validateLauncher && !assertLauncher(paths)) fail(`managed page launcher is missing: ${paths.launcher}`);
@@ -1246,7 +1247,7 @@ function pruneVersions(paths, currentVersion, previousCurrentVersion, transactio
     if (disposal.label !== "pruned version" || disposal.state === "deleted") continue;
     if (path.dirname(disposal.source) !== paths.versions) fail("pruned version disposal path is invalid");
     const version = path.basename(disposal.source);
-    if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) fail("pruned version disposal identity is invalid");
+    if (!STABLE_VERSION.test(version)) fail("pruned version disposal identity is invalid");
     disposeDirectory(transaction, disposal.source, (candidate) => assertVersionTree(candidate, version), "pruned version");
   }
   const owned = readdirSync(paths.versions).filter((name) => {
@@ -1391,8 +1392,13 @@ export const ARCHIVE_ROOTS = Object.freeze({
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
 export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
+export const ARCHIVE_SCHEMA_VERSION = 1;
 export const STABLE_VERSION_PATTERN_SOURCE =
   "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)";
+export const STABLE_VERSION_PATTERN = new RegExp(
+  `^${STABLE_VERSION_PATTERN_SOURCE}$`,
+  "u",
+);
 export const SAFE_ASSET_NAME_PATTERN_SOURCE = "[A-Za-z0-9._-]+";
 export const SAFE_ASSET_NAME_PATTERN = new RegExp(
   `^${SAFE_ASSET_NAME_PATTERN_SOURCE}$`,
@@ -1443,6 +1449,7 @@ export const LATEST_METADATA_MAX_BYTES = 1024 * 1024;
 
 export const DISTRIBUTION_CONTRACT = Object.freeze({
   ownerIdentity: OWNER_IDENTITY,
+  archiveSchemaVersion: ARCHIVE_SCHEMA_VERSION,
   stableVersionPatternSource: STABLE_VERSION_PATTERN_SOURCE,
   safeAssetNamePatternSource: SAFE_ASSET_NAME_PATTERN_SOURCE,
   archiveAssets: ARCHIVE_ASSETS,
@@ -1474,9 +1481,11 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import {
+  ARCHIVE_SCHEMA_VERSION,
   ARCHIVE_LIMITS as LIMITS,
   ARCHIVE_ROOTS,
   SKILL_NAMES,
+  STABLE_VERSION_PATTERN,
 } from "./distribution-contract.mjs";
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -2125,11 +2134,9 @@ export function validateParsedArchive(entries, product) {
     "manifest",
   );
   if (
-    manifest.schemaVersion !== 1 ||
+    manifest.schemaVersion !== ARCHIVE_SCHEMA_VERSION ||
     manifest.product !== product ||
-    !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.test(
-      manifest.version,
-    ) ||
+    !STABLE_VERSION_PATTERN.test(manifest.version) ||
     !Array.isArray(manifest.entries)
   ) {
     fail("manifest identity is invalid");

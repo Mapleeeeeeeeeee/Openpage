@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readdir, readlink } from "node:fs/promises";
 import path from "node:path";
+import { ARCHIVE_SCHEMA_VERSION } from "./distribution-contract.mjs";
 
-export const ARCHIVE_SCHEMA_VERSION = 1;
+export { ARCHIVE_SCHEMA_VERSION };
 
 export function compareArchivePaths(left, right) {
   return Buffer.from(left).compare(Buffer.from(right));

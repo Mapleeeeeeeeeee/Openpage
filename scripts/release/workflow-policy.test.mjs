@@ -241,6 +241,11 @@ export function assertBootstrapUpgradeScript(source) {
   assert.ok(harness < candidate && candidate < after);
   assert.match(source, /--assets "\$assets" --tag "\$tag"/);
   assert.match(source, /installer_asset=\$6/);
+  assert.match(
+    source,
+    /node scripts\/release\/validate-workflow-upgrade-inputs\.mjs[\s\\]*\n\s+--tag "\$tag" --installer-asset "\$installer_asset"/u,
+  );
+  assert.doesNotMatch(source, /A-Za-z0-9\._-|v\[0-9\]/u);
   assert.match(source, /grep -Fx 0\.0\.0/);
   assert.match(source, /versions\/0\.0\.0\/manifest\.json/);
   assert.doesNotMatch(
@@ -422,6 +427,14 @@ test("policy rejects a bootstrap smoke that does not feed the exact candidate up
   assert.throws(() =>
     assertBootstrapUpgradeScript(
       script.replace("github-origin-harness.mjs", "unverified-server.mjs"),
+    ),
+  );
+  assert.throws(() =>
+    assertBootstrapUpgradeScript(
+      script.replace(
+        "node scripts/release/validate-workflow-upgrade-inputs.mjs",
+        "printf unchecked",
+      ),
     ),
   );
 });

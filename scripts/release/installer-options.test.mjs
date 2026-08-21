@@ -73,6 +73,33 @@ test("generated installer embeds the distribution contract byte-for-byte", async
   );
 });
 
+test("installer state and archive checks consume serialized contract rules", async () => {
+  const template = await readFile(
+    path.join(repositoryRoot, "scripts/release/install-page.template.sh"),
+    "utf8",
+  );
+  assert.match(
+    template,
+    /ARCHIVE_SCHEMA_VERSION = DISTRIBUTION_CONTRACT\.archiveSchemaVersion/u,
+  );
+  assert.match(template, /manifest\.schemaVersion !== ARCHIVE_SCHEMA_VERSION/u);
+  for (const value of [
+    "currentVersion",
+    "state.currentVersion",
+    "installedVersion",
+    "version",
+  ]) {
+    assert.match(
+      template,
+      new RegExp(`STABLE_VERSION\\.test\\(${escapePattern(value)}\\)`, "u"),
+    );
+  }
+  assert.doesNotMatch(
+    template,
+    /manifest\.schemaVersion !== 1|\/\^\(\?:0\|\[1-9\]\\d\*\)/u,
+  );
+});
+
 test("public installer keeps GitHub origins fixed while the external harness remains explicit", async () => {
   const source = await readFile(installer, "utf8");
   const template = await readFile(

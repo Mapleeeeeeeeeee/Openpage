@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createDeterministicArchive } from "./build-assets.mjs";
 import {
+  ARCHIVE_SCHEMA_VERSION,
   createArchiveManifest,
   serializeArchiveManifest,
 } from "./archive-manifest.mjs";
@@ -69,7 +70,10 @@ function tar(entries, ending = Buffer.alloc(1024)) {
   return Buffer.concat(parts);
 }
 
-function cliParsedEntries(extraEntries) {
+function cliParsedEntries(
+  extraEntries,
+  { schemaVersion = ARCHIVE_SCHEMA_VERSION, version = "1.2.3" } = {},
+) {
   const file = (entryPath, content, mode = 0o644) => ({
     path: entryPath,
     type: "file",
@@ -100,7 +104,7 @@ function cliParsedEntries(extraEntries) {
     ...(entry.type === "symlink" ? { target: entry.target } : {}),
   }));
   const manifest = Buffer.from(
-    `${JSON.stringify({ schemaVersion: 1, product: "cli", version: "1.2.3", entries: manifestEntries })}\n`,
+    `${JSON.stringify({ schemaVersion, product: "cli", version, entries: manifestEntries })}\n`,
   );
   return [
     { path: ARCHIVE_ROOTS.cli, type: "directory", mode: 0o755 },
@@ -111,6 +115,23 @@ function cliParsedEntries(extraEntries) {
     })),
   ];
 }
+
+test("archive identity follows the canonical schema and stable version contract", () => {
+  assert.doesNotThrow(() => validateParsedArchive(cliParsedEntries([]), "cli"));
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        cliParsedEntries([], { schemaVersion: ARCHIVE_SCHEMA_VERSION + 1 }),
+        "cli",
+      ),
+    /manifest identity is invalid/u,
+  );
+  assert.throws(
+    () =>
+      validateParsedArchive(cliParsedEntries([], { version: "01.2.3" }), "cli"),
+    /manifest identity is invalid/u,
+  );
+});
 
 test("raw tar policy rejects traversal, duplicate paths, hard links, and trailing bytes", () => {
   assert.throws(
@@ -268,7 +289,7 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
     );
     await writeFile(
       path.join(source, "manifest.json"),
-      `${JSON.stringify({ schemaVersion: 1, product: "skills", version: "1.2.3", entries }, null, 2)}\n`,
+      `${JSON.stringify({ schemaVersion: ARCHIVE_SCHEMA_VERSION, product: "skills", version: "1.2.3", entries }, null, 2)}\n`,
       { mode: 0o644 },
     );
     await chmod(path.join(source, "manifest.json"), 0o644);
@@ -308,7 +329,7 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
         {
           name: `${ARCHIVE_ROOTS.skills}/manifest.json`,
           content: Buffer.from(
-            '{"schemaVersion":1,"product":"skills","version":"1.2.3","entries":[]}\n',
+            `${JSON.stringify({ schemaVersion: ARCHIVE_SCHEMA_VERSION, product: "skills", version: "1.2.3", entries: [] })}\n`,
           ),
         },
       ]),

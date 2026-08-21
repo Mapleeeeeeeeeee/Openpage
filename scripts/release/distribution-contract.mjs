@@ -11,8 +11,13 @@ export const ARCHIVE_ROOTS = Object.freeze({
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
 export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
+export const ARCHIVE_SCHEMA_VERSION = 1;
 export const STABLE_VERSION_PATTERN_SOURCE =
   "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)";
+export const STABLE_VERSION_PATTERN = new RegExp(
+  `^${STABLE_VERSION_PATTERN_SOURCE}$`,
+  "u",
+);
 export const SAFE_ASSET_NAME_PATTERN_SOURCE = "[A-Za-z0-9._-]+";
 export const SAFE_ASSET_NAME_PATTERN = new RegExp(
   `^${SAFE_ASSET_NAME_PATTERN_SOURCE}$`,
@@ -63,6 +68,7 @@ export const LATEST_METADATA_MAX_BYTES = 1024 * 1024;
 
 export const DISTRIBUTION_CONTRACT = Object.freeze({
   ownerIdentity: OWNER_IDENTITY,
+  archiveSchemaVersion: ARCHIVE_SCHEMA_VERSION,
   stableVersionPatternSource: STABLE_VERSION_PATTERN_SOURCE,
   safeAssetNamePatternSource: SAFE_ASSET_NAME_PATTERN_SOURCE,
   archiveAssets: ARCHIVE_ASSETS,

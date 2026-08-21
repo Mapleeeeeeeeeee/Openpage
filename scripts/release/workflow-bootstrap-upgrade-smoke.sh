@@ -13,15 +13,8 @@ prefix=$4
 client_home=$5
 installer_asset=$6
 
-case "$installer_asset" in
-  *[!A-Za-z0-9._-]*|'') printf '%s\n' "installer asset name is invalid" >&2; exit 2 ;;
-esac
-
-case "$tag" in
-  v0.0.0) printf '%s\n' "candidate must be newer than bootstrap" >&2; exit 2 ;;
-  v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) printf '%s\n' "tag must be vX.Y.Z" >&2; exit 2 ;;
-esac
+node scripts/release/validate-workflow-upgrade-inputs.mjs \
+  --tag "$tag" --installer-asset "$installer_asset"
 
 mkdir -p "$work" "$client_home"
 node scripts/release/materialize-bootstrap.mjs --prefix "$prefix"

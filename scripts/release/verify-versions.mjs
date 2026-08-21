@@ -2,7 +2,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { STABLE_VERSION_PATTERN_SOURCE } from "./distribution-contract.mjs";
+import { STABLE_VERSION_PATTERN } from "./distribution-contract.mjs";
 
 export const VERSION_MANIFESTS = Object.freeze([
   "package.json",
@@ -13,10 +13,7 @@ export const VERSION_MANIFESTS = Object.freeze([
   "packages/artifact-policy/package.json",
   "packages/contracts/package.json",
 ]);
-export const STABLE_VERSION = new RegExp(
-  `^${STABLE_VERSION_PATTERN_SOURCE}$`,
-  "u",
-);
+export const STABLE_VERSION = STABLE_VERSION_PATTERN;
 
 export function assertStableVersion(version, label = "version") {
   if (typeof version !== "string" || !STABLE_VERSION.test(version)) {

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 import {
+  ARCHIVE_SCHEMA_VERSION,
   ARCHIVE_ASSETS,
   ARCHIVE_LIMITS,
   ARCHIVE_ROOTS,
@@ -15,9 +18,36 @@ import {
   SAFE_ASSET_NAME_PATTERN,
   SAFE_ASSET_NAME_PATTERN_SOURCE,
   SKILL_NAMES,
+  STABLE_VERSION_PATTERN,
   STABLE_VERSION_PATTERN_SOURCE,
   githubRepositoryFromOwnerIdentity,
 } from "./distribution-contract.mjs";
+
+const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+
+function assertArchiveContractConsumers(manifestSource, policySource) {
+  assert.match(
+    manifestSource,
+    /import \{ ARCHIVE_SCHEMA_VERSION \} from "\.\/distribution-contract\.mjs"/u,
+  );
+  assert.match(manifestSource, /schemaVersion: ARCHIVE_SCHEMA_VERSION/u);
+  assert.doesNotMatch(
+    manifestSource,
+    /export const ARCHIVE_SCHEMA_VERSION\s*=\s*\d/u,
+  );
+  assert.match(
+    policySource,
+    /manifest\.schemaVersion !== ARCHIVE_SCHEMA_VERSION/u,
+  );
+  assert.match(
+    policySource,
+    /!STABLE_VERSION_PATTERN\.test\(manifest\.version\)/u,
+  );
+  assert.doesNotMatch(
+    policySource,
+    /manifest\.schemaVersion !== \d|\^\(0\|\[1-9\]\[0-9\]\*\)\\\./u,
+  );
+}
 
 test("distribution contract exposes the complete fixed release surface", () => {
   assert.deepEqual(ARCHIVE_ASSETS, {
@@ -45,6 +75,7 @@ test("distribution contract exposes the complete fixed release surface", () => {
   ]);
   assert.deepEqual(DISTRIBUTION_CONTRACT, {
     ownerIdentity: OWNER_IDENTITY,
+    archiveSchemaVersion: ARCHIVE_SCHEMA_VERSION,
     stableVersionPatternSource: STABLE_VERSION_PATTERN_SOURCE,
     safeAssetNamePatternSource: SAFE_ASSET_NAME_PATTERN_SOURCE,
     archiveAssets: ARCHIVE_ASSETS,
@@ -69,10 +100,7 @@ test("repository routes and serialized validation patterns come from the contrac
     () => githubRepositoryFromOwnerIdentity("gitlab.com/owner/repo"),
     /github\.com\/OWNER\/REPO/u,
   );
-  assert.equal(
-    new RegExp(`^${STABLE_VERSION_PATTERN_SOURCE}$`, "u").test("01.2.3"),
-    false,
-  );
+  assert.equal(STABLE_VERSION_PATTERN.test("01.2.3"), false);
   assert.equal(SAFE_ASSET_NAME_PATTERN.test("asset_name.tar.gz"), true);
 });
 
@@ -96,4 +124,45 @@ test("distribution contract collections cannot be mutated by consumers", () => {
   assert.throws(() => {
     ARCHIVE_LIMITS.compressedBytes = 1;
   }, TypeError);
+});
+
+test("archive producer and verifier reject local schema or version policy copies", async () => {
+  const [manifestSource, policySource] = await Promise.all([
+    readFile(
+      path.join(repositoryRoot, "scripts/release/archive-manifest.mjs"),
+      "utf8",
+    ),
+    readFile(
+      path.join(repositoryRoot, "scripts/release/archive-policy.mjs"),
+      "utf8",
+    ),
+  ]);
+  assertArchiveContractConsumers(manifestSource, policySource);
+  assert.throws(() =>
+    assertArchiveContractConsumers(
+      manifestSource.replace(
+        "schemaVersion: ARCHIVE_SCHEMA_VERSION",
+        "schemaVersion: 1",
+      ),
+      policySource,
+    ),
+  );
+  assert.throws(() =>
+    assertArchiveContractConsumers(
+      manifestSource,
+      policySource.replace(
+        "manifest.schemaVersion !== ARCHIVE_SCHEMA_VERSION",
+        "manifest.schemaVersion !== 1",
+      ),
+    ),
+  );
+  assert.throws(() =>
+    assertArchiveContractConsumers(
+      manifestSource,
+      policySource.replace(
+        "!STABLE_VERSION_PATTERN.test(manifest.version)",
+        "!/^[0-9]+\\.[0-9]+\\.[0-9]+$/.test(manifest.version)",
+      ),
+    ),
+  );
 });

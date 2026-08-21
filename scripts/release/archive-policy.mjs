@@ -14,9 +14,11 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import {
+  ARCHIVE_SCHEMA_VERSION,
   ARCHIVE_LIMITS as LIMITS,
   ARCHIVE_ROOTS,
   SKILL_NAMES,
+  STABLE_VERSION_PATTERN,
 } from "./distribution-contract.mjs";
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -665,11 +667,9 @@ export function validateParsedArchive(entries, product) {
     "manifest",
   );
   if (
-    manifest.schemaVersion !== 1 ||
+    manifest.schemaVersion !== ARCHIVE_SCHEMA_VERSION ||
     manifest.product !== product ||
-    !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.test(
-      manifest.version,
-    ) ||
+    !STABLE_VERSION_PATTERN.test(manifest.version) ||
     !Array.isArray(manifest.entries)
   ) {
     fail("manifest identity is invalid");

@@ -71,6 +71,7 @@ const PHASES = ["prepared", "payload-installed", "links-switched", "state-writte
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
 const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
 const DOWNLOAD_LIMITS = DISTRIBUTION_CONTRACT.assetSizeLimits;
+const ARCHIVE_SCHEMA_VERSION = DISTRIBUTION_CONTRACT.archiveSchemaVersion;
 const STABLE_VERSION = new RegExp(`^${DISTRIBUTION_CONTRACT.stableVersionPatternSource}$`, "u");
 const SAFE_ASSET_NAME = new RegExp(`^${DISTRIBUTION_CONTRACT.safeAssetNamePatternSource}$`, "u");
 
@@ -711,7 +712,7 @@ function cleanupCommitted(paths, transaction) {
   }
   if (transaction.journal.operation === "install") {
     const currentVersion = transaction.journal.currentVersion;
-    if (typeof currentVersion !== "string" || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(currentVersion)) fail("committed install journal is missing its current version");
+    if (typeof currentVersion !== "string" || !STABLE_VERSION.test(currentVersion)) fail("committed install journal is missing its current version");
     pruneVersions(paths, currentVersion, transaction.journal.previousCurrentVersion, transaction);
   }
   finishTransaction(paths, transaction);
@@ -941,7 +942,7 @@ function assertVersionTree(target, version, expectedAssetSha256) {
   if (!manifestStat.isFile() || manifestStat.isSymbolicLink() || (manifestStat.mode & 0o777) !== 0o644 || !markerStat.isFile() || markerStat.isSymbolicLink() || (markerStat.mode & 0o777) !== 0o600) fail(`managed version metadata identity changed: ${target}`);
   if (sha256(manifestFile) !== marker.manifestSha256) fail(`managed version manifest was modified: ${target}`);
   const manifest = readJson(manifestFile);
-  if (!hasExactKeys(manifest, ["schemaVersion", "product", "version", "entries"]) || manifest.schemaVersion !== 1 || manifest.product !== "cli" || manifest.version !== version || !Array.isArray(manifest.entries)) fail(`managed version manifest identity is invalid: ${target}`);
+  if (!hasExactKeys(manifest, ["schemaVersion", "product", "version", "entries"]) || manifest.schemaVersion !== ARCHIVE_SCHEMA_VERSION || manifest.product !== "cli" || manifest.version !== version || !Array.isArray(manifest.entries)) fail(`managed version manifest identity is invalid: ${target}`);
   const expectedPaths = new Set(["manifest.json", ...manifest.entries.map((entry) => entry.path)]);
   const actualPaths = [];
   function walk(directory, relative = "") {
@@ -1130,7 +1131,7 @@ function assertManagedInstall(paths, validateLauncher = true) {
   const stateStat = lstatMaybe(paths.state);
   if (!stateStat?.isFile() || stateStat.isSymbolicLink() || (stateStat.mode & 0o777) !== 0o600) fail(`managed state file is missing or altered: ${paths.state}`);
   const state = readJson(paths.state);
-  if (!hasExactKeys(state, ["schemaVersion", "owner", "canonicalPrefix", "currentVersion", "cliAssetSha256", "installerVersion"]) || !isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
+  if (!hasExactKeys(state, ["schemaVersion", "owner", "canonicalPrefix", "currentVersion", "cliAssetSha256", "installerVersion"]) || !isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !STABLE_VERSION.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
   const payloadEntries = readdirSync(paths.payload).sort();
   if (payloadEntries.length !== 3 || payloadEntries[0] !== "current" || payloadEntries[1] !== "install-state.json" || payloadEntries[2] !== "versions") fail(`managed payload contains unowned or missing paths: ${paths.payload}`);
   const currentStat = lstatMaybe(paths.current);
@@ -1139,7 +1140,7 @@ function assertManagedInstall(paths, validateLauncher = true) {
   const versionNames = readdirSync(paths.versions);
   if (versionNames.length === 0) fail(`managed versions directory is empty: ${paths.versions}`);
   for (const installedVersion of versionNames) {
-    if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(installedVersion)) fail(`managed versions directory contains an unowned path: ${installedVersion}`);
+    if (!STABLE_VERSION.test(installedVersion)) fail(`managed versions directory contains an unowned path: ${installedVersion}`);
     assertVersionTree(path.join(paths.versions, installedVersion), installedVersion, installedVersion === state.currentVersion ? state.cliAssetSha256 : undefined);
   }
   if (validateLauncher && !assertLauncher(paths)) fail(`managed page launcher is missing: ${paths.launcher}`);
@@ -1246,7 +1247,7 @@ function pruneVersions(paths, currentVersion, previousCurrentVersion, transactio
     if (disposal.label !== "pruned version" || disposal.state === "deleted") continue;
     if (path.dirname(disposal.source) !== paths.versions) fail("pruned version disposal path is invalid");
     const version = path.basename(disposal.source);
-    if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) fail("pruned version disposal identity is invalid");
+    if (!STABLE_VERSION.test(version)) fail("pruned version disposal identity is invalid");
     disposeDirectory(transaction, disposal.source, (candidate) => assertVersionTree(candidate, version), "pruned version");
   }
   const owned = readdirSync(paths.versions).filter((name) => {
