@@ -408,6 +408,15 @@ export function assertCiPolicy(source) {
   const qualityJob = jobSource(source, "quality");
   assertProjectPnpmActivation(qualityJob);
   assertProjectPnpmActivation(packageJob);
+  const install = packageJob.indexOf("pnpm install --frozen-lockfile");
+  const build = packageJob.indexOf("run: pnpm build");
+  const releasePackage = packageJob.indexOf(
+    "pnpm release:package --output release-assets",
+  );
+  assert.ok(
+    install >= 0 && build > install && releasePackage > build,
+    "the clean package job must build the workspace before packaging",
+  );
   assert.match(
     packageJob,
     /release:verify --assets release-assets > release-metadata\/distribution\.json/,
@@ -873,6 +882,26 @@ test("policy rejects a hardcoded or missing pnpm activation", async () => {
   assert.throws(() =>
     assertCiPolicy(
       ci.replace("run: sh scripts/activate-pnpm.sh", "run: pnpm --version"),
+    ),
+  );
+});
+
+test("CI policy rejects packaging a clean checkout before building it", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/ci.yml"),
+    "utf8",
+  );
+  assert.throws(() =>
+    assertCiPolicy(source.replace("      - run: pnpm build\n", "")),
+  );
+  assert.throws(() =>
+    assertCiPolicy(
+      source
+        .replace("      - run: pnpm build\n", "")
+        .replace(
+          "      - name: Run the relocated packaged CLI\n",
+          "      - run: pnpm build\n      - name: Run the relocated packaged CLI\n",
+        ),
     ),
   );
 });

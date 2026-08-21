@@ -41,6 +41,7 @@ jobs:
       - name: Activate project pnpm
         run: sh scripts/activate-pnpm.sh
       - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - name: Build and verify release assets
         run: |
           mkdir release-assets release-metadata

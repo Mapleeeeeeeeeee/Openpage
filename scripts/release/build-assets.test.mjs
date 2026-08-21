@@ -8,6 +8,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { buildReleaseAssets } from "./build-assets.mjs";
+import { smokeCandidateCli } from "./candidate-cli-smoke.mjs";
 import { readAndValidateArchive } from "./archive-policy.mjs";
 import { ARCHIVE_ASSETS } from "./distribution-contract.mjs";
 
@@ -20,7 +21,7 @@ async function digest(filePath) {
     .digest("hex");
 }
 
-test("CLI packaging is checkout-path independent and contains runtime files only", async () => {
+test("a clean checkout build packages and runs the relocated CLI without path-dependent bytes", async () => {
   const temporary = await mkdtemp(path.join(tmpdir(), "openpage-two-roots-"));
   try {
     const hashes = [];
@@ -32,11 +33,15 @@ test("CLI packaging is checkout-path independent and contains runtime files only
         dereference: false,
         filter(source) {
           const relative = path.relative(sourceWorkspace, source);
-          return !relative
-            .split(path.sep)
-            .some(
-              (segment) => segment === ".git" || segment === "node_modules",
-            );
+          const segments = relative.split(path.sep);
+          return (
+            !segments.some(
+              (segment) =>
+                segment === ".git" ||
+                segment === "node_modules" ||
+                segment === "dist",
+            ) && !relative.endsWith(".tsbuildinfo")
+          );
         },
       });
       await execFileAsync(
@@ -49,12 +54,20 @@ test("CLI packaging is checkout-path independent and contains runtime files only
           maxBuffer: 20 * 1024 * 1024,
         },
       );
+      await execFileAsync("pnpm", ["build"], {
+        cwd: workspace,
+        env: { ...process.env, CI: "true" },
+        encoding: "utf8",
+        maxBuffer: 20 * 1024 * 1024,
+        timeout: 60_000,
+      });
       const output = path.join(temporary, `${rootName}-assets`);
       await mkdir(output);
       await buildReleaseAssets({
         workspaceDirectory: workspace,
         outputDirectory: output,
       });
+      await smokeCandidateCli(output);
       const archivePath = path.join(output, ARCHIVE_ASSETS.cli);
       hashes.push(await digest(archivePath));
       const validated = await readAndValidateArchive(archivePath, "cli");
