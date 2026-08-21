@@ -288,6 +288,7 @@ export function completeResult(
       residueBytes: 0,
       workloadRootCount: 1,
       workloadRootsRemoved: true,
+      runLockReleased: true,
     },
     comparisons: workloads.flatMap((workload) =>
       TEST_COMPARISON_DEFINITIONS.map((definition) => ({

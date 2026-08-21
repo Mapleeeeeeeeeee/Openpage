@@ -454,6 +454,7 @@ const cleanupSchema = z
     residueBytes: z.number().int().nonnegative(),
     workloadRootCount: z.number().int().nonnegative(),
     workloadRootsRemoved: z.boolean(),
+    runLockReleased: z.boolean(),
   })
   .strict();
 

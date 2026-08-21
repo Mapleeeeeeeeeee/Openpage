@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 test(
-  "direct quick, full, and full verifier entries handle INT and TERM without residues",
+  "public pnpm quick, full, and full verifier commands handle foreground-group INT and TERM without residues",
   { timeout: 120_000 },
   async () => {
     for (const scenario of ["quick", "full", "verify"] as const) {
@@ -23,14 +23,11 @@ test(
         const readyFile = path.join(tempDirectory, "ready.json");
         await mkdir(resultsDirectory, { recursive: true });
         const rootsBefore = await ownedPerformanceRoots(tempDirectory);
-        const entry =
-          scenario === "verify"
-            ? "scripts/performance/verify-full.ts"
-            : "scripts/performance/run.ts";
-        const arguments_ = ["--experimental-strip-types", entry];
-        if (scenario !== "verify") arguments_.push(scenario);
-        const child = spawn(process.execPath, arguments_, {
+        const command =
+          scenario === "verify" ? "perf:full:verify" : `perf:${scenario}`;
+        const child = spawn("pnpm", [command], {
           cwd: workspaceRoot,
+          detached: true,
           env: {
             ...process.env,
             NODE_ENV: "test",
@@ -54,19 +51,19 @@ test(
         const progress = waitForProgress(child.stderr);
         await progress;
         if (child.pid === undefined) throw new Error("pnpm child has no pid");
-        child.kill(signal);
-        child.kill(signal);
+        process.kill(-child.pid, signal);
         const exited = await waitForExit(child);
         assert.equal(exited.code, signal === "SIGINT" ? 130 : 143);
         assert.equal(exited.signal, null);
         assert.match(stderr, /\[perf\] start /u);
         assert.match(stderr, new RegExp(`\\[perf\\] shutdown ${signal}`, "u"));
         assert.doesNotMatch(stdout, /\[perf\]/u);
-        assert.ok(
-          stdout === "" ||
-            /^Performance (quick|full)-v1: incomplete; 0 workloads; 0 warnings\n$/u.test(
-              stdout,
-            ),
+        assert.match(
+          stdout,
+          new RegExp(
+            `Performance (quick|full)-v1: incomplete; 0 workloads; 0 warnings\\n\\[ELIFECYCLE\\] Command failed with exit code ${signal === "SIGINT" ? 130 : 143}\\.\\n$`,
+            "u",
+          ),
         );
         await waitForCleanup(rootsBefore, resultsDirectory, tempDirectory);
         const latest = JSON.parse(
@@ -80,6 +77,7 @@ test(
             residueBytes: number;
             workloadRootCount: number;
             workloadRootsRemoved: boolean;
+            runLockReleased: boolean;
           };
         };
         assert.equal(latest.status, "incomplete");
@@ -90,6 +88,7 @@ test(
           residueBytes: 0,
           workloadRootCount: 1,
           workloadRootsRemoved: true,
+          runLockReleased: true,
         });
         const ready = JSON.parse(await readFile(readyFile, "utf8")) as {
           managementUrl: string;

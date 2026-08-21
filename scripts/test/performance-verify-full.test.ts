@@ -86,6 +86,12 @@ test("full verifier rejects workload, soak, sample, status, and cleanup drift", 
       cleanup: { ...result.cleanup, workloadRootCount: 0 },
     }),
   );
+  assert.throws(() =>
+    validateFullResult({
+      ...result,
+      cleanup: { ...result.cleanup, runLockReleased: false },
+    }),
+  );
 });
 
 test("full verifier rejects independent v1 profile field and workload-type mutations", () => {

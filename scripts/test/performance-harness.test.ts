@@ -355,7 +355,12 @@ test(
           residueBytes: 0,
           workloadRootCount: 1,
           workloadRootsRemoved: true,
+          runLockReleased: true,
         });
+        await assert.rejects(
+          stat(path.join(resultsDirectory, ".benchmark.lock")),
+          { code: "ENOENT" },
+        );
         assert.deepEqual(await performanceRoots(sandbox), []);
       }
 
@@ -382,7 +387,12 @@ test(
         residueBytes: 0,
         workloadRootCount: 1,
         workloadRootsRemoved: true,
+        runLockReleased: true,
       });
+      await assert.rejects(
+        stat(path.join(sandbox, "install-failed-results/.benchmark.lock")),
+        { code: "ENOENT" },
+      );
       assert.deepEqual(await performanceRoots(sandbox), []);
 
       const failed = await runPerformance({
@@ -413,7 +423,12 @@ test(
         residueBytes: 0,
         workloadRootCount: 1,
         workloadRootsRemoved: false,
+        runLockReleased: true,
       });
+      await assert.rejects(
+        stat(path.join(sandbox, "failed-results/.benchmark.lock")),
+        { code: "ENOENT" },
+      );
       assert.equal((await performanceRoots(sandbox)).length, 1);
       assert.notEqual(leakedRoot, null);
       if (leakedRoot !== null) await removeOwnedPerformanceRoot(leakedRoot);
@@ -521,6 +536,7 @@ test(
         residueBytes: 0,
         workloadRootCount: 1,
         workloadRootsRemoved: true,
+        runLockReleased: true,
       });
       const retry = await runPerformance({
         workspaceRoot,

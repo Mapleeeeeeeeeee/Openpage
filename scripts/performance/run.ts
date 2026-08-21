@@ -77,7 +77,9 @@ export async function runPerformance(
     residueBytes: 0,
     workloadRootCount: 0,
     workloadRootsRemoved: false,
+    runLockReleased: false,
   };
+  let runLockReleased = false;
   let failure: { stage: string; message: string } | null = null;
   let primaryError: unknown = null;
   let workloads: PerformanceResultV1["workloads"] = [];
@@ -148,13 +150,19 @@ export async function runPerformance(
         clearTimeout(timeout);
         options.signal?.removeEventListener("abort", abort);
         try {
-          cleanup = await harness.close();
+          cleanup = {
+            ...(await harness.close()),
+            runLockReleased: false,
+          };
         } catch (cleanupError: unknown) {
           if (
             cleanupError instanceof PerformanceCleanupError &&
             cleanupError.cleanup !== undefined
           )
-            cleanup = cleanupError.cleanup;
+            cleanup = {
+              ...cleanupError.cleanup,
+              runLockReleased: false,
+            };
           const combined = combineRunFailures(
             primaryError ??
               new Error(failure?.message ?? "Performance run failed"),
@@ -172,7 +180,7 @@ export async function runPerformance(
       primaryError ??= error;
       failure ??= { stage: "harness", message: safeMessage(error) };
       if (error instanceof PerformanceHarnessStartError)
-        cleanup = error.cleanup;
+        cleanup = { ...error.cleanup, runLockReleased: false };
       if (harness === null) {
         if (!(error instanceof PerformanceHarnessStartError))
           cleanup = {
@@ -182,6 +190,7 @@ export async function runPerformance(
             residueBytes: 0,
             workloadRootCount: 1,
             workloadRootsRemoved: true,
+            runLockReleased: false,
           };
       }
     }
@@ -195,6 +204,17 @@ export async function runPerformance(
       failure ??= {
         stage: "cleanup",
         message: "Benchmark cleanup did not complete without residue",
+      };
+    }
+    try {
+      await lock.release();
+      runLockReleased = true;
+      cleanup = { ...cleanup, runLockReleased: true };
+    } catch (error: unknown) {
+      primaryError ??= error;
+      failure = {
+        stage: "cleanup",
+        message: `Performance run lock release failed: ${safeMessage(error)}`,
       };
     }
     const identity = machineIdentitySchema.parse(
@@ -240,7 +260,7 @@ export async function runPerformance(
     return result;
   } finally {
     if (harness !== null) await harness.close().catch(() => undefined);
-    await lock.release();
+    if (!runLockReleased) await lock.release();
   }
 }
 
@@ -306,8 +326,8 @@ async function acquireRunLockDirectory(
   return {
     async release() {
       if (!released) {
-        released = true;
         await rm(lockPath, { force: true });
+        released = true;
       }
     },
   };
