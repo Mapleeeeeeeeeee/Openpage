@@ -681,6 +681,11 @@ describe("PageApiClient", () => {
       const request = testCase.request(client).finally(() => {
         requestFinished = true;
       });
+      await transport.started;
+      expect(transport.requestSignal()).toBeInstanceOf(AbortSignal);
+      expect(transport.requestSignal()?.aborted).toBe(false);
+      expect(transport.abortCalls()).toBe(0);
+      expect(transport.isSettled()).toBe(false);
       const assertion = expect(request).rejects.toMatchObject({
         exitCode: 6,
         code: "REQUEST_TIMEOUT",
@@ -690,9 +695,12 @@ describe("PageApiClient", () => {
       await vi.advanceTimersByTimeAsync(MANAGEMENT_REQUEST_TIMEOUT_MS);
       await assertion;
       expect(requestFinished).toBe(true);
+      expect(transport.requestSignal()).toBeInstanceOf(AbortSignal);
+      expect(transport.requestSignal()?.aborted).toBe(true);
+      expect(transport.abortCalls()).toBe(1);
       expect(transport.isSettled()).toBe(false);
 
-      transport.reject(new TypeError("late transport failure"));
+      transport.release(new TypeError("late transport failure"));
       await vi.runAllTicks();
     },
   );
@@ -707,6 +715,11 @@ describe("PageApiClient", () => {
       const request = testCase.request(client).finally(() => {
         requestFinished = true;
       });
+      await transport.started;
+      expect(transport.requestSignal()).toBeInstanceOf(AbortSignal);
+      expect(transport.requestSignal()?.aborted).toBe(false);
+      expect(transport.abortCalls()).toBe(0);
+      expect(transport.isSettled()).toBe(false);
       const assertion = expect(request).rejects.toMatchObject({
         exitCode: 6,
         code: "REQUEST_TIMEOUT",
@@ -715,9 +728,12 @@ describe("PageApiClient", () => {
 
       await vi.advanceTimersByTimeAsync(ARTIFACT_UPLOAD_TIMEOUT_MS);
       expect(requestFinished).toBe(false);
+      expect(transport.requestSignal()).toBeInstanceOf(AbortSignal);
+      expect(transport.requestSignal()?.aborted).toBe(true);
+      expect(transport.abortCalls()).toBe(1);
       expect(transport.isSettled()).toBe(false);
 
-      transport.reject(new TypeError("upload body released"));
+      transport.release(new TypeError("upload body released"));
       await assertion;
       expect(requestFinished).toBe(true);
       expect(transport.isSettled()).toBe(true);
@@ -736,20 +752,46 @@ function clientFor(fetchTransport: FetchTransport): PageApiClient {
 
 function controlledTransport(): {
   fetch: FetchTransport;
-  reject(error: unknown): void;
+  started: Promise<void>;
+  release(error: unknown): void;
+  requestSignal(): AbortSignal | null;
+  abortCalls(): number;
   isSettled(): boolean;
 } {
   let rejectTransport!: (error: unknown) => void;
+  let signal: AbortSignal | null = null;
+  let observedAbortCalls = 0;
   let settled = false;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
   const response = new Promise<Response>((_resolve, reject) => {
     rejectTransport = reject;
   });
   return {
-    fetch: () => response,
-    reject(error) {
+    fetch: (_input, init) => {
+      signal = init?.signal ?? null;
+      signal?.addEventListener(
+        "abort",
+        () => {
+          observedAbortCalls += 1;
+        },
+        { once: true },
+      );
+      markStarted();
+      return response;
+    },
+    started,
+    release(error) {
+      if (signal?.aborted !== true) {
+        throw new Error("Cannot release transport before request abort");
+      }
       settled = true;
       rejectTransport(error);
     },
+    requestSignal: () => signal,
+    abortCalls: () => observedAbortCalls,
     isSettled: () => settled,
   };
 }
