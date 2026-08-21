@@ -37,28 +37,32 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 
 ### 新建
 
-| File                                         | Purpose                                                                                                                                                    |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.github/workflows/ci.yml`                   | 對 pull request 與 `main` 執行 frozen install、build、typecheck、test、coverage、acceptance、release dry-run 與文件檢查；全 workflow 僅 `contents: read`。 |
-| `.github/workflows/release.yml`              | 對 `v*` tag 執行版本 gate、打包、跨 OS 安裝 smoke，最後由獨立 job 建立 GitHub Release。                                                                    |
-| `install-page.sh`                            | 產生後提交的 POSIX installer；支援互動、非互動、安裝、升級與解除安裝。                                                                                     |
-| `scripts/release/archive-policy.mjs`         | 解析 tar header、PAX metadata、manifest 與解壓後 tree；驗證 path、entry type、mode、hash 與 symlink。                                                      |
-| `scripts/release/archive-manifest.mjs`       | 從 staging tree 產生排序固定、含每個 entry identity 的 manifest。                                                                                          |
-| `scripts/release/build-assets.mjs`           | 驗證版本、執行 workspace deploy、移除非 runtime metadata、建立 deterministic CLI／Skills archives 與 checksums。                                           |
-| `scripts/release/render-installer.mjs`       | 將 installer template 與 canonical archive validator 組合成 `install-page.sh`；`--check` 防止生成檔漂移。                                                  |
-| `scripts/release/install-page.template.sh`   | Installer shell flow；archive validator 由 renderer 注入，不手動複製兩份政策。                                                                             |
-| `scripts/release/verify-assets.mjs`          | 驗證固定 asset allowlist、checksums、archive manifests、版本與 executable contract。                                                                       |
-| `scripts/release/verify-versions.mjs`        | 驗證 tag 與 canonical package versions。                                                                                                                   |
-| `scripts/release/installer-acceptance.mjs`   | 以隔離 HOME、prefix、PATH 與本機 assets 驗證安裝、升級、失敗復原及解除安裝。                                                                               |
-| `scripts/release/github-origin-harness.mjs`  | 從 runner 外部將 installer 寫死的 GitHub HTTPS hosts 導向 candidate asset server，不修改 installer bytes或公開 origin contract。                           |
-| `scripts/release/fixtures/bootstrap-v0.0.0/` | 由 source 建立未曾公開的 schema-v1舊版資產，讓第一個 Release 仍能驗證 upgrade transaction。                                                                |
-| `scripts/release/workflow-policy.test.mjs`   | 驗證 workflow triggers、job permissions、publish job 不 checkout／不執行 repository code。                                                                 |
-| `scripts/release/archive-policy.test.mjs`    | 驗證 traversal、absolute path、duplicate、hard link、escaping symlink、manifest mismatch 與 checksum failure。                                             |
-| `scripts/release/installer-options.test.mjs` | 驗證 TTY／pipe／flags 的決策表與參數衝突。                                                                                                                 |
-| `skills/openpage-publish/SKILL.md`           | 供 Agent 發布、更新、查看頁面；只使用 `page --json`。                                                                                                      |
-| `skills/openpage-admin/SKILL.md`             | 供 Agent rollback、retention、restore、delete 與 Audit 查詢；只使用 `page --json`。                                                                        |
-| `scripts/release/skills-policy.test.mjs`     | 驗證兩個 Skills 的 manifest、名稱、禁止能力與 CLI JSON contract。                                                                                          |
-| `docs/operations/client-installation.md`     | 說明互動／非互動安裝、PATH、升級、解除安裝與 config 保留政策。                                                                                             |
+| File                                                   | Purpose                                                                                                                                                    |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.github/workflows/ci.yml`                             | 對 pull request 與 `main` 執行 frozen install、build、typecheck、test、coverage、acceptance、release dry-run 與文件檢查；全 workflow 僅 `contents: read`。 |
+| `.github/workflows/release.yml`                        | 對 `v*` tag 執行版本 gate、打包、跨 OS 安裝 smoke，最後由獨立 job 建立 GitHub Release。                                                                    |
+| `install-page.sh`                                      | 產生後提交的 POSIX installer；支援互動、非互動、安裝、升級與解除安裝。                                                                                     |
+| `scripts/release/archive-policy.mjs`                   | 解析 tar header、PAX metadata、manifest 與解壓後 tree；驗證 path、entry type、mode、hash 與 symlink。                                                      |
+| `scripts/release/archive-manifest.mjs`                 | 從 staging tree 產生排序固定、含每個 entry identity 的 manifest。                                                                                          |
+| `scripts/release/distribution-contract.mjs`            | 集中owner identity、asset/Skill名稱、版本與asset grammar、archive schema與size limits，供packager、verifier、installer renderer與workflow helper共用。     |
+| `scripts/release/build-assets.mjs`                     | 驗證版本、執行 workspace deploy、移除非 runtime metadata、建立 deterministic CLI／Skills archives 與 checksums。                                           |
+| `scripts/release/render-installer.mjs`                 | 將 installer template 與 canonical archive validator 組合成 `install-page.sh`；`--check` 防止生成檔漂移。                                                  |
+| `scripts/release/install-page.template.sh`             | Installer shell flow；archive validator 由 renderer 注入，不手動複製兩份政策。                                                                             |
+| `scripts/release/verify-assets.mjs`                    | 驗證固定 asset allowlist、checksums、archive manifests、版本與 executable contract。                                                                       |
+| `scripts/release/verify-versions.mjs`                  | 驗證 tag 與 canonical package versions。                                                                                                                   |
+| `scripts/release/select-previous-release.mjs`          | 依canonical stable SemVer選出前一個Release並產生workflow output，不在YAML重寫版本規則。                                                                    |
+| `scripts/release/validate-workflow-upgrade-inputs.mjs` | 使用canonical tag/asset grammar驗證bootstrap upgrade輸入，shell不另維護規則。                                                                              |
+| `scripts/release/materialize-bootstrap.mjs`            | 依canonical ownership與archive schema建立首版upgrade所需的owned `0.0.0` state。                                                                            |
+| `scripts/release/installer-acceptance.mjs`             | 以隔離 HOME、prefix、PATH 與本機 assets 驗證安裝、升級、失敗復原及解除安裝。                                                                               |
+| `scripts/release/github-origin-harness.mjs`            | 從 runner 外部將 installer 寫死的 GitHub HTTPS hosts 導向 candidate asset server，不修改 installer bytes或公開 origin contract。                           |
+| `scripts/release/fixtures/bootstrap-v0.0.0/`           | 由 source 建立未曾公開的 schema-v1舊版資產，讓第一個 Release 仍能驗證 upgrade transaction。                                                                |
+| `scripts/release/workflow-policy.test.mjs`             | 驗證 workflow triggers、job permissions、publish job 不 checkout／不執行 repository code。                                                                 |
+| `scripts/release/archive-policy.test.mjs`              | 驗證 traversal、absolute path、duplicate、hard link、escaping symlink、manifest mismatch 與 checksum failure。                                             |
+| `scripts/release/installer-options.test.mjs`           | 驗證 TTY／pipe／flags 的決策表與參數衝突。                                                                                                                 |
+| `skills/openpage-publish/SKILL.md`                     | 供 Agent 發布、更新、查看頁面；只使用 `page --json`。                                                                                                      |
+| `skills/openpage-admin/SKILL.md`                       | 供 Agent rollback、retention、restore、delete 與 Audit 查詢；只使用 `page --json`。                                                                        |
+| `scripts/release/skills-policy.test.mjs`               | 驗證兩個 Skills 的 manifest、名稱、禁止能力與 CLI JSON contract。                                                                                          |
+| `docs/operations/client-installation.md`               | 說明互動／非互動安裝、PATH、升級、解除安裝與 config 保留政策。                                                                                             |
 
 ### 修改
 
