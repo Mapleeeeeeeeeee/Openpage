@@ -1,8 +1,11 @@
 import {
   errorCodeSchema,
+  createAuditAttemptInput,
   type AuditAttemptInput,
-  type AuditAction,
+  type AuditAttemptIntent,
+  type AuditAttemptResult,
   type AuditIdentity,
+  type AuditInput,
   type ErrorCode,
 } from "@static-html-publishing/contracts";
 import { randomUUID } from "node:crypto";
@@ -14,29 +17,25 @@ import {
   type StructuredLogger,
 } from "../observability/structured-logger.js";
 import {
-  auditInsertFailureWasObserved,
+  type AuditWriteObserver,
   type AuditWriter,
+  ObservedAuditWriteError,
 } from "../repositories/audit-repository.js";
 
 export type AuditAttemptToken = object;
 
-export interface AuditWriteFailureObserver {
-  auditWriteFailed(input: {
-    operation: AuditAction;
-    outcome: "rejected" | "failed";
-  }): void;
-}
+export type AuditAttemptRecorder = Pick<AuditAttemptObserver, "recordOnce">;
+
+export const NOOP_AUDIT_ATTEMPT_OBSERVER: AuditAttemptRecorder = Object.freeze({
+  recordOnce: () => undefined,
+});
 
 export class AuditAttemptObserver {
   readonly #recorded = new WeakSet<object>();
 
   public constructor(
     private readonly writer: Pick<AuditWriter, "insertAttempt">,
-    private readonly logger: StructuredLogger,
-    private readonly roots: { appRoot: string; dataDirectory?: string },
-    private readonly metrics: AuditWriteFailureObserver = {
-      auditWriteFailed: () => undefined,
-    },
+    private readonly writeObserver?: AuditWriteObserver,
   ) {}
 
   public recordOnce(token: AuditAttemptToken, input: AuditAttemptInput): void {
@@ -45,33 +44,52 @@ export class AuditAttemptObserver {
     try {
       this.writer.insertAttempt(input);
     } catch (error: unknown) {
-      if (!auditInsertFailureWasObserved(error)) {
-        this.metrics.auditWriteFailed({
-          operation: input.action,
-          outcome: input.outcome,
-        });
+      // Rejected and failed attempts are best effort. The writer owns the
+      // failure metric and operational log for each physical insert failure.
+      if (!(error instanceof ObservedAuditWriteError)) {
+        this.writeObserver?.auditWriteFailed({ audit: input, error });
       }
-      this.logger.write({
-        level: "error",
-        component: "audit",
-        event: "audit.write.failed",
-        diagnostic: "AUDIT_WRITE_FAILED",
-        retryable: false,
-        operation: input.action.replaceAll("_", "."),
-        correlationId: input.correlationId,
-        requestId: input.requestId,
-        outcome: "failed",
-        durationMs: null,
-        errorCode: input.errorCode,
-        statusClass: null,
-        method: null,
-        siteId: input.resourceId,
-        deploymentId: null,
-        error: sanitizeError(error, this.roots),
-        measurements: emptyMeasurements(),
-      });
     }
   }
+}
+
+export class StructuredAuditWriteObserver implements AuditWriteObserver {
+  public constructor(
+    private readonly logger: StructuredLogger,
+    private readonly roots: { appRoot: string; dataDirectory?: string },
+  ) {}
+
+  public auditWriteFailed(input: { audit: AuditInput; error: unknown }): void {
+    this.logger.write({
+      level: "error",
+      component: "audit",
+      event: "audit.write.failed",
+      diagnostic: "AUDIT_WRITE_FAILED",
+      retryable: false,
+      operation: input.audit.action.replaceAll("_", "."),
+      correlationId: input.audit.correlationId,
+      requestId: input.audit.requestId,
+      outcome: "failed",
+      durationMs: null,
+      errorCode:
+        input.audit.errorCode === null
+          ? "INTERNAL_ERROR"
+          : input.audit.errorCode,
+      statusClass: null,
+      method: null,
+      siteId: input.audit.resourceId,
+      deploymentId: null,
+      error: sanitizeError(input.error, this.roots),
+      measurements: emptyMeasurements(),
+    });
+  }
+}
+
+export function completeAuditAttempt(
+  intent: AuditAttemptIntent,
+  result: AuditAttemptResult,
+): AuditAttemptInput {
+  return createAuditAttemptInput(intent, result);
 }
 
 export function createAuditAttemptToken(): AuditAttemptToken {

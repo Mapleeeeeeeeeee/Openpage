@@ -234,6 +234,29 @@ describe("artifact server", () => {
 
   it("counts body chunks actually emitted for GET, keeps HEAD at zero, and stops below size on abort", async () => {
     const metrics = new ApplicationMetrics();
+    let resolveCompleteBody!: (bytes: number) => void;
+    let resolveAbortedBody!: (bytes: number) => void;
+    const completeBodyFinalized = new Promise<number>((resolve) => {
+      resolveCompleteBody = resolve;
+    });
+    const abortedBodyFinalized = new Promise<number>((resolve) => {
+      resolveAbortedBody = resolve;
+    });
+    let finalizedBodies = 0;
+    const observedMetrics = new Proxy(metrics, {
+      get(target, property) {
+        if (property === "artifactBytesServed") {
+          return (method: "GET", bytes: number): void => {
+            target.artifactBytesServed(method, bytes);
+            finalizedBodies += 1;
+            if (finalizedBodies === 1) resolveCompleteBody(bytes);
+            if (finalizedBodies === 2) resolveAbortedBody(bytes);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
     const chunk = Buffer.alloc(1_024, 7);
     const size = chunk.length * 10;
     let partialMode = false;
@@ -264,13 +287,14 @@ describe("artifact server", () => {
       operationForRequest: artifactOperationForRequest,
       roots: { appRoot: process.cwd() },
       plane: "artifact",
-      metrics,
+      metrics: observedMetrics,
     });
     const server = createServer(reader, {}, observer);
     const address = await server.listen({ host: "127.0.0.1", port: 0 });
 
     const complete = await fetch(new URL("/s/demo/file.html", address));
     expect((await complete.arrayBuffer()).byteLength).toBe(size);
+    await expect(completeBodyFinalized).resolves.toBe(size);
     const afterGet = metricValue(
       await metrics.registry.metrics(),
       'page_artifact_bytes_served_total{method="GET"}',
@@ -291,16 +315,19 @@ describe("artifact server", () => {
     partialMode = true;
     let clientReceivedBytes = 0;
     await new Promise<void>((resolve, reject) => {
-      const request = httpGet(new URL("/s/demo/file.html", address), (response) => {
-        response.once("data", (received: Buffer) => {
-          clientReceivedBytes += received.length;
-          response.destroy();
-          resolve();
-        });
-      });
+      const request = httpGet(
+        new URL("/s/demo/file.html", address),
+        (response) => {
+          response.once("data", (received: Buffer) => {
+            clientReceivedBytes += received.length;
+            response.destroy();
+            resolve();
+          });
+        },
+      );
       request.once("error", reject);
     });
-    await new Promise((resolve) => setImmediate(resolve));
+    await expect(abortedBodyFinalized).resolves.toBe(clientReceivedBytes);
     const afterAbort = metricValue(
       await metrics.registry.metrics(),
       'page_artifact_bytes_served_total{method="GET"}',
@@ -361,7 +388,17 @@ describe("artifact server", () => {
   });
 
   it("returns the artifact malformed-URL policy before route resolution", async () => {
-    const response = await createServer().inject({
+    const metrics = new ApplicationMetrics();
+    const events: OperationalEventInput[] = [];
+    const observer = createRequestObserver({
+      logger: { write: (event) => events.push(event) },
+      contextStore: new AsyncOperationContextStore(),
+      operationForRequest: artifactOperationForRequest,
+      roots: { appRoot: process.cwd() },
+      plane: "artifact",
+      metrics,
+    });
+    const response = await createServer(undefined, {}, observer).inject({
       method: "GET",
       url: "/s/demo/assets/%ZZ.js",
     });
@@ -369,7 +406,24 @@ describe("artifact server", () => {
     expect(response.statusCode).toBe(400);
     expect(response.body).toBe("");
     expect(response.headers["x-robots-tag"]).toBe(EXPECTED_ROBOTS_POLICY);
+    expect(response.headers["x-request-id"]).toMatch(UUID_PATTERN);
     expect(accessRepository.lastActivityAt).toBeNull();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      level: "info",
+      component: "artifact",
+      event: "request.completed",
+      operation: "artifactNotFound",
+      requestId: response.headers["x-request-id"],
+      outcome: "rejected",
+      statusClass: "4xx",
+      errorCode: "INVALID_INPUT",
+    });
+    expect(JSON.stringify(events[0])).not.toContain("%ZZ");
+    const exposition = await metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_http_requests_total{plane="artifact",operation="artifactNotFound",method="GET",status_class="4xx",outcome="rejected"} 1',
+    );
   });
 
   it.each([
@@ -609,20 +663,27 @@ describe("artifact server", () => {
   });
 
   function createServer(
-    artifactReader: ArtifactReader = new FilesystemArtifactReader(
-      dataDirectory,
-    ),
+    artifactReader: ArtifactReader | undefined = undefined,
     options: Parameters<typeof buildArtifactServer>[1] = {},
     requestObserver?: RequestObserver,
   ): FastifyInstance {
     const artifactAccessService = new ArtifactAccessService({
-      artifactReader,
+      artifactReader:
+        artifactReader ?? new FilesystemArtifactReader(dataDirectory),
       repository: accessRepository,
       clock: { now: () => new Date(accessedAt) },
     });
     const dependencies: ArtifactControllerDependencies = {
       artifactAccessService,
-      ...(requestObserver === undefined ? {} : { requestObserver }),
+      requestObserver:
+        requestObserver ??
+        createRequestObserver({
+          logger: { write() {} },
+          contextStore: new AsyncOperationContextStore(),
+          operationForRequest: artifactOperationForRequest,
+          roots: { appRoot: process.cwd() },
+          plane: "artifact",
+        }),
     };
     const server = buildArtifactServer(dependencies, options);
     servers.push(server);
@@ -652,10 +713,15 @@ describe("artifact server", () => {
 });
 
 function metricValue(exposition: string, series: string): number {
-  const line = exposition.split("\n").find((candidate) => candidate.startsWith(`${series} `));
+  const line = exposition
+    .split("\n")
+    .find((candidate) => candidate.startsWith(`${series} `));
   if (line === undefined) throw new Error(`Missing metric series ${series}`);
   return Number(line.slice(series.length + 1));
 }
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 class TestAccessRepository {
   isActive = true;

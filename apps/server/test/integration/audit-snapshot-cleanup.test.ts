@@ -553,6 +553,17 @@ async function createAuditHttpApp(
       restore: unavailable,
     },
     auditQueryService,
+    requestObserver: {
+      register() {},
+      noteError() {},
+      writeFailure() {},
+      contextFor() {
+        return null;
+      },
+      observeArtifactBody() {},
+      observeBadUrl() {},
+    },
+    auditAttemptObserver: { recordOnce() {} },
     healthCheck() {},
     maxUploadBytes: 1,
   } satisfies SiteControllerOptions);

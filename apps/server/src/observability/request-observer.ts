@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
-import type { ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   errorCodeSchema,
@@ -67,6 +68,7 @@ export interface RequestObserver {
   ): void;
   contextFor(request: FastifyRequest): OperationContext | null;
   observeArtifactBody(request: FastifyRequest, response: ServerResponse): void;
+  observeBadUrl(request: IncomingMessage, response: ServerResponse): void;
 }
 
 export function createRequestObserver(options: {
@@ -238,6 +240,64 @@ export function createRequestObserver(options: {
         metrics.artifactBytesServed("GET", bytes);
       });
     },
+    observeBadUrl(request, response) {
+      const method = supportedMethod(request.method ?? "");
+      const operation = options.operationForRequest({
+        method: request.method,
+        routeOptions: { url: undefined },
+      } as FastifyRequest);
+      const requestId = randomUUID();
+      const context = createHttpOperationContext({ operation, requestId });
+      const startedAt = nowMilliseconds();
+      response.setHeader("X-Request-Id", requestId);
+      if (method !== null) {
+        metrics.httpStarted({ plane, operation, method });
+      }
+      let completed = false;
+      const complete = (): void => {
+        if (completed) return;
+        completed = true;
+        const durationMilliseconds = Math.max(0, nowMilliseconds() - startedAt);
+        if (method !== null) {
+          metrics.httpCompleted({
+            plane,
+            operation,
+            method,
+            statusClass: "4xx",
+            outcome: "rejected",
+            durationSeconds: durationMilliseconds / 1_000,
+          });
+          if (plane === "artifact" && (method === "GET" || method === "HEAD")) {
+            metrics.artifactCompleted({
+              method,
+              outcome: "rejected",
+              durationSeconds: durationMilliseconds / 1_000,
+            });
+          }
+        }
+        options.logger.write({
+          level: "info",
+          component: plane === "artifact" ? "artifact" : "http",
+          event: "request.completed",
+          diagnostic: "EXPECTED_DOMAIN_REJECTION",
+          retryable: false,
+          operation,
+          correlationId: context.correlationId,
+          requestId,
+          outcome: "rejected",
+          durationMs: durationMilliseconds,
+          errorCode: "INVALID_INPUT",
+          statusClass: "4xx",
+          method,
+          siteId: null,
+          deploymentId: null,
+          error: null,
+          measurements: emptyMeasurements(),
+        });
+      };
+      response.once("finish", complete);
+      response.once("close", complete);
+    },
   };
 }
 
@@ -247,6 +307,7 @@ type ResponseChunk = string | Uint8Array;
 export interface ResponseBodyByteOutput {
   write: ServerResponse["write"];
   end: ServerResponse["end"];
+  once: ServerResponse["once"];
 }
 
 export function observeFlushedResponseBody(
@@ -263,6 +324,21 @@ export function observeFlushedResponseBody(
     encoding?: BufferEncoding,
     callback?: ResponseCallback,
   ) => ServerResponse;
+  let flushedBytes = 0;
+  let completed = false;
+  let completionRequested = false;
+  let pendingCallbacks = 0;
+  const tryComplete = (): void => {
+    if (completed || !completionRequested || pendingCallbacks !== 0) return;
+    completed = true;
+    onFlushed(flushedBytes);
+  };
+  const requestCompletion = (): void => {
+    completionRequested = true;
+    tryComplete();
+  };
+  response.once("finish", requestCompletion);
+  response.once("close", requestCompletion);
 
   response.write = ((
     chunk: ResponseChunk,
@@ -275,12 +351,21 @@ export function observeFlushedResponseBody(
       typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
     const bytes = responseChunkBytes(chunk, encoding);
     let callbackSettled = false;
-    return write(chunk, encoding, (error) => {
-      if (callbackSettled) return;
-      callbackSettled = true;
-      if (error == null) onFlushed(bytes);
-      callerCallback?.(error);
-    });
+    pendingCallbacks += 1;
+    try {
+      return write(chunk, encoding, (error) => {
+        if (callbackSettled) return;
+        callbackSettled = true;
+        if (error == null) flushedBytes += bytes;
+        pendingCallbacks -= 1;
+        tryComplete();
+        callerCallback?.(error);
+      });
+    } catch (error: unknown) {
+      pendingCallbacks -= 1;
+      tryComplete();
+      throw error;
+    }
   }) as ServerResponse["write"];
 
   response.end = ((
@@ -301,12 +386,21 @@ export function observeFlushedResponseBody(
     if (chunk === undefined) return end(undefined, encoding, callerCallback);
     const bytes = responseChunkBytes(chunk, encoding);
     let callbackSettled = false;
-    return end(chunk, encoding, (error) => {
-      if (callbackSettled) return;
-      callbackSettled = true;
-      if (error == null) onFlushed(bytes);
-      callerCallback?.(error);
-    });
+    pendingCallbacks += 1;
+    try {
+      return end(chunk, encoding, (error) => {
+        if (callbackSettled) return;
+        callbackSettled = true;
+        if (error == null) flushedBytes += bytes;
+        pendingCallbacks -= 1;
+        tryComplete();
+        callerCallback?.(error);
+      });
+    } catch (error: unknown) {
+      pendingCallbacks -= 1;
+      tryComplete();
+      throw error;
+    }
   }) as ServerResponse["end"];
 }
 

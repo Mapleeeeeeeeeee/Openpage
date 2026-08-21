@@ -16,6 +16,7 @@ import {
   type SiteRetentionRepository,
 } from "./site-retention-service.js";
 import { ApplicationMetrics } from "../observability/metrics.js";
+import { NOOP_AUDIT_ATTEMPT_OBSERVER } from "./audit-attempt-observer.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -309,6 +310,7 @@ function createContext(
           },
         }),
     ...(options.useDefaultLogger ? {} : { logger }),
+    auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
     metrics,
   });
 
@@ -389,23 +391,25 @@ class StatefulRetentionRepository implements SiteRetentionRepository {
 
   public expireDueSites(
     input: Parameters<SiteRetentionRepository["expireDueSites"]>[0],
-  ): number {
+  ): ReturnType<SiteRetentionRepository["expireDueSites"]> {
     this.#assertCoordinated();
     this.lastExpiration = {
       expiredAt: input.expiredAt,
       purgeAfter: input.purgeAfter,
     };
-    return 2;
+    return {
+      expiredSites: [
+        { siteId: SITE_ID, retentionDays: 14 },
+        {
+          siteId: "33333333-3333-4333-8333-333333333333",
+          retentionDays: 30,
+        },
+      ],
+    };
   }
 
   public findDetailById(_siteId: string): SiteDetail | null {
     return detail({ mode: "finite", days: 14 });
-  }
-
-  public listDueExpireCandidates(): ReturnType<
-    SiteRetentionRepository["listDueExpireCandidates"]
-  > {
-    return [];
   }
 
   public listDuePurgeCandidates(

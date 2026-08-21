@@ -1,30 +1,18 @@
-import { randomUUID } from "node:crypto";
-import { access, open, type FileHandle } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { createServer } from "node:net";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import type { Application } from "../../apps/server/dist/app.js";
+import { buildBenchmarkConfig } from "./benchmark-config.ts";
+import { resourceUsageMaxRssBytes } from "./resource-sampler.ts";
+
 type ParentMessage =
   | { type: "sample"; requestId: string }
   | { type: "peek"; requestId: string }
-  | { type: "leakFd"; requestId: string }
   | { type: "runRetentionSweep"; requestId: string; siteCount: number }
   | { type: "shutdown"; requestId: string };
-
-type ApplicationShape = {
-  database: {
-    exec(sql: string): void;
-    prepare(sql: string): { run(...parameters: unknown[]): unknown };
-    transaction<T>(work: () => T): () => T;
-  };
-  retentionService: { sweep(): Promise<unknown> };
-  applicationMetrics: { registry: { metrics(): Promise<string> } } | null;
-  managementServer: { server: { address(): string | { port: number } | null } };
-  artifactServer: { server: { address(): string | { port: number } | null } };
-  start(): Promise<void>;
-  close(): Promise<void>;
-};
 
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 const dataDirectory = process.env.PERF_DATA_DIR;
@@ -32,14 +20,14 @@ if (dataDirectory === undefined || process.send === undefined) {
   throw new Error("benchmark-child requires PERF_DATA_DIR and an IPC channel");
 }
 
-const [{ createApplication }, { defaultApplicationPaths }] = await Promise.all([
-  import(
-    pathToFileURL(path.join(workspaceRoot, "apps/server/dist/app.js")).href
-  ),
-  import(
-    pathToFileURL(path.join(workspaceRoot, "apps/server/dist/main.js")).href
-  ),
-]);
+const appModule = (await import(
+  pathToFileURL(path.join(workspaceRoot, "apps/server/dist/app.js")).href
+)) as typeof import("../../apps/server/dist/app.js");
+const mainModule = (await import(
+  pathToFileURL(path.join(workspaceRoot, "apps/server/dist/main.js")).href
+)) as typeof import("../../apps/server/dist/main.js");
+const { createApplication } = appModule;
+const { defaultApplicationPaths } = mainModule;
 
 const [managementPort, artifactPort, metricsPort] = await freePorts(3);
 if (
@@ -49,38 +37,22 @@ if (
 ) {
   throw new Error("Could not allocate all benchmark ports");
 }
-const config = {
-  nodeEnvironment: "production",
-  managementHost: "127.0.0.1",
-  managementPort,
-  managementPublicUrl: `http://localhost:${managementPort}`,
-  artifactHost: "127.0.0.1",
-  artifactPort,
-  artifactPublicBaseUrl: `http://127.0.0.1:${artifactPort}`,
+const config = buildBenchmarkConfig({
   dataDirectory,
-  maxUploadBytes: 128 * 1_048_576,
-  maxExtractedBytes: 256 * 1_048_576,
-  maxFileBytes: 128 * 1_048_576,
-  maxArchiveEntries: 2_000,
-  maxPathBytes: 1_024,
-  maxPathDepth: 32,
-  defaultSiteRetentionDays: 14,
-  retentionSweepIntervalSeconds: 86_400,
-  auditRetentionDays: 90,
-  metricsEnabled: true,
+  managementPort,
+  artifactPort,
   metricsPort,
-  webDevelopmentServerUrl: "http://127.0.0.1:5173",
-};
+  metricsEnabled: true,
+});
 
 const fixedNow = process.env.PERF_FIXED_NOW ?? "2026-01-01T00:00:00.000Z";
-const application = (await createApplication(
+const application: Application = await createApplication(
   config,
   defaultApplicationPaths(),
   { clock: { now: () => new Date(fixedNow) } },
-)) as ApplicationShape;
+);
 const loopDelay = monitorEventLoopDelay({ resolution: 10 });
 let closing = false;
-const leakedHandles: FileHandle[] = [];
 
 try {
   if (process.env.PERF_RETENTION_ONLY !== "true") await application.start();
@@ -127,6 +99,7 @@ async function handleMessage(message: ParentMessage): Promise<void> {
           cpuUserMicroseconds: cpu.user,
           cpuSystemMicroseconds: cpu.system,
           rssBytes: memory.rss,
+          runPeakRssBytes: resourceUsageMaxRssBytes(),
           heapUsedBytes: memory.heapUsed,
           eventLoopDelayMeanMs: finiteDelay(loopDelay.mean / 1e6),
           eventLoopDelayP50Ms: finiteDelay(loopDelay.percentile(50) / 1e6),
@@ -145,15 +118,6 @@ async function handleMessage(message: ParentMessage): Promise<void> {
         type: "result",
         requestId: message.requestId,
         result: { rssBytes: memory.rss, heapUsedBytes: memory.heapUsed },
-      });
-      return;
-    }
-    case "leakFd": {
-      leakedHandles.push(await open("/dev/null", "r"));
-      process.send?.({
-        type: "result",
-        requestId: message.requestId,
-        result: { leaked: true },
       });
       return;
     }
@@ -182,6 +146,7 @@ async function handleMessage(message: ParentMessage): Promise<void> {
           cpuUserSeconds: sweepCpu.user / 1e6,
           cpuSystemSeconds: sweepCpu.system / 1e6,
           rssBytes: sweepMemory.rss,
+          runPeakRssBytes: resourceUsageMaxRssBytes(),
           heapUsedBytes: sweepMemory.heapUsed,
           eventLoopDelayMeanMs: finiteDelay(loopDelay.mean / 1e6),
           eventLoopDelayP50Ms: finiteDelay(loopDelay.percentile(50) / 1e6),

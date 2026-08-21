@@ -13,6 +13,44 @@ export type ProcessResourceSnapshot = {
   openFileDescriptors: Availability<number>;
 };
 
+export function resourceUsageMaxRssBytes(
+  usage: NodeJS.ResourceUsage = process.resourceUsage(),
+): number {
+  return usage.maxRSS * 1_024;
+}
+
+export function freshProcessPeakRssBytes(
+  sampledPeakBytes: number,
+  nativePeakBytes: number = resourceUsageMaxRssBytes(),
+): number {
+  return Math.max(
+    nonnegativeBytes(sampledPeakBytes),
+    nonnegativeBytes(nativePeakBytes),
+  );
+}
+
+export class SampledRssHighWater {
+  #peakBytes: number;
+
+  public constructor(initialBytes: number) {
+    this.#peakBytes = nonnegativeBytes(initialBytes);
+  }
+
+  public capture(currentBytes: number): void {
+    this.#peakBytes = Math.max(this.#peakBytes, nonnegativeBytes(currentBytes));
+  }
+
+  public value(): number {
+    return this.#peakBytes;
+  }
+}
+
+function nonnegativeBytes(value: number): number {
+  if (!Number.isFinite(value) || value < 0)
+    throw new Error("RSS bytes must be finite and nonnegative");
+  return value;
+}
+
 export interface PollerTimerAdapter {
   setInterval(callback: () => void, milliseconds: number): unknown;
   clearInterval(handle: unknown): void;

@@ -14,6 +14,8 @@ import { openDatabase } from "../../src/repositories/database.js";
 import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
 import { PublishingService } from "../../src/services/publishing-service.js";
 import { SiteRetentionService } from "../../src/services/site-retention-service.js";
+import { NOOP_AUDIT_ATTEMPT_OBSERVER } from "../../src/services/audit-attempt-observer.js";
+import { NOOP_METRICS } from "../../src/observability/metrics.js";
 import { FilesystemArtifactReader } from "../../src/storage/artifact-reader.js";
 import {
   type ArtifactStorage,
@@ -21,6 +23,7 @@ import {
   type PreparedDeployment,
   type UploadStream,
 } from "../../src/storage/artifact-storage.js";
+import { ObservedArtifactStorage } from "../../src/storage/observed-artifact-storage.js";
 
 const migrationsDirectory = fileURLToPath(
   new URL("../../../../migrations", import.meta.url),
@@ -39,7 +42,10 @@ describe("publishing compensation", () => {
 
     try {
       const repository = new SqliteSiteRepository(database);
-      const storage = new FilesystemArtifactStorage({ dataDirectory });
+      const storage = new ObservedArtifactStorage(
+        new FilesystemArtifactStorage({ dataDirectory }),
+        NOOP_METRICS,
+      );
       const reader = new FilesystemArtifactReader(dataDirectory);
       const siteId = "11111111-1111-4111-8111-111111111111";
       const versionOneId = "22222222-2222-4222-8222-222222222222";
@@ -49,6 +55,8 @@ describe("publishing compensation", () => {
         repository,
         storage,
         artifactPublicBaseUrl: "http://127.0.0.1:3001",
+        auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
+        metrics: NOOP_METRICS,
         idGenerator: {
           generate: () => {
             const id = generatedIds.shift();
@@ -147,6 +155,8 @@ describe("publishing compensation", () => {
         storage: new RemoveSiteFailureStorage(realStorage),
         artifactPublicBaseUrl: config.artifactPublicBaseUrl,
         logger: { warn: () => undefined },
+        auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
+        metrics: NOOP_METRICS,
       });
       const created = await service.createSite({
         name: "Delete reconciliation integration",
@@ -231,6 +241,8 @@ describe("publishing compensation", () => {
         mutationCoordinator: initialResources.mutationCoordinator,
         clock,
         logger: { warn: () => undefined, error: () => undefined },
+        auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
+        metrics: NOOP_METRICS,
       });
       const created = await initialResources.publishingService.createSite({
         name: "Retention purge reconciliation integration",

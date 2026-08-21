@@ -293,7 +293,7 @@ async function acquireRunLockDirectory(
 
 export function parseRunLockOwner(
   contents: string,
-): { format: "typed" | "legacy"; pid: number } | null {
+): { format: "typed"; pid: number } | null {
   try {
     const parsed = JSON.parse(contents) as { kind?: unknown; pid?: unknown };
     if (
@@ -304,12 +304,9 @@ export function parseRunLockOwner(
     )
       return { format: "typed", pid: parsed.pid };
   } catch {
-    // Version 1 initially stored only the PID. Keep stale-lock recovery safe.
+    return null;
   }
-  const legacy = Number.parseInt(contents, 10);
-  return Number.isInteger(legacy) && legacy > 0
-    ? { format: "legacy", pid: legacy }
-    : null;
+  return null;
 }
 
 function processIsAlive(pid: number): boolean {

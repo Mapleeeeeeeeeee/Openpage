@@ -14,7 +14,7 @@ import {
   AsyncOperationContextStore,
   type OperationContext,
 } from "../observability/operation-context.js";
-import { ApplicationMetrics } from "../observability/metrics.js";
+import { ApplicationMetrics, NOOP_METRICS } from "../observability/metrics.js";
 
 const SWEEP_RESULT: RetentionSweepResult = {
   expiredSites: 0,
@@ -68,14 +68,18 @@ describe("RetentionScheduler", () => {
     await scheduler.start();
     let exposition = await metrics.registry.metrics();
     expect(exposition).toContain("page_retention_last_run_timestamp_seconds 1");
-    expect(exposition).toContain("page_retention_last_success_timestamp_seconds 1");
+    expect(exposition).toContain(
+      "page_retention_last_success_timestamp_seconds 1",
+    );
     expect(exposition).toContain("page_retention_consecutive_failures 0");
     epochMilliseconds = 2_000;
     timer.fire();
     await periodicLogged.promise;
     exposition = await metrics.registry.metrics();
     expect(exposition).toContain("page_retention_last_run_timestamp_seconds 2");
-    expect(exposition).toContain("page_retention_last_success_timestamp_seconds 1");
+    expect(exposition).toContain(
+      "page_retention_last_success_timestamp_seconds 1",
+    );
     expect(exposition).toContain("page_retention_consecutive_failures 1");
 
     expect(seenBySweep).toHaveLength(2);
@@ -105,6 +109,7 @@ describe("RetentionScheduler", () => {
         },
       },
       intervalMilliseconds: 60_000,
+      metrics: NOOP_METRICS,
       operationContextStore: store,
       logger: {
         warn: () => undefined,
@@ -207,6 +212,7 @@ describe("RetentionScheduler", () => {
     const scheduler = new RetentionScheduler({
       retentionService: sweeper,
       intervalMilliseconds: 60_000,
+      metrics: NOOP_METRICS,
     });
     await scheduler.start();
     sweeper.queueFailure(error);
@@ -292,6 +298,7 @@ describe("RetentionScheduler", () => {
             retentionService: sweeper,
             intervalMilliseconds,
             timer,
+            metrics: NOOP_METRICS,
           }),
       ).toThrow(RangeError);
     },
@@ -315,6 +322,7 @@ function createContext() {
     intervalMilliseconds: 60_000,
     logger,
     timer,
+    metrics: NOOP_METRICS,
   });
   return { scheduler, sweeper, timer, errors };
 }

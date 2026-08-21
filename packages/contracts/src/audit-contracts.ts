@@ -111,15 +111,13 @@ export type AuditAttemptMetadataByAction = {
   "system_demo.updated": { siteId: string | null; isSystem: true };
 };
 
-type AuditResourceId<A extends AuditAction> = string | null;
-
 export type AuditSuccessInput = {
   [A in AuditAction]: AuditIdentity & {
     action: A;
     outcome: "succeeded";
     errorCode: null;
     resourceType: "site";
-    resourceId: Exclude<AuditResourceId<A>, null>;
+    resourceId: string;
     metadata: AuditSuccessMetadataByAction[A];
   };
 }[AuditAction];
@@ -132,7 +130,7 @@ export type AuditAttemptInput = {
           outcome: "rejected";
           errorCode: ErrorCode;
           resourceType: "site";
-          resourceId: AuditResourceId<A>;
+          resourceId: string | null;
           metadata: AuditAttemptMetadataByAction[A];
         }
       | {
@@ -140,11 +138,32 @@ export type AuditAttemptInput = {
           outcome: "failed";
           errorCode: ErrorCode;
           resourceType: "site";
-          resourceId: AuditResourceId<A>;
+          resourceId: string | null;
           metadata: AuditAttemptMetadataByAction[A];
         }
     );
 }[AuditAction];
+
+export type AuditAttemptIntent = {
+  [A in AuditAction]: AuditIdentity & {
+    action: A;
+    resourceType: "site";
+    resourceId: string | null;
+    metadata: AuditAttemptMetadataByAction[A];
+  };
+}[AuditAction];
+
+export type AuditAttemptResult = {
+  outcome: "rejected" | "failed";
+  errorCode: ErrorCode;
+};
+
+export function createAuditAttemptInput(
+  intent: AuditAttemptIntent,
+  result: AuditAttemptResult,
+): AuditAttemptInput {
+  return auditAttemptInputSchema.parse({ ...intent, ...result });
+}
 
 export type AuditInput = AuditSuccessInput | AuditAttemptInput;
 

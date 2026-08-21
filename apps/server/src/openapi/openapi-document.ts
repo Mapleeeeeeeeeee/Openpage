@@ -46,6 +46,17 @@ export async function buildOpenApiDocument(): Promise<OpenApiDocument> {
         restore: unavailableDuringSchemaDiscovery,
       },
       auditQueryService: { list: unavailableDuringSchemaDiscovery },
+      requestObserver: {
+        register() {},
+        noteError() {},
+        writeFailure() {},
+        contextFor() {
+          return null;
+        },
+        observeArtifactBody() {},
+        observeBadUrl() {},
+      },
+      auditAttemptObserver: { recordOnce() {} },
       healthCheck: unavailableDuringSchemaDiscovery,
       maxUploadBytes: 1,
     });

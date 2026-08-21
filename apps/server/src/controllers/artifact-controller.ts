@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 
 import fastify, {
@@ -23,7 +22,7 @@ type ArtifactRequest = FastifyRequest<{
 
 export type ArtifactControllerDependencies = {
   artifactAccessService: Pick<ArtifactAccessService, "resolve">;
-  requestObserver?: RequestObserver;
+  requestObserver: RequestObserver;
 };
 
 const ARTIFACT_SECURITY_HEADERS = {
@@ -67,7 +66,9 @@ export function registerArtifactRoutes(
   });
 }
 
-export function artifactOperationForRequest(request: FastifyRequest): ArtifactHttpOperation {
+export function artifactOperationForRequest(
+  request: FastifyRequest,
+): ArtifactHttpOperation {
   const route = request.routeOptions.url;
   if (route === "/robots.txt") return "getRobotsPolicy";
   if (route === "/s/:slug") return "redirectArtifactRoot";
@@ -87,19 +88,19 @@ export function buildArtifactServer(
       ...options.routerOptions,
       onBadUrl: (_path, _request, response) => {
         setRawNoIndexHeader(response);
-        response.setHeader("X-Request-Id", randomUUID());
+        dependencies.requestObserver.observeBadUrl(_request, response);
         response.statusCode = 400;
         response.end();
       },
     },
   });
-  dependencies.requestObserver?.register(server);
+  dependencies.requestObserver.register(server);
   server.addHook("onRequest", async (request, reply) => {
     reply.header("x-request-id", String(request.id));
     setNoIndexHeader(reply);
   });
   server.setErrorHandler(async (error: unknown, request, reply) => {
-    dependencies.requestObserver?.noteError(request, {
+    dependencies.requestObserver.noteError(request, {
       error,
       errorCode: "INTERNAL_ERROR",
       statusCode: 500,
@@ -181,7 +182,7 @@ async function serveArtifact(
     await reply.send();
     return;
   }
-  dependencies.requestObserver?.observeArtifactBody(request, reply.raw);
+  dependencies.requestObserver.observeArtifactBody(request, reply.raw);
   await reply.send(artifact.openStream());
 }
 

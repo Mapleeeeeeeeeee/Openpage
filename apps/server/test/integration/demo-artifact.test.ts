@@ -11,9 +11,18 @@ import {
   defaultDemoSourceDirectory,
   defaultDemoZipPath,
 } from "../../../../scripts/build-demo-zip.ts";
-import { createApplicationResources, type ApplicationResources } from "../../src/app.js";
+import {
+  createApplicationResources,
+  type ApplicationResources,
+} from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
-import { buildArtifactServer } from "../../src/controllers/artifact-controller.js";
+import {
+  artifactOperationForRequest,
+  buildArtifactServer,
+} from "../../src/controllers/artifact-controller.js";
+import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
+import { NOOP_METRICS } from "../../src/observability/metrics.js";
+import { createRequestObserver } from "../../src/observability/request-observer.js";
 import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
 import { FilesystemArtifactReader } from "../../src/storage/artifact-reader.js";
 
@@ -30,7 +39,11 @@ type ExpectedArtifact = {
 };
 
 const expectedArtifacts: ExpectedArtifact[] = [
-  { route: "/s/demo/", sourcePath: "index.html", contentType: "text/html; charset=utf-8" },
+  {
+    route: "/s/demo/",
+    sourcePath: "index.html",
+    contentType: "text/html; charset=utf-8",
+  },
   {
     route: "/s/demo/assets/shared.css",
     sourcePath: "assets/shared.css",
@@ -140,7 +153,9 @@ describe("committed Demo artifact", () => {
       },
       rootDirectory,
     );
-    const resources = await createApplicationResources(config, { migrationsDirectory });
+    const resources = await createApplicationResources(config, {
+      migrationsDirectory,
+    });
     openResources.add(resources);
     const site = await resources.publishingService.createSite({
       name: "功能 Demo",
@@ -151,7 +166,10 @@ describe("committed Demo artifact", () => {
       },
     });
     expect(site.artifactUrl).toBe("http://127.0.0.1:3001/s/demo/");
-    expect(site.deployments[0]).toMatchObject({ fileCount: 14, sourceKind: "zip" });
+    expect(site.deployments[0]).toMatchObject({
+      fileCount: 14,
+      sourceKind: "zip",
+    });
 
     const artifactServer = buildArtifactServer({
       artifactAccessService: new ArtifactAccessService({
@@ -159,23 +177,38 @@ describe("committed Demo artifact", () => {
         artifactReader: new FilesystemArtifactReader(dataDirectory),
         clock: { now: () => new Date("2026-08-16T00:00:00.000Z") },
       }),
+      requestObserver: createRequestObserver({
+        logger: { write() {} },
+        contextStore: new AsyncOperationContextStore(),
+        operationForRequest: artifactOperationForRequest,
+        roots: { appRoot: process.cwd() },
+        plane: "artifact",
+        metrics: NOOP_METRICS,
+      }),
     });
     const address = await artifactServer.listen({ host: "127.0.0.1", port: 0 });
     try {
       for (const expected of expectedArtifacts) {
         const response = await fetch(`${address}${expected.route}`);
         expect(response.status, expected.route).toBe(200);
-        expect(response.headers.get("content-type"), expected.route).toBe(expected.contentType);
-        expect(Buffer.from(await response.arrayBuffer()), expected.route).toEqual(
-          await readFile(path.join(defaultDemoSourceDirectory, expected.sourcePath)),
+        expect(response.headers.get("content-type"), expected.route).toBe(
+          expected.contentType,
+        );
+        expect(
+          Buffer.from(await response.arrayBuffer()),
+          expected.route,
+        ).toEqual(
+          await readFile(
+            path.join(defaultDemoSourceDirectory, expected.sourcePath),
+          ),
         );
       }
     } finally {
       artifactServer.server.closeAllConnections();
       await artifactServer.close();
     }
-  // Level-9 ZIP rebuild plus 14 real-listener requests can exceed 15 seconds
-  // when V8 coverage instrumentation runs the full server suite concurrently.
+    // Level-9 ZIP rebuild plus 14 real-listener requests can exceed 15 seconds
+    // when V8 coverage instrumentation runs the full server suite concurrently.
   }, 30_000);
 });
 
@@ -203,7 +236,8 @@ describe("local reference discovery", () => {
       expected: ["/s/demo/assets/images/hero.png"],
     },
     {
-      description: "finds literal and constant fetches plus static and dynamic imports",
+      description:
+        "finds literal and constant fetches plus static and dynamic imports",
       artifact: { route: "/s/demo/assets/app.js", sourcePath: "assets/app.js" },
       source: [
         'const metricsUrl = "../data/metrics.json";',
@@ -256,7 +290,8 @@ function discoverLocalRoutes(
         .filter(isLocalReference)
         .map(
           (reference) =>
-            new URL(reference, `http://artifact.test${artifact.route}`).pathname,
+            new URL(reference, `http://artifact.test${artifact.route}`)
+              .pathname,
         ),
     ),
   ].sort();

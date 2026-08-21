@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { performance } from "node:perf_hooks";
 
 import {
   auditAttemptInputSchema,
@@ -19,13 +18,9 @@ import {
   NOOP_METRICS,
   type MetricsObserver,
 } from "../observability/metrics.js";
+import { runObservedImmediateTransaction } from "./observed-transaction.js";
 
 export const AUDIT_SNAPSHOT_LEASE_MS = 10 * 60 * 1_000;
-const observedAuditInsertFailures = new WeakSet<object>();
-
-export function auditInsertFailureWasObserved(error: unknown): boolean {
-  return typeof error === "object" && error !== null && observedAuditInsertFailures.has(error);
-}
 
 export type AuditCursorV1 = {
   v: 1;
@@ -58,6 +53,26 @@ export interface AuditWriter {
   insertSuccess(input: AuditSuccessInput): void;
   insertAttempt(input: AuditAttemptInput): void;
 }
+
+export interface AuditWriteObserver {
+  auditWriteFailed(input: { audit: AuditInput; error: unknown }): void;
+}
+
+export class ObservedAuditWriteError extends Error {
+  public constructor(readonly originalError: unknown) {
+    super(
+      originalError instanceof Error
+        ? originalError.message
+        : "Audit persistence failed",
+      { cause: originalError },
+    );
+    this.name = "ObservedAuditWriteError";
+  }
+}
+
+const NOOP_AUDIT_WRITE_OBSERVER: AuditWriteObserver = {
+  auditWriteFailed() {},
+};
 
 type AuditRow = {
   id: string;
@@ -92,13 +107,18 @@ export class SqliteAuditRepository implements AuditWriter {
   readonly #database: Database.Database;
   readonly #insertStatement: Database.Statement;
   readonly #metrics: MetricsObserver;
+  readonly #writeObserver: AuditWriteObserver;
+  readonly #upperStatements = new Map<number, Database.Statement>();
+  readonly #pageStatements = new Map<number, Database.Statement>();
 
   public constructor(
     database: Database.Database,
     metrics: MetricsObserver = NOOP_METRICS,
+    writeObserver: AuditWriteObserver = NOOP_AUDIT_WRITE_OBSERVER,
   ) {
     this.#database = database;
     this.#metrics = metrics;
+    this.#writeObserver = writeObserver;
     this.#insertStatement = database.prepare(`
       INSERT INTO audit_events (
         id, occurred_at, request_id, correlation_id, actor_type, actor_id,
@@ -146,7 +166,7 @@ export class SqliteAuditRepository implements AuditWriter {
         expires_at: now + AUDIT_SNAPSHOT_LEASE_MS,
         upper_occurred_at: upper?.occurredAt ?? null,
         upper_id: upper?.id ?? null,
-        upper_rowid: upper === null ? null : this.#findUpperRowid(input),
+        upper_rowid: upper?.rowid ?? null,
         after_occurred_at: null,
         after_id: null,
         filter_since: input.since,
@@ -336,89 +356,41 @@ export class SqliteAuditRepository implements AuditWriter {
         operation: input.action,
         outcome: input.outcome === "rejected" ? "rejected" : "failed",
       });
-      if (typeof error === "object" && error !== null) {
-        observedAuditInsertFailures.add(error);
-      }
-      throw error;
+      this.#writeObserver.auditWriteFailed({ audit: input, error });
+      throw new ObservedAuditWriteError(error);
     }
   }
 
-  #immediate<T>(operation: import("../observability/metrics.js").SqliteOperation, work: () => T): T {
-    const startedAt = performance.now();
-    try {
-      const result = this.#database.transaction(work).immediate();
-      this.#metrics.sqliteTransactionCompleted({
-        operation,
-        outcome: "succeeded",
-        durationSeconds: (performance.now() - startedAt) / 1_000,
-        busy: false,
-      });
-      return result;
-    } catch (error: unknown) {
-      const busy =
-        error instanceof Error &&
-        "code" in error &&
-        ((error as Error & { code?: unknown }).code === "SQLITE_BUSY" ||
-          (error as Error & { code?: unknown }).code === "SQLITE_LOCKED");
-      this.#metrics.sqliteTransactionCompleted({
-        operation,
-        outcome: "failed",
-        durationSeconds: (performance.now() - startedAt) / 1_000,
-        busy,
-      });
-      throw error;
-    }
+  #immediate<T>(
+    operation: import("../observability/metrics.js").SqliteOperation,
+    work: () => T,
+  ): T {
+    return runObservedImmediateTransaction({
+      database: this.#database,
+      metrics: this.#metrics,
+      operation,
+      work,
+    });
   }
 
   #findUpper(
     input: Omit<AuditListFilter, "cursor">,
-  ): { occurredAt: number; id: string } | null {
-    const row = this.#database
-      .prepare(
-        `
-      SELECT occurred_at, id FROM audit_events
-      WHERE (? IS NULL OR occurred_at >= ?) AND (? IS NULL OR action = ?)
-        AND (? IS NULL OR resource_id = ?) AND (? IS NULL OR outcome = ?)
-      ORDER BY occurred_at DESC, id DESC LIMIT 1
-    `,
-      )
-      .get(
-        input.since,
-        input.since,
-        input.action,
-        input.action,
-        input.resourceId,
-        input.resourceId,
-        input.outcome,
-        input.outcome,
-      ) as { occurred_at: number; id: string } | undefined;
+  ): { occurredAt: number; id: string; rowid: number } | null {
+    const query = buildAuditUpperQuery(input);
+    let statement = this.#upperStatements.get(query.cacheKey);
+    if (statement === undefined) {
+      statement = this.#database.prepare(query.sql);
+      this.#upperStatements.set(query.cacheKey, statement);
+    }
+    const row = statement.get(...query.parameters) as
+      { occurred_at: number; id: string; upper_rowid: number } | undefined;
     return row === undefined
       ? null
-      : { occurredAt: row.occurred_at, id: row.id };
-  }
-
-  #findUpperRowid(input: Omit<AuditListFilter, "cursor">): number {
-    const row = this.#database
-      .prepare(
-        `
-      SELECT MAX(rowid) AS rowid FROM audit_events
-      WHERE (? IS NULL OR occurred_at >= ?) AND (? IS NULL OR action = ?)
-        AND (? IS NULL OR resource_id = ?) AND (? IS NULL OR outcome = ?)
-    `,
-      )
-      .get(
-        input.since,
-        input.since,
-        input.action,
-        input.action,
-        input.resourceId,
-        input.resourceId,
-        input.outcome,
-        input.outcome,
-      ) as { rowid: number | null };
-    if (row.rowid === null)
-      throw new Error("Audit snapshot upper row is missing");
-    return row.rowid;
+      : {
+          occurredAt: row.occurred_at,
+          id: row.id,
+          rowid: row.upper_rowid,
+        };
   }
 
   #readPage(
@@ -432,37 +404,32 @@ export class SqliteAuditRepository implements AuditWriter {
     ) {
       return { events: [], nextCursor: null };
     }
-    const rows = this.#database
-      .prepare(
-        `
+    const filter = auditFilterFromLease(lease);
+    const key = auditFilterKey(filter);
+    let statement = this.#pageStatements.get(key);
+    if (statement === undefined) {
+      statement = this.#database.prepare(`
       SELECT * FROM audit_events
-      WHERE (? IS NULL OR occurred_at >= ?) AND (? IS NULL OR action = ?)
-        AND (? IS NULL OR resource_id = ?) AND (? IS NULL OR outcome = ?)
+      WHERE ${auditFilterWhereClauseForKey(key)}
         AND (occurred_at < ? OR (occurred_at = ? AND id <= ?))
         AND rowid <= ?
         AND (? IS NULL OR occurred_at < ? OR (occurred_at = ? AND id < ?))
       ORDER BY occurred_at DESC, id DESC LIMIT ?
-    `,
-      )
-      .all(
-        lease.filter_since,
-        lease.filter_since,
-        lease.filter_action,
-        lease.filter_action,
-        lease.filter_resource_id,
-        lease.filter_resource_id,
-        lease.filter_outcome,
-        lease.filter_outcome,
-        lease.upper_occurred_at,
-        lease.upper_occurred_at,
-        lease.upper_id,
-        lease.upper_rowid,
-        after?.occurredAt ?? null,
-        after?.occurredAt ?? null,
-        after?.occurredAt ?? null,
-        after?.id ?? null,
-        lease.filter_limit + 1,
-      ) as AuditRow[];
+    `);
+      this.#pageStatements.set(key, statement);
+    }
+    const rows = statement.all(
+      ...auditFilterValues(filter, key),
+      lease.upper_occurred_at,
+      lease.upper_occurred_at,
+      lease.upper_id,
+      lease.upper_rowid,
+      after?.occurredAt ?? null,
+      after?.occurredAt ?? null,
+      after?.occurredAt ?? null,
+      after?.id ?? null,
+      lease.filter_limit + 1,
+    ) as AuditRow[];
     const pageRows = rows.slice(0, lease.filter_limit);
     const last = pageRows.at(-1);
     return {
@@ -563,5 +530,82 @@ function mapAuditRow(row: AuditRow): AuditEvent {
       string,
       string | number | boolean | null
     >,
+  };
+}
+
+const FILTER_SINCE = 1;
+const FILTER_ACTION = 2;
+const FILTER_RESOURCE = 4;
+const FILTER_OUTCOME = 8;
+
+type AuditPredicateFilter = Pick<
+  AuditListFilter,
+  "since" | "action" | "resourceId" | "outcome"
+>;
+
+function auditFilterKey(input: AuditPredicateFilter): number {
+  return (
+    (input.since === null ? 0 : FILTER_SINCE) |
+    (input.action === null ? 0 : FILTER_ACTION) |
+    (input.resourceId === null ? 0 : FILTER_RESOURCE) |
+    (input.outcome === null ? 0 : FILTER_OUTCOME)
+  );
+}
+
+export function buildAuditUpperQuery(input: AuditPredicateFilter): Readonly<{
+  cacheKey: number;
+  sql: string;
+  parameters: readonly (number | string)[];
+}> {
+  const cacheKey = auditFilterKey(input);
+  const where = auditFilterWhereClauseForKey(cacheKey);
+  const values = auditFilterValues(input, cacheKey);
+  return {
+    cacheKey,
+    sql: `
+      SELECT occurred_at, id,
+        (SELECT MAX(rowid) FROM audit_events) AS upper_rowid
+      FROM audit_events
+      WHERE ${where}
+      ORDER BY occurred_at DESC, id DESC LIMIT 1
+    `,
+    parameters: values,
+  };
+}
+
+function auditFilterWhereClauseForKey(key: number): string {
+  const predicates: string[] = [];
+  if ((key & FILTER_SINCE) !== 0) predicates.push("occurred_at >= ?");
+  if ((key & FILTER_ACTION) !== 0) predicates.push("action = ?");
+  if ((key & FILTER_RESOURCE) !== 0) predicates.push("resource_id = ?");
+  if ((key & FILTER_OUTCOME) !== 0) predicates.push("outcome = ?");
+  return predicates.length === 0 ? "1 = 1" : predicates.join(" AND ");
+}
+
+function auditFilterValues(
+  input: AuditPredicateFilter,
+  key: number,
+): Array<number | string> {
+  const values: Array<number | string> = [];
+  if ((key & FILTER_SINCE) !== 0 && input.since !== null)
+    values.push(input.since);
+  if ((key & FILTER_ACTION) !== 0 && input.action !== null)
+    values.push(input.action);
+  if ((key & FILTER_RESOURCE) !== 0 && input.resourceId !== null)
+    values.push(input.resourceId);
+  if ((key & FILTER_OUTCOME) !== 0 && input.outcome !== null)
+    values.push(input.outcome);
+  return values;
+}
+
+function auditFilterFromLease(
+  lease: LeaseRow,
+): Omit<AuditListFilter, "cursor"> {
+  return {
+    since: lease.filter_since,
+    action: lease.filter_action,
+    resourceId: lease.filter_resource_id,
+    outcome: lease.filter_outcome,
+    limit: lease.filter_limit,
   };
 }

@@ -18,6 +18,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  DiskHighWaterObserver,
   PerformanceCleanupError,
   PerformanceProcessHarness,
   verifyPerformanceRootOwnership,
@@ -26,6 +27,11 @@ import { QUICK_PROFILE } from "../performance/profiles.ts";
 import { runProfileWorkloads } from "../performance/workloads.ts";
 import { assertNoFdLeak } from "../performance/workloads.ts";
 import { acquireRunLock, runPerformance } from "../performance/run.ts";
+import {
+  freshProcessPeakRssBytes,
+  resourceUsageMaxRssBytes,
+  SampledRssHighWater,
+} from "../performance/resource-sampler.ts";
 
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -78,6 +84,7 @@ test(
       const after = await harness.sample();
       assert.ok(after.cpuUserMicroseconds >= before.cpuUserMicroseconds);
       assert.ok(after.rssBytes > 0);
+      assert.ok(after.runPeakRssBytes >= after.rssBytes);
       const external = await harness.sampleExternalResources();
       if (process.platform === "linux" || process.platform === "darwin") {
         assert.equal(external.openFileDescriptors.available, true);
@@ -159,18 +166,15 @@ test(
         sentinelBytes += chunk.byteLength;
       assert.equal(sentinelBytes, 1_048_576);
 
-      const fdBefore = (await harness.sampleExternalResources())
-        .openFileDescriptors;
-      await harness.leakFileDescriptorForTest();
-      const fdAfter = (await harness.sampleExternalResources())
-        .openFileDescriptors;
-      if (fdBefore.available && fdAfter.available) {
-        assert.equal(fdAfter.value, fdBefore.value + 1);
-        assert.throws(
-          () => assertNoFdLeak(fdBefore, fdAfter, "leak-fixture"),
-          /File descriptor leak/u,
-        );
-      }
+      assert.throws(
+        () =>
+          assertNoFdLeak(
+            { available: true, value: 10 },
+            { available: true, value: 11 },
+            "leak-fixture",
+          ),
+        /File descriptor leak/u,
+      );
     } finally {
       const cleanup = await harness.close();
       assert.deepEqual(cleanup, {
@@ -215,7 +219,11 @@ test("run lock rejects a parallel benchmark and becomes reusable after release",
       assert.equal(await readFile(lockPath, "utf8"), foreign);
       await rm(lockPath);
     }
-    await writeFile(lockPath, "2147483647\n", { flag: "wx" });
+    await writeFile(
+      lockPath,
+      `${JSON.stringify({ kind: "page-performance-lock-v1", pid: 2147483647 })}\n`,
+      { flag: "wx" },
+    );
     const second = await acquireRunLock(root);
     await second.release();
   } finally {
@@ -442,14 +450,22 @@ test(
   "sample removal failure is preserved once while close safely removes the known outer root",
   { timeout: 30_000 },
   async () => {
-    const harness = await PerformanceProcessHarness.start(workspaceRoot);
+    let failed = false;
+    const harness = await PerformanceProcessHarness.start(workspaceRoot, {
+      async removeSampleDirectory(sampleDirectory) {
+        if (!failed) {
+          failed = true;
+          throw new Error("Injected retention sample removal failure");
+        }
+        await rm(sampleDirectory, { recursive: true, force: true });
+      },
+    });
     const templateDirectory = path.join(harness.tempRoot, "failure-template");
     await harness.createRetentionTemplate({
       siteCount: 100,
       targetDirectory: templateDirectory,
       now: "2026-01-01T00:00:00.000Z",
     });
-    harness.failNextSampleRemovalForTest();
     const sampleError = await harness
       .runFreshRetentionSample({
         templateDirectory,
@@ -476,6 +492,107 @@ test(
     await assert.rejects(stat(harness.tempRoot), { code: "ENOENT" });
   },
 );
+
+test("disk observer retains a transient component peak after staging is removed", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "page-disk-peak-test-"));
+  const databaseDirectory = path.join(root, "db");
+  const temporary = path.join(root, "tmp");
+  const artifacts = path.join(root, "artifacts");
+  await Promise.all([
+    mkdir(databaseDirectory),
+    mkdir(temporary),
+    mkdir(artifacts),
+  ]);
+  const database = path.join(databaseDirectory, "app.sqlite");
+  const wal = `${database}-wal`;
+  const staging = path.join(temporary, "deploy-staging");
+  const artifact = path.join(artifacts, "published.html");
+  await writeFile(database, Buffer.alloc(128));
+  const sizeOrZero = async (filePath: string) =>
+    await stat(filePath).then(
+      (value) => value.size,
+      () => 0,
+    );
+  const snapshot = async () => {
+    const [databaseBytes, walBytes, artifactBytes, temporaryBytes] =
+      await Promise.all([
+        sizeOrZero(database),
+        sizeOrZero(wal),
+        sizeOrZero(artifact),
+        sizeOrZero(staging),
+      ]);
+    return {
+      database: databaseBytes,
+      wal: walBytes,
+      shm: 0,
+      artifacts: artifactBytes,
+      temporary: temporaryBytes,
+      total: databaseBytes + walBytes + artifactBytes + temporaryBytes,
+    };
+  };
+  try {
+    const observer = new DiskHighWaterObserver(snapshot, await snapshot(), 500);
+    observer.start();
+    await Promise.all([
+      writeFile(wal, Buffer.alloc(1_024)),
+      writeFile(staging, Buffer.alloc(4_096)),
+    ]);
+    await waitForCondition(
+      () =>
+        observer.peak().wal === 1_024 && observer.peak().temporary === 4_096,
+      2_000,
+    );
+    await Promise.all([rm(wal), rm(staging)]);
+    await writeFile(artifact, Buffer.alloc(2_048));
+    const peak = await observer.stop();
+    assert.deepEqual(await snapshot(), {
+      database: 128,
+      wal: 0,
+      shm: 0,
+      artifacts: 2_048,
+      temporary: 0,
+      total: 2_176,
+    });
+    assert.equal(peak.database, 128);
+    assert.equal(peak.wal, 1_024);
+    assert.equal(peak.artifacts, 2_048);
+    assert.equal(peak.temporary, 4_096);
+    assert.equal(peak.total, 7_296);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("native max RSS is normalized to bytes while workload sampling may decrease", () => {
+  assert.equal(
+    resourceUsageMaxRssBytes({ maxRSS: 12 } as NodeJS.ResourceUsage),
+    12_288,
+  );
+  assert.equal(freshProcessPeakRssBytes(120, 200), 200);
+  const firstWorkload = new SampledRssHighWater(180);
+  firstWorkload.capture(200);
+  firstWorkload.capture(160);
+  const laterWorkload = new SampledRssHighWater(110);
+  laterWorkload.capture(120);
+  laterWorkload.capture(100);
+  const runWideNativePeak = 200;
+  assert.equal(firstWorkload.value(), 200);
+  assert.equal(laterWorkload.value(), 120);
+  assert.ok(laterWorkload.value() < firstWorkload.value());
+  assert.ok(runWideNativePeak > laterWorkload.value());
+});
+
+async function waitForCondition(
+  condition: () => boolean,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() >= deadline)
+      throw new Error("Timed out waiting for resource observation");
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+}
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");

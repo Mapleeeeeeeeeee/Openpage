@@ -1,6 +1,8 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import type { Application } from "../../apps/server/dist/app.js";
+import { buildBenchmarkConfig } from "./benchmark-config.ts";
 import { seedRetentionTemplate } from "./retention-template.ts";
 
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -16,38 +18,24 @@ if (
   throw new Error("Retention template child configuration is invalid");
 }
 
-const [{ createApplication }, { defaultApplicationPaths }] = await Promise.all([
-  import(
-    pathToFileURL(path.join(workspaceRoot, "apps/server/dist/app.js")).href
-  ),
-  import(
-    pathToFileURL(path.join(workspaceRoot, "apps/server/dist/main.js")).href
-  ),
-]);
+const appModule = (await import(
+  pathToFileURL(path.join(workspaceRoot, "apps/server/dist/app.js")).href
+)) as typeof import("../../apps/server/dist/app.js");
+const mainModule = (await import(
+  pathToFileURL(path.join(workspaceRoot, "apps/server/dist/main.js")).href
+)) as typeof import("../../apps/server/dist/main.js");
+const { createApplication } = appModule;
+const { defaultApplicationPaths } = mainModule;
 const clock = { now: () => new Date(fixedNow) };
-const application = await createApplication(
-  {
-    nodeEnvironment: "production",
-    managementHost: "127.0.0.1",
-    managementPort: 41_001,
-    managementPublicUrl: "http://localhost:41001",
-    artifactHost: "127.0.0.1",
-    artifactPort: 41_002,
-    artifactPublicBaseUrl: "http://127.0.0.1:41002",
+const application: Application = await createApplication(
+  buildBenchmarkConfig({
     dataDirectory,
-    maxUploadBytes: 128 * 1_048_576,
-    maxExtractedBytes: 256 * 1_048_576,
-    maxFileBytes: 128 * 1_048_576,
-    maxArchiveEntries: 20_000,
-    maxPathBytes: 1_024,
-    maxPathDepth: 32,
-    defaultSiteRetentionDays: 14,
-    retentionSweepIntervalSeconds: 86_400,
-    auditRetentionDays: 90,
-    metricsEnabled: false,
+    managementPort: 41_001,
+    artifactPort: 41_002,
     metricsPort: 41_003,
-    webDevelopmentServerUrl: "http://127.0.0.1:5173",
-  },
+    metricsEnabled: false,
+    maxArchiveEntries: 20_000,
+  }),
   defaultApplicationPaths(),
   { clock },
 );

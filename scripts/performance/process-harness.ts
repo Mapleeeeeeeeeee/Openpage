@@ -12,9 +12,9 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
+  freshProcessPeakRssBytes,
   readProcessResources,
   recursiveSize,
   SingleFlightPoller,
@@ -26,6 +26,7 @@ export type ChildTelemetry = {
   cpuUserMicroseconds: number;
   cpuSystemMicroseconds: number;
   rssBytes: number;
+  runPeakRssBytes: number;
   heapUsedBytes: number;
   eventLoopDelayMeanMs: number;
   eventLoopDelayP50Ms: number;
@@ -94,6 +95,47 @@ export type DiskSnapshot = {
   total: number;
 };
 
+export class DiskHighWaterObserver {
+  readonly #readSnapshot: () => Promise<DiskSnapshot>;
+  readonly #poller: SingleFlightPoller;
+  #peak: DiskSnapshot;
+
+  public constructor(
+    readSnapshot: () => Promise<DiskSnapshot>,
+    initial: DiskSnapshot,
+    intervalMs = 1_000,
+  ) {
+    this.#readSnapshot = readSnapshot;
+    this.#peak = initial;
+    this.#poller = new SingleFlightPoller(
+      async () => this.#capture(),
+      intervalMs,
+    );
+  }
+
+  public start(): void {
+    this.#poller.start();
+  }
+
+  public async pollNow(): Promise<void> {
+    await this.#poller.pollNow();
+  }
+
+  public async stop(): Promise<DiskSnapshot> {
+    await this.#poller.stop();
+    await this.#capture();
+    return this.peak();
+  }
+
+  public peak(): DiskSnapshot {
+    return { ...this.#peak };
+  }
+
+  async #capture(): Promise<void> {
+    this.#peak = maxDiskSnapshot(this.#peak, await this.#readSnapshot());
+  }
+}
+
 export class PerformanceCleanupError extends AggregateError {
   public constructor(errors: readonly unknown[]) {
     super(errors, "Performance harness cleanup failed");
@@ -106,6 +148,16 @@ export type PerformanceRootIdentity = {
   device: number;
   inode: number;
   token: string;
+};
+
+export type PerformanceHarnessAdapters = {
+  removeSampleDirectory(sampleDirectory: string): Promise<void>;
+};
+
+const defaultHarnessAdapters: PerformanceHarnessAdapters = {
+  async removeSampleDirectory(sampleDirectory) {
+    await rm(sampleDirectory, { recursive: true, force: true });
+  },
 };
 
 export async function verifyPerformanceRootOwnership(
@@ -151,6 +203,7 @@ export class PerformanceProcessHarness {
   readonly child: ChildProcess;
   readonly installedCli: InstalledCli;
   readonly #rootIdentity: PerformanceRootIdentity;
+  readonly #adapters: PerformanceHarnessAdapters;
   #pending = new Map<
     string,
     {
@@ -164,7 +217,6 @@ export class PerformanceProcessHarness {
   #activeSamples = new Set<Promise<void>>();
   #terminationPromises = new Map<ChildProcess, Promise<void>>();
   #sampleCleanupErrors: unknown[] = [];
-  #failNextSampleRemoval = false;
   #closed = false;
   #closePromise: Promise<HarnessCleanup> | null = null;
   #ownedPaths = new Set<string>();
@@ -179,6 +231,7 @@ export class PerformanceProcessHarness {
     child: ChildProcess;
     installedCli: InstalledCli;
     rootIdentity: PerformanceRootIdentity;
+    adapters: PerformanceHarnessAdapters;
   }) {
     this.workspaceRoot = input.workspaceRoot;
     this.tempRoot = input.tempRoot;
@@ -189,6 +242,7 @@ export class PerformanceProcessHarness {
     this.child = input.child;
     this.installedCli = input.installedCli;
     this.#rootIdentity = input.rootIdentity;
+    this.#adapters = input.adapters;
     this.#ownedPaths.add(input.dataDirectory);
     this.#ownedPaths.add(
       path.join(input.tempRoot, ".performance-harness-owner.json"),
@@ -213,6 +267,7 @@ export class PerformanceProcessHarness {
 
   public static async start(
     workspaceRoot: string,
+    adapters: PerformanceHarnessAdapters = defaultHarnessAdapters,
   ): Promise<PerformanceProcessHarness> {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "page-performance-"));
     const ownerToken = randomUUID();
@@ -256,6 +311,7 @@ export class PerformanceProcessHarness {
         child,
         installedCli,
         rootIdentity,
+        adapters,
       });
     } catch (error: unknown) {
       await terminateAndReap(child);
@@ -276,14 +332,6 @@ export class PerformanceProcessHarness {
       rssBytes: number;
       heapUsedBytes: number;
     };
-  }
-
-  public async leakFileDescriptorForTest(): Promise<void> {
-    await this.#request("leakFd", {});
-  }
-
-  public failNextSampleRemovalForTest(): void {
-    this.#failNextSampleRemoval = true;
   }
 
   #terminate(child: ChildProcess): Promise<void> {
@@ -381,6 +429,7 @@ export class PerformanceProcessHarness {
     this.#activeSamples.add(lifecycle);
     let child: ChildProcess | null = null;
     let sampler: SingleFlightPoller | null = null;
+    let diskObserver: DiskHighWaterObserver | null = null;
     let operationError: unknown;
     try {
       await cp(input.templateDirectory, sampleDirectory, { recursive: true });
@@ -414,6 +463,10 @@ export class PerformanceProcessHarness {
       let peakRssBytes = resourceBefore.rssBytes.available
         ? resourceBefore.rssBytes.value
         : 0;
+      diskObserver = new DiskHighWaterObserver(
+        async () => diskSnapshotFor(sampleDirectory),
+        diskBefore,
+      );
       sampler = new SingleFlightPoller(async () => {
         if (child?.pid === undefined) return;
         const resource = await readProcessResources(child.pid);
@@ -421,6 +474,7 @@ export class PerformanceProcessHarness {
           peakRssBytes = Math.max(peakRssBytes, resource.rssBytes.value);
       }, 500);
       sampler.start();
+      diskObserver.start();
       input.onSamplerStarted?.(child.pid);
       const result = await requestChild<
         Omit<
@@ -432,7 +486,7 @@ export class PerformanceProcessHarness {
           | "diskPeak"
           | "diskAfter"
           | "peakRssBytes"
-        >
+        > & { runPeakRssBytes: number }
       >(child, "runRetentionSweep", { siteCount: input.siteCount }, 120_000);
       await sampler.stop();
       sampler = null;
@@ -442,10 +496,17 @@ export class PerformanceProcessHarness {
       ]);
       if (resourceAfter.rssBytes.available)
         peakRssBytes = Math.max(peakRssBytes, resourceAfter.rssBytes.value);
+      peakRssBytes = freshProcessPeakRssBytes(
+        peakRssBytes,
+        result.runPeakRssBytes,
+      );
+      const diskPeak = await diskObserver.stop();
+      diskObserver = null;
       await requestChild(child, "shutdown", {}, 10_000).catch(() => undefined);
       await this.#terminate(child);
+      const { runPeakRssBytes: _runPeakRssBytes, ...telemetry } = result;
       return {
-        ...result,
+        ...telemetry,
         peakRssBytes,
         fdBefore: resourceBefore.openFileDescriptors,
         fdPeak: maxAvailability(
@@ -454,7 +515,7 @@ export class PerformanceProcessHarness {
         ),
         fdAfter: resourceAfter.openFileDescriptors,
         diskBefore,
-        diskPeak: maxDiskSnapshot(diskBefore, diskAfter),
+        diskPeak: maxDiskSnapshot(diskPeak, diskAfter),
         diskAfter,
       };
     } catch (error: unknown) {
@@ -469,6 +530,13 @@ export class PerformanceProcessHarness {
           cleanupErrors.push(error);
         }
       }
+      if (diskObserver !== null) {
+        try {
+          await diskObserver.stop();
+        } catch (error: unknown) {
+          cleanupErrors.push(error);
+        }
+      }
       if (child !== null) {
         try {
           await this.#terminate(child);
@@ -478,11 +546,7 @@ export class PerformanceProcessHarness {
         this.#sampleChildren.delete(child);
       }
       try {
-        if (this.#failNextSampleRemoval) {
-          this.#failNextSampleRemoval = false;
-          throw new Error("Injected retention sample removal failure");
-        }
-        await rm(sampleDirectory, { recursive: true, force: true });
+        await this.#adapters.removeSampleDirectory(sampleDirectory);
       } catch (error: unknown) {
         cleanupErrors.push(error);
       }

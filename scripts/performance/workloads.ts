@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { deflateRawSync } from "node:zlib";
 
+import { DiskHighWaterObserver } from "./process-harness.ts";
 import type {
   PerformanceProcessHarness,
   ChildTelemetry,
@@ -17,7 +18,7 @@ import {
   verifyDirectoryFixture,
   verifyZipFixture,
 } from "./fixture-verifier.ts";
-import { SingleFlightPoller } from "./resource-sampler.ts";
+import { SampledRssHighWater, SingleFlightPoller } from "./resource-sampler.ts";
 
 export async function runProfileWorkloads(
   harness: PerformanceProcessHarness,
@@ -520,14 +521,19 @@ async function measureWorkload<K extends WorkloadDefinition>(
   const before = await harness.sample();
   const initialExternal = await harness.sampleExternalResources();
   const diskBefore = await harness.diskSnapshot();
-  let peakRss = availableValue(initialExternal.rssBytes, before.rssBytes);
+  const peakRss = new SampledRssHighWater(
+    availableValue(initialExternal.rssBytes, before.rssBytes),
+  );
   let peakHeap = before.heapUsedBytes;
   let peakFd = initialExternal.openFileDescriptors;
   let diskPeak = diskBefore;
+  const diskObserver = new DiskHighWaterObserver(
+    async () => harness.diskSnapshot(),
+    diskBefore,
+  );
   const resourceSampler = new SingleFlightPoller(async () => {
     const resources = await harness.sampleExternalResources();
-    if (resources.rssBytes.available)
-      peakRss = Math.max(peakRss, resources.rssBytes.value);
+    if (resources.rssBytes.available) peakRss.capture(resources.rssBytes.value);
     if (
       resources.openFileDescriptors.available &&
       (!peakFd.available || resources.openFileDescriptors.value > peakFd.value)
@@ -536,24 +542,29 @@ async function measureWorkload<K extends WorkloadDefinition>(
   }, 500);
   const childSampler = new SingleFlightPoller(async () => {
     const sample = await harness.peekMemory();
-    peakRss = Math.max(peakRss, sample.rssBytes);
+    peakRss.capture(sample.rssBytes);
     peakHeap = Math.max(peakHeap, sample.heapUsedBytes);
   }, 1_000);
   resourceSampler.start();
   childSampler.start();
+  diskObserver.start();
   const started = performance.now();
   let latencies: number[];
   try {
     latencies = await operation();
   } finally {
-    await Promise.all([resourceSampler.stop(), childSampler.stop()]);
+    const [, , observedDiskPeak] = await Promise.all([
+      resourceSampler.stop(),
+      childSampler.stop(),
+      diskObserver.stop(),
+    ]);
+    diskPeak = maxDiskSnapshot(diskPeak, observedDiskPeak);
   }
   const wallDurationMs = performance.now() - started;
   const after = await harness.sample();
   const external = await harness.sampleExternalResources();
-  if (external.rssBytes.available)
-    peakRss = Math.max(peakRss, external.rssBytes.value);
-  peakRss = Math.max(peakRss, after.rssBytes);
+  if (external.rssBytes.available) peakRss.capture(external.rssBytes.value);
+  peakRss.capture(after.rssBytes);
   peakHeap = Math.max(peakHeap, after.heapUsedBytes);
   if (
     external.openFileDescriptors.available &&
@@ -583,7 +594,7 @@ async function measureWorkload<K extends WorkloadDefinition>(
     cpuSecondsPerOperation: available(
       (cpuUserSeconds + cpuSystemSeconds) / Math.max(operations, 1),
     ),
-    peakRssBytes: available(peakRss),
+    peakRssBytes: available(peakRss.value()),
     peakHeapUsedBytes: available(peakHeap),
     eventLoopDelayMeanMs: available(after.eventLoopDelayMeanMs),
     eventLoopDelayP50Ms: available(after.eventLoopDelayP50Ms),
@@ -601,7 +612,7 @@ async function measureWorkload<K extends WorkloadDefinition>(
         cpuUserSeconds,
         cpuSystemSeconds,
         currentRssBytes: after.rssBytes,
-        peakRssBytes: peakRss,
+        peakRssBytes: peakRss.value(),
       },
       cli: unavailable("source-missing"),
     },

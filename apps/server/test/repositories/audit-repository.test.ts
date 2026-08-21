@@ -7,12 +7,16 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openDatabase } from "../../src/repositories/database.js";
-import { SqliteAuditRepository } from "../../src/repositories/audit-repository.js";
+import {
+  buildAuditUpperQuery,
+  SqliteAuditRepository,
+} from "../../src/repositories/audit-repository.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
 import { ApplicationMetrics } from "../../src/observability/metrics.js";
 import {
   AuditAttemptObserver,
   createAuditAttemptToken,
+  StructuredAuditWriteObserver,
 } from "../../src/services/audit-attempt-observer.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
@@ -122,19 +126,23 @@ describe("SqliteAuditRepository", () => {
   it("counts a best-effort insert failure once across repository and observer", async () => {
     const { database, directory } = createDatabase();
     const metrics = new ApplicationMetrics();
-    const repository = new SqliteAuditRepository(database, metrics);
+    const events: unknown[] = [];
+    const writeObserver = new StructuredAuditWriteObserver(
+      { write: (event) => events.push(event) },
+      { appRoot: directory },
+    );
+    const repository = new SqliteAuditRepository(
+      database,
+      metrics,
+      writeObserver,
+    );
     database.exec(`
       CREATE TRIGGER reject_site_deleted_audit
       BEFORE INSERT ON audit_events
       WHEN NEW.action = 'site.deleted'
       BEGIN SELECT RAISE(ABORT, 'injected attempt failure'); END
     `);
-    const observer = new AuditAttemptObserver(
-      repository,
-      { write() {} },
-      { appRoot: directory },
-      metrics,
-    );
+    const observer = new AuditAttemptObserver(repository);
 
     observer.recordOnce(createAuditAttemptToken(), {
       ...identity(),
@@ -154,6 +162,113 @@ describe("SqliteAuditRepository", () => {
       'page_audit_write_failures_total{operation="site.deleted",outcome="rejected"} 1',
     );
     expect(text.match(/page_audit_write_failures_total\{/gu)).toHaveLength(1);
+    expect(events).toEqual([
+      expect.objectContaining({ event: "audit.write.failed" }),
+    ]);
+  });
+
+  it("reports a rolled-back success insert once when the failed attempt insert succeeds", async () => {
+    const { database, directory } = createDatabase();
+    const metrics = new ApplicationMetrics();
+    const events: unknown[] = [];
+    const writeObserver = new StructuredAuditWriteObserver(
+      { write: (event) => events.push(event) },
+      { appRoot: directory },
+    );
+    const siteRepository = new SqliteSiteRepository(
+      database,
+      metrics,
+      writeObserver,
+    );
+    const auditRepository = new SqliteAuditRepository(
+      database,
+      metrics,
+      writeObserver,
+    );
+    const attempts = new AuditAttemptObserver(auditRepository);
+    database.exec(`
+      CREATE TRIGGER reject_site_created_success_audit
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action = 'site.created' AND NEW.outcome = 'succeeded'
+      BEGIN SELECT RAISE(ABORT, 'injected success audit failure'); END
+    `);
+
+    expect(() =>
+      siteRepository.createWithInitialDeployment(initialSite(), createdAudit()),
+    ).toThrow(/injected success audit failure/);
+    attempts.recordOnce(createAuditAttemptToken(), {
+      ...identity(),
+      action: "site.created",
+      outcome: "failed",
+      errorCode: "INTERNAL_ERROR",
+      resourceType: "site",
+      resourceId: SITE_ID,
+      metadata: { siteId: SITE_ID, isSystem: false },
+    });
+
+    expect(database.prepare("SELECT outcome FROM audit_events").all()).toEqual([
+      { outcome: "failed" },
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: "audit.write.failed",
+        operation: "site.created",
+      }),
+    ]);
+    const text = await metrics.registry.metrics();
+    expect(text).toContain(
+      'page_audit_write_failures_total{operation="site.created",outcome="failed"} 1',
+    );
+  });
+
+  it("reports each physical write once when both success and failed-attempt inserts fail", async () => {
+    const { database, directory } = createDatabase();
+    const metrics = new ApplicationMetrics();
+    const events: unknown[] = [];
+    const writeObserver = new StructuredAuditWriteObserver(
+      { write: (event) => events.push(event) },
+      { appRoot: directory },
+    );
+    const siteRepository = new SqliteSiteRepository(
+      database,
+      metrics,
+      writeObserver,
+    );
+    const attempts = new AuditAttemptObserver(
+      new SqliteAuditRepository(database, metrics, writeObserver),
+      writeObserver,
+    );
+    database.exec(`
+      CREATE TRIGGER reject_all_site_created_audit
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action = 'site.created'
+      BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END
+    `);
+
+    expect(() =>
+      siteRepository.createWithInitialDeployment(initialSite(), createdAudit()),
+    ).toThrow(/injected audit failure/);
+    attempts.recordOnce(createAuditAttemptToken(), {
+      ...identity(),
+      action: "site.created",
+      outcome: "failed",
+      errorCode: "INTERNAL_ERROR",
+      resourceType: "site",
+      resourceId: SITE_ID,
+      metadata: { siteId: SITE_ID, isSystem: false },
+    });
+
+    expect(events).toEqual([
+      expect.objectContaining({ event: "audit.write.failed" }),
+      expect.objectContaining({ event: "audit.write.failed" }),
+    ]);
+    const text = await metrics.registry.metrics();
+    expect(text).toContain(
+      'page_audit_writes_total{operation="site.created",outcome="failed"} 2',
+    );
+    expect(text).toContain(
+      'page_audit_write_failures_total{operation="site.created",outcome="failed"} 2',
+    );
   });
 
   it("records a real SQLite busy transaction against its fixed operation label", async () => {
@@ -410,6 +525,50 @@ describe("SqliteAuditRepository", () => {
       errorCode: "INTERNAL_ERROR",
     });
   });
+
+  it.each([
+    [
+      "resource_id",
+      { since: null, action: null, resourceId: SITE_ID, outcome: null },
+      "audit_events_resource_order",
+    ],
+    [
+      "action",
+      {
+        since: null,
+        action: "site.deleted" as const,
+        resourceId: null,
+        outcome: null,
+      },
+      "audit_events_action_order",
+    ],
+    [
+      "outcome",
+      {
+        since: null,
+        action: null,
+        resourceId: null,
+        outcome: "failed" as const,
+      },
+      "audit_events_outcome_order",
+    ],
+  ] as const)(
+    "uses the %s Audit index when it is the only optional filter",
+    (_column, filter, expectedIndex) => {
+      const { database } = createDatabase();
+      const query = buildAuditUpperQuery(filter);
+      const plan = database
+        .prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+        .all(...query.parameters) as Array<{ detail: string }>;
+
+      expect(plan.map((row) => row.detail).join("\n")).toMatch(
+        new RegExp(
+          `SEARCH audit_events USING (?:COVERING )?INDEX ${expectedIndex}`,
+          "u",
+        ),
+      );
+    },
+  );
 
   it("blocks first pages while cleanup is pending and reports the longest active lease", () => {
     const { database } = createDatabase();

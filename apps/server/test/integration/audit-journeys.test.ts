@@ -13,11 +13,15 @@ import {
 } from "../../src/controllers/site-controller.js";
 import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
 import { createRequestObserver } from "../../src/observability/request-observer.js";
+import { NOOP_METRICS } from "../../src/observability/metrics.js";
 import { createStructuredLogger } from "../../src/observability/structured-logger.js";
 import { SqliteAuditRepository } from "../../src/repositories/audit-repository.js";
 import { openDatabase } from "../../src/repositories/database.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
-import { AuditAttemptObserver } from "../../src/services/audit-attempt-observer.js";
+import {
+  AuditAttemptObserver,
+  StructuredAuditWriteObserver,
+} from "../../src/services/audit-attempt-observer.js";
 import { FilesystemDataMutationCoordinator } from "../../src/services/data-mutation-coordinator.js";
 import { PublishingService } from "../../src/services/publishing-service.js";
 import { SiteQueryService } from "../../src/services/site-query-service.js";
@@ -40,18 +44,30 @@ describe("Audit journeys", () => {
       databasePath: path.join(dataDirectory, "db", "app.sqlite"),
       migrationsDirectory,
     });
-    const repository = new SqliteSiteRepository(database);
-    const auditRepository = new SqliteAuditRepository(database);
     const contextStore = new AsyncOperationContextStore();
     const logLines: string[] = [];
     const logger = createStructuredLogger({
       stdout: { write: (line) => logLines.push(line) },
       stderr: { write: (line) => logLines.push(line) },
     });
-    const auditObserver = new AuditAttemptObserver(auditRepository, logger, {
+    const writeObserver = new StructuredAuditWriteObserver(logger, {
       appRoot: process.cwd(),
       dataDirectory,
     });
+    const repository = new SqliteSiteRepository(
+      database,
+      undefined,
+      writeObserver,
+    );
+    const auditRepository = new SqliteAuditRepository(
+      database,
+      undefined,
+      writeObserver,
+    );
+    const auditObserver = new AuditAttemptObserver(
+      auditRepository,
+      writeObserver,
+    );
     const storage = new FilesystemArtifactStorage({
       dataDirectory,
       uploadPolicy: DEFAULT_UPLOAD_POLICY,
@@ -70,6 +86,7 @@ describe("Audit journeys", () => {
       mutationCoordinator,
       operationContextStore: contextStore,
       auditAttemptObserver: auditObserver,
+      metrics: NOOP_METRICS,
     });
     const retentionService = new SiteRetentionService({
       repository,
@@ -78,6 +95,7 @@ describe("Audit journeys", () => {
       mutationCoordinator,
       operationContextStore: contextStore,
       auditAttemptObserver: auditObserver,
+      metrics: NOOP_METRICS,
     });
     const server = Fastify({
       logger: false,
@@ -98,6 +116,7 @@ describe("Audit journeys", () => {
       maxUploadBytes: DEFAULT_UPLOAD_POLICY.maxUploadBytes,
       requestObserver,
       auditAttemptObserver: auditObserver,
+      auditQueryService: { list: () => ({ events: [], nextCursor: null }) },
     });
     const origin = await server.listen({ host: "127.0.0.1", port: 0 });
 

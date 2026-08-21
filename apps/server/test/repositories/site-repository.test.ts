@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase } from "../../src/repositories/database.js";
 import {
   DeploymentVersionConflictError,
+  ExpireDueSitesError,
   SlugConflictError,
   SqliteSiteRepository,
   type AddDeploymentRecord,
@@ -1407,7 +1408,14 @@ describe("SqliteSiteRepository", () => {
         "2026-08-15T04:00:00.000Z",
         "2026-08-18T04:00:00.000Z",
       ),
-    ).toBe(1);
+    ).toEqual({
+      expiredSites: [
+        {
+          siteId: "00000000-0000-4000-8000-000000000001",
+          retentionDays: 1,
+        },
+      ],
+    });
     expect(
       repository.findArtifactCandidateBySlug("quarterly-report"),
     ).toBeNull();
@@ -1470,6 +1478,43 @@ describe("SqliteSiteRepository", () => {
         accessedAt: "2026-08-16T06:00:00.000Z",
       }),
     ).toBe(false);
+  });
+
+  it("carries the canonical expiration candidates when the atomic expiration fails", () => {
+    const { database, repository } = createTestDatabase();
+    repository.createWithInitialDeployment(initialSite());
+    repository.updateRetention({
+      siteId: "00000000-0000-4000-8000-000000000001",
+      policy: { mode: "finite", days: 1 },
+      activityAt: "2026-08-14T04:00:00.000Z",
+    });
+    database.exec(`
+      CREATE TRIGGER reject_expiration_audit
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action = 'site.expired'
+      BEGIN SELECT RAISE(ABORT, 'injected expiration audit failure'); END
+    `);
+
+    expect(() =>
+      repository.expireDueSites(
+        "2026-08-15T04:00:00.000Z",
+        "2026-08-18T04:00:00.000Z",
+      ),
+    ).toThrowError(
+      expect.objectContaining<Partial<ExpireDueSitesError>>({
+        name: "ExpireDueSitesError",
+        candidates: [
+          {
+            siteId: "00000000-0000-4000-8000-000000000001",
+            retentionDays: 1,
+          },
+        ],
+      }),
+    );
+    expect(
+      repository.findDetailById("00000000-0000-4000-8000-000000000001")
+        ?.lifecycle.status,
+    ).toBe("active");
   });
 
   it("restores only before the grace deadline without changing deployment history", () => {

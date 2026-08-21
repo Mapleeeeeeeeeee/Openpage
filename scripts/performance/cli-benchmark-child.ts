@@ -1,6 +1,8 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { freshProcessPeakRssBytes } from "./resource-sampler.ts";
+
 const packageDirectory = process.env.PERF_CLI_PACKAGE_DIR;
 if (packageDirectory === undefined || process.send === undefined) {
   throw new Error("CLI benchmark child requires package directory and IPC");
@@ -42,6 +44,7 @@ const cpu = process.cpuUsage(cpuBefore);
 clearInterval(sampler);
 const currentRssBytes = process.memoryUsage().rss;
 peakRssBytes = Math.max(peakRssBytes, currentRssBytes);
+peakRssBytes = freshProcessPeakRssBytes(peakRssBytes);
 process.send(
   {
     type: "cliResult",

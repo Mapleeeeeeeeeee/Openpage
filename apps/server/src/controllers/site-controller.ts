@@ -23,7 +23,7 @@ import {
   routeSchema,
   siteIdSchema,
   updateSiteRetentionRoute,
-  type AuditAttemptInput,
+  type AuditAttemptIntent,
   type ErrorCode,
   type ManagementRouteContract,
 } from "@static-html-publishing/contracts";
@@ -49,6 +49,7 @@ import type { AuditQueryService } from "../services/audit-query-service.js";
 import type { SiteRetentionService } from "../services/site-retention-service.js";
 import {
   createAuditAttemptToken,
+  completeAuditAttempt,
   type AuditAttemptObserver,
 } from "../services/audit-attempt-observer.js";
 
@@ -76,18 +77,18 @@ export type SiteControllerOptions = {
     "listSites" | "getSite" | "getSiteBySlug"
   >;
   retentionService: Pick<SiteRetentionService, "updatePolicy" | "restore">;
-  auditQueryService?: Pick<AuditQueryService, "list">;
+  auditQueryService: Pick<AuditQueryService, "list">;
   healthCheck: () => void | Promise<void>;
   maxUploadBytes: number;
   multipartStagingDirectory?: string;
-  requestObserver?: RequestObserver;
-  auditAttemptObserver?: Pick<AuditAttemptObserver, "recordOnce">;
+  requestObserver: RequestObserver;
+  auditAttemptObserver: Pick<AuditAttemptObserver, "recordOnce">;
 };
 
 type ControllerAuditState = {
   token: object;
   serviceStarted: boolean;
-  intent: Omit<AuditAttemptInput, "outcome" | "errorCode" | "resourceType">;
+  intent: AuditAttemptIntent;
 };
 
 type StagedUpload = {
@@ -119,8 +120,10 @@ export async function registerSiteController(
   });
 }
 
-export function managementOperationForRequest(request: FastifyRequest): ManagementHttpOperation {
-  const operationId = request.routeOptions.config.managementOperationId;
+export function managementOperationForRequest(
+  request: FastifyRequest,
+): ManagementHttpOperation {
+  const operationId = request.routeOptions.config?.managementOperationId;
   return typeof operationId === "string"
     ? parseManagementHttpOperation(operationId)
     : "managementFrontend";
@@ -164,19 +167,16 @@ async function registerManagementApiRoutes(
       options.requestObserver,
       (errorCode) => {
         const state = auditStates.get(request);
-        if (
-          state === undefined ||
-          state.serviceStarted ||
-          options.auditAttemptObserver === undefined
-        ) {
+        if (state === undefined || state.serviceStarted) {
           return;
         }
-        options.auditAttemptObserver.recordOnce(state.token, {
-          ...state.intent,
-          outcome: errorCode === "INTERNAL_ERROR" ? "failed" : "rejected",
-          errorCode,
-          resourceType: "site",
-        } as AuditAttemptInput);
+        options.auditAttemptObserver.recordOnce(
+          state.token,
+          completeAuditAttempt(state.intent, {
+            outcome: errorCode === "INTERNAL_ERROR" ? "failed" : "rejected",
+            errorCode,
+          }),
+        );
       },
     );
   });
@@ -191,7 +191,7 @@ async function registerManagementApiRoutes(
         await options.healthCheck();
         return sendSuccess(reply, getHealthRoute, { status: "ok" });
       } catch (error: unknown) {
-        options.requestObserver?.noteError(request, {
+        options.requestObserver.noteError(request, {
           error,
           errorCode: "INTERNAL_ERROR",
           statusCode: 503,
@@ -213,9 +213,6 @@ async function registerManagementApiRoutes(
     schema: routeSchema(listAuditEventsRoute),
     config: routeConfig(listAuditEventsRoute),
     handler: async (request, reply) => {
-      if (options.auditQueryService === undefined) {
-        throw new Error("Audit query service is unavailable");
-      }
       const query = parseRequestInput(
         listAuditEventsRoute.querystring,
         request.query,
@@ -481,7 +478,7 @@ async function stageMultipartUpload(
   artifactField: string,
   stagingDirectory: string | undefined,
   maxUploadBytes: number,
-  requestObserver: RequestObserver | undefined,
+  requestObserver: RequestObserver,
 ): Promise<{ fields: Record<string, string>; upload: StagedUpload }> {
   const fields: Record<string, string> = {};
   const seenFields = new Set<string>();
@@ -605,12 +602,12 @@ async function writeStagedUpload(
 async function removeStagedUpload(
   upload: StagedUpload,
   request: FastifyRequest,
-  requestObserver: RequestObserver | undefined,
+  requestObserver: RequestObserver,
 ): Promise<void> {
   try {
     await rm(upload.directory, { recursive: true, force: true });
   } catch (error: unknown) {
-    requestObserver?.writeFailure(request, {
+    requestObserver.writeFailure(request, {
       component: "storage",
       event: "storage.cleanup.failed",
       diagnostic: "CLEANUP_FAILED",
@@ -704,13 +701,13 @@ async function handleControllerError(
   request: FastifyRequest,
   reply: FastifyReply,
   maxUploadBytes: number,
-  requestObserver: RequestObserver | undefined,
+  requestObserver: RequestObserver,
   recordAuditAttempt: (errorCode: ErrorCode) => void,
 ): Promise<void> {
   const route = routeForRequest(request);
   if (error instanceof RequestInputError) {
     recordAuditAttempt(error.code);
-    requestObserver?.noteError(request, {
+    requestObserver.noteError(request, {
       error,
       errorCode: error.code,
       statusCode:
@@ -725,7 +722,7 @@ async function handleControllerError(
   }
   if (hasZodFastifySchemaValidationErrors(error)) {
     recordAuditAttempt("INVALID_INPUT");
-    requestObserver?.noteError(request, {
+    requestObserver.noteError(request, {
       error,
       errorCode: "INVALID_INPUT",
       statusCode: 400,
@@ -737,7 +734,7 @@ async function handleControllerError(
     const documentedStatus = errorStatusForRoute(route, error.code);
     if (documentedStatus !== undefined) {
       recordAuditAttempt(error.code);
-      requestObserver?.noteError(request, {
+      requestObserver.noteError(request, {
         error,
         errorCode: error.code,
         statusCode: documentedStatus,
@@ -745,7 +742,7 @@ async function handleControllerError(
       await sendError(reply, route, error.code, error.message, error.details);
       return;
     }
-    requestObserver?.noteError(request, {
+    requestObserver.noteError(request, {
       error,
       errorCode: "INTERNAL_ERROR",
       statusCode: 500,
@@ -775,7 +772,7 @@ async function handleControllerError(
       (error as ErrorWithCode).code === "FST_ERR_CTP_INVALID_MEDIA_TYPE")
   ) {
     recordAuditAttempt("INVALID_INPUT");
-    requestObserver?.noteError(request, {
+    requestObserver.noteError(request, {
       error,
       errorCode: "INVALID_INPUT",
       statusCode: 400,
@@ -784,7 +781,7 @@ async function handleControllerError(
     return;
   }
 
-  requestObserver?.noteError(request, {
+  requestObserver.noteError(request, {
     error,
     errorCode: "INTERNAL_ERROR",
     statusCode: 500,
@@ -805,7 +802,7 @@ function controllerAuditStateForRequest(
   request: FastifyRequest,
   options: SiteControllerOptions,
 ): ControllerAuditState | null {
-  const context = options.requestObserver?.contextFor?.(request) ?? null;
+  const context = options.requestObserver.contextFor(request);
   if (context === null) return null;
   const siteId = siteIdFromRequest(request);
   const identity = {
@@ -813,9 +810,10 @@ function controllerAuditStateForRequest(
     requestId: context.requestId,
     correlationId: context.correlationId,
     actor: context.actor,
+    resourceType: "site" as const,
   };
   const operation = request.routeOptions.config.managementOperationId;
-  const intent =
+  const intent: AuditAttemptIntent | null =
     operation === createSiteRoute.operationId
       ? {
           ...identity,

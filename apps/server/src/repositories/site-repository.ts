@@ -1,5 +1,4 @@
 import Database from "better-sqlite3";
-import { performance } from "node:perf_hooks";
 import {
   type AuditIdentity,
   type AuditSuccessInput,
@@ -17,12 +16,14 @@ import {
 } from "./deployment-repository.js";
 import {
   SqliteAuditRepository,
+  type AuditWriteObserver,
   type PreparedAuditSuccess,
 } from "./audit-repository.js";
 import {
   NOOP_METRICS,
   type MetricsObserver,
 } from "../observability/metrics.js";
+import { runObservedImmediateTransaction } from "./observed-transaction.js";
 
 export type SiteSummary = {
   id: string;
@@ -65,6 +66,25 @@ export type DeleteSiteResult =
   | { kind: "deleted" }
   | { kind: "missing" }
   | { kind: "system"; isSystem: true };
+
+export type ExpiredSite = Readonly<{
+  siteId: string;
+  retentionDays: number;
+}>;
+
+export type ExpireDueSitesResult = Readonly<{
+  expiredSites: readonly ExpiredSite[];
+}>;
+
+export class ExpireDueSitesError extends Error {
+  public constructor(
+    readonly candidates: readonly ExpiredSite[],
+    readonly originalError: unknown,
+  ) {
+    super("Could not expire due sites", { cause: originalError });
+    this.name = "ExpireDueSitesError";
+  }
+}
 
 export type DeploymentRecord = {
   deploymentId: string;
@@ -132,15 +152,11 @@ export interface SiteRepository {
     restoredAt: string,
     audit: AuditSuccessInput,
   ): RestoreResult;
-  listDueExpireCandidates(now: string): ReadonlyArray<{
-    siteId: string;
-    retentionDays: number;
-  }>;
   expireDueSites(input: {
     expiredAt: string;
     purgeAfter: string;
     audit: AuditIdentity;
-  }): number;
+  }): ExpireDueSitesResult;
   listDuePurgeCandidates(now: string): ReadonlyArray<{
     siteId: string;
     expectedPurgeAfter: string;
@@ -341,11 +357,16 @@ export class SqliteSiteRepository implements SiteRepository {
   public constructor(
     database: Database.Database,
     metrics: MetricsObserver = NOOP_METRICS,
+    auditWriteObserver?: AuditWriteObserver,
   ) {
     this.#database = database;
     this.#metrics = metrics;
     this.#deploymentRepository = new SqliteDeploymentRepository(database);
-    this.#auditRepository = new SqliteAuditRepository(database, metrics);
+    this.#auditRepository = new SqliteAuditRepository(
+      database,
+      metrics,
+      auditWriteObserver,
+    );
     this.#listSitesStatement = database.prepare<[], SiteRow>(`
       SELECT ${SITE_COLUMNS}
       FROM sites
@@ -879,12 +900,13 @@ export class SqliteSiteRepository implements SiteRepository {
     expiredAt: string;
     purgeAfter: string;
     audit: AuditIdentity;
-  }): number {
+  }): ExpireDueSitesResult {
     const validExpiredAt = utcDateTimeSchema.parse(input.expiredAt);
     const validPurgeAfter = utcDateTimeSchema.parse(input.purgeAfter);
-    const candidates = this.listDueExpireCandidates(validExpiredAt);
+    const candidates = this.#listDueExpireCandidates(validExpiredAt);
     const prepared = candidates.map((candidate) => ({
       siteId: candidate.siteId,
+      retentionDays: candidate.retentionDays,
       audit: this.#auditRepository.prepareSuccess({
         ...input.audit,
         action: "site.expired",
@@ -900,25 +922,32 @@ export class SqliteSiteRepository implements SiteRepository {
       }),
     }));
 
-    return this.#immediate("expireDueSites", () => {
-      let changes = 0;
-      for (const candidate of prepared) {
-        const result = this.#expireDueSiteStatement.run(
-          validExpiredAt,
-          validPurgeAfter,
-          candidate.siteId,
-          validExpiredAt,
-        );
-        if (result.changes === 1) {
-          this.#auditRepository.insertPreparedSuccess(candidate.audit);
-          changes += 1;
+    try {
+      return this.#immediate("expireDueSites", () => {
+        const expiredSites: ExpiredSite[] = [];
+        for (const candidate of prepared) {
+          const result = this.#expireDueSiteStatement.run(
+            validExpiredAt,
+            validPurgeAfter,
+            candidate.siteId,
+            validExpiredAt,
+          );
+          if (result.changes === 1) {
+            this.#auditRepository.insertPreparedSuccess(candidate.audit);
+            expiredSites.push({
+              siteId: candidate.siteId,
+              retentionDays: candidate.retentionDays,
+            });
+          }
         }
-      }
-      return changes;
-    });
+        return { expiredSites };
+      });
+    } catch (error: unknown) {
+      throw new ExpireDueSitesError(candidates, error);
+    }
   }
 
-  public listDueExpireCandidates(now: string): ReadonlyArray<{
+  #listDueExpireCandidates(now: string): ReadonlyArray<{
     siteId: string;
     retentionDays: number;
   }> {
@@ -998,26 +1027,16 @@ export class SqliteSiteRepository implements SiteRepository {
     );
   }
 
-  #immediate<T>(operation: import("../observability/metrics.js").SqliteOperation, work: () => T): T {
-    const startedAt = performance.now();
-    try {
-      const result = this.#database.transaction(work).immediate();
-      this.#metrics.sqliteTransactionCompleted({
-        operation,
-        outcome: "succeeded",
-        durationSeconds: (performance.now() - startedAt) / 1_000,
-        busy: false,
-      });
-      return result;
-    } catch (error: unknown) {
-      this.#metrics.sqliteTransactionCompleted({
-        operation,
-        outcome: "failed",
-        durationSeconds: (performance.now() - startedAt) / 1_000,
-        busy: isSqliteBusy(error),
-      });
-      throw error;
-    }
+  #immediate<T>(
+    operation: import("../observability/metrics.js").SqliteOperation,
+    work: () => T,
+  ): T {
+    return runObservedImmediateTransaction({
+      database: this.#database,
+      metrics: this.#metrics,
+      operation,
+      work,
+    });
   }
 
   #findMutationSite(
@@ -1177,12 +1196,5 @@ function isUniqueConstraint(error: unknown, columnNames: string): boolean {
     error instanceof Database.SqliteError &&
     error.code === SQLITE_CONSTRAINT_UNIQUE &&
     error.message.includes(columnNames)
-  );
-}
-
-function isSqliteBusy(error: unknown): boolean {
-  return (
-    error instanceof Database.SqliteError &&
-    (error.code === "SQLITE_BUSY" || error.code === "SQLITE_LOCKED")
   );
 }

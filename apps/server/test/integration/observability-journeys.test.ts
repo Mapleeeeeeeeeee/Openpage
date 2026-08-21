@@ -25,12 +25,14 @@ import { FilesystemDataMutationCoordinator } from "../../src/services/data-mutat
 import { PublishingService } from "../../src/services/publishing-service.js";
 import { SiteQueryService } from "../../src/services/site-query-service.js";
 import { SiteRetentionService } from "../../src/services/site-retention-service.js";
+import { NOOP_AUDIT_ATTEMPT_OBSERVER } from "../../src/services/audit-attempt-observer.js";
 import {
   FilesystemArtifactStorage,
   type ArtifactStorage,
   type PreparedDeployment,
 } from "../../src/storage/artifact-storage.js";
 import { DEFAULT_UPLOAD_POLICY } from "../../src/storage/upload-policy.js";
+import { ObservedArtifactStorage } from "../../src/storage/observed-artifact-storage.js";
 
 const migrationsDirectory = fileURLToPath(
   new URL("../../../../migrations", import.meta.url),
@@ -63,7 +65,6 @@ describe("observability journeys", () => {
     const realStorage = new FilesystemArtifactStorage({
       dataDirectory,
       uploadPolicy: DEFAULT_UPLOAD_POLICY,
-      metrics,
     });
     const privacyMarkers = {
       filename: "private-filename.html",
@@ -78,7 +79,10 @@ describe("observability journeys", () => {
       ),
       { code: "EACCES" },
     );
-    const storage = failingPromotionStorage(realStorage, storageError);
+    const storage = new ObservedArtifactStorage(
+      failingPromotionStorage(realStorage, storageError),
+      metrics,
+    );
     const contextStore = new AsyncOperationContextStore();
     const logLines: string[] = [];
     const logger = createStructuredLogger({
@@ -124,6 +128,7 @@ describe("observability journeys", () => {
           });
         },
       },
+      auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
       metrics,
     });
     const retentionService = new SiteRetentionService({
@@ -132,6 +137,7 @@ describe("observability journeys", () => {
       queryService,
       mutationCoordinator,
       logger: { warn: () => undefined, error: () => undefined },
+      auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
       metrics,
     });
     const server = Fastify({
@@ -154,6 +160,8 @@ describe("observability journeys", () => {
       maxUploadBytes: DEFAULT_UPLOAD_POLICY.maxUploadBytes,
       multipartStagingDirectory: path.join(root, "multipart-staging"),
       requestObserver: observer,
+      auditAttemptObserver: { recordOnce() {} },
+      auditQueryService: { list: () => ({ events: [], nextCursor: null }) },
     });
     const origin = await server.listen({ host: "127.0.0.1", port: 0 });
     closeTasks.push(async () => {

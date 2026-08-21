@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 
 import {
   errorResponseSchema,
+  type AuditAttemptInput,
   type SiteDetailResponse,
   type SiteListResponse,
 } from "@static-html-publishing/contracts";
@@ -33,6 +34,7 @@ import {
 import { AsyncOperationContextStore } from "../observability/operation-context.js";
 import { createRequestObserver } from "../observability/request-observer.js";
 import { AuditAttemptObserver } from "../services/audit-attempt-observer.js";
+import { StructuredAuditWriteObserver } from "../services/audit-attempt-observer.js";
 
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
 const DEPLOYMENT_ID = "22222222-2222-4222-8222-222222222222";
@@ -96,6 +98,20 @@ function createServices(overrides: Partial<SiteControllerOptions> = {}) {
     publishingService,
     queryService,
     retentionService,
+    auditQueryService: {
+      list: vi.fn(() => ({ events: [], nextCursor: null })),
+    },
+    requestObserver: {
+      register() {},
+      noteError() {},
+      writeFailure() {},
+      contextFor() {
+        return null;
+      },
+      observeArtifactBody() {},
+      observeBadUrl() {},
+    },
+    auditAttemptObserver: { recordOnce() {} },
     healthCheck: vi.fn(),
     maxUploadBytes: DEFAULT_UPLOAD_POLICY.maxUploadBytes,
     ...overrides,
@@ -246,19 +262,23 @@ describe("management API", () => {
 
   it("preserves a controller rejection when best-effort Audit persistence fails", async () => {
     const events: unknown[] = [];
-    const auditObserver = new AuditAttemptObserver(
-      {
-        insertAttempt: () => {
-          throw Object.assign(new Error("audit unavailable"), {
-            code: "SQLITE_BUSY",
-          });
-        },
-      },
+    const writeObserver = new StructuredAuditWriteObserver(
       { write: (event) => events.push(event) },
       { appRoot: process.cwd() },
     );
+    const failingWriter = {
+      insertAttempt(input: AuditAttemptInput) {
+        const error = Object.assign(new Error("audit unavailable"), {
+          code: "SQLITE_BUSY",
+        });
+        writeObserver.auditWriteFailed({ audit: input, error });
+        throw error;
+      },
+    };
     const app = await createApp(
-      createServices({ auditAttemptObserver: auditObserver }),
+      createServices({
+        auditAttemptObserver: new AuditAttemptObserver(failingWriter),
+      }),
     );
 
     const response = await app.inject({

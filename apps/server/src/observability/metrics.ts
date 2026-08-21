@@ -7,7 +7,10 @@ import {
   type GaugeConfiguration,
   type HistogramConfiguration,
 } from "prom-client";
-import type { AuditAction } from "@static-html-publishing/contracts";
+import {
+  managementRouteContracts,
+  type AuditAction,
+} from "@static-html-publishing/contracts";
 
 export const DURATION_BUCKETS = [
   0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60,
@@ -20,7 +23,8 @@ export type MetricsPlane = "management" | "artifact";
 export type MetricsMethod = "GET" | "HEAD" | "POST" | "PATCH" | "DELETE";
 export type MetricsStatusClass = "2xx" | "3xx" | "4xx" | "5xx";
 export type MetricsOutcome = "succeeded" | "rejected" | "failed";
-export type StorageOperation = "prepare" | "promote" | "remove" | "reconcile";
+export type StorageOperation =
+  "prepare" | "promote" | "discard" | "remove" | "reconcile";
 export type MutationOperation =
   | "createSite"
   | "publishDeployment"
@@ -32,27 +36,49 @@ export type MutationOperation =
   | "reconcileStorage";
 export type CleanupComponent = "storage" | "audit" | "retention";
 export type CleanupOperation = "compensation" | "cleanup" | "reconcile";
-export const MANAGEMENT_HTTP_OPERATIONS = [
-  "getHealth", "listSites", "listAuditEvents", "createSite", "getSite",
-  "getSiteBySlug", "createDeployment", "rollbackSite",
-  "updateSiteRetention", "restoreSite", "deleteSite", "managementFrontend",
-] as const;
+type ContractManagementHttpOperation =
+  (typeof managementRouteContracts)[number]["operationId"];
+export type ManagementHttpOperation =
+  ContractManagementHttpOperation | "managementFrontend";
+
+const MANAGEMENT_ROUTE_OPERATION_IDS: ReadonlySet<string> = new Set(
+  managementRouteContracts.map((contract) => contract.operationId),
+);
 export const ARTIFACT_HTTP_OPERATIONS = [
-  "getRobotsPolicy", "redirectArtifactRoot", "getArtifact", "artifactNotFound",
+  "getRobotsPolicy",
+  "redirectArtifactRoot",
+  "getArtifact",
+  "artifactNotFound",
 ] as const;
 export const SQLITE_OPERATIONS = [
-  "createSite", "publishDeployment", "rollbackDeployment", "recordArtifactAccess",
-  "updateRetention", "restoreSite", "expireDueSites", "purgeSite", "deleteSite",
-  "auditSnapshotStart", "auditSnapshotContinue", "auditSnapshotFinish",
-  "auditLeaseExpiry", "auditCleanupRequest", "auditCleanup",
+  "createSite",
+  "publishDeployment",
+  "rollbackDeployment",
+  "recordArtifactAccess",
+  "updateRetention",
+  "restoreSite",
+  "expireDueSites",
+  "purgeSite",
+  "deleteSite",
+  "auditSnapshotStart",
+  "auditSnapshotContinue",
+  "auditSnapshotFinish",
+  "auditLeaseExpiry",
+  "auditCleanupRequest",
+  "auditCleanup",
 ] as const;
-export type ManagementHttpOperation = (typeof MANAGEMENT_HTTP_OPERATIONS)[number];
 export type ArtifactHttpOperation = (typeof ARTIFACT_HTTP_OPERATIONS)[number];
-export type MetricsHttpOperation = ManagementHttpOperation | ArtifactHttpOperation;
+export type MetricsHttpOperation =
+  ManagementHttpOperation | ArtifactHttpOperation;
 export type SqliteOperation = (typeof SQLITE_OPERATIONS)[number];
 
-export function parseManagementHttpOperation(value: string): ManagementHttpOperation {
-  if ((MANAGEMENT_HTTP_OPERATIONS as readonly string[]).includes(value)) {
+export function parseManagementHttpOperation(
+  value: string,
+): ManagementHttpOperation {
+  if (
+    value === "managementFrontend" ||
+    MANAGEMENT_ROUTE_OPERATION_IDS.has(value)
+  ) {
     return value as ManagementHttpOperation;
   }
   throw new TypeError("Unknown management metrics operation");
@@ -110,6 +136,7 @@ export interface MetricsObserver {
   retentionTransition(
     operation: "expired" | "restored" | "purged",
     outcome: MetricsOutcome,
+    count?: number,
   ): void;
   auditCleanupCompleted(input: {
     outcome: MetricsOutcome;
@@ -453,7 +480,10 @@ export class ApplicationMetrics implements MetricsObserver {
     );
     if (input.busy) this.#sqliteBusy.inc({ operation: input.operation });
   }
-  public auditWriteCompleted(operation: AuditAction, outcome: MetricsOutcome): void {
+  public auditWriteCompleted(
+    operation: AuditAction,
+    outcome: MetricsOutcome,
+  ): void {
     this.#auditWrites.inc({ operation, outcome });
   }
   public auditWriteFailed(input: {
@@ -471,8 +501,10 @@ export class ApplicationMetrics implements MetricsObserver {
   public retentionTransition(
     operation: "expired" | "restored" | "purged",
     outcome: MetricsOutcome,
+    count = 1,
   ): void {
-    this.#retentionTransitions.inc({ operation, outcome });
+    if (count > 0)
+      this.#retentionTransitions.inc({ operation, outcome }, count);
   }
   public auditCleanupCompleted(input: {
     outcome: MetricsOutcome;

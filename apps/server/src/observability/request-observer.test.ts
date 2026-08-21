@@ -1,4 +1,5 @@
 import Fastify, { LogController } from "fastify";
+import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 
 import { AsyncOperationContextStore } from "./operation-context.js";
@@ -14,10 +15,15 @@ import type {
 } from "./structured-logger.js";
 
 describe("request observer", () => {
-  it("counts response body bytes only once after a successful output callback", () => {
+  it("waits for pending output callbacks before counting body bytes once", () => {
     const callbacks: Array<(error?: Error | null) => void> = [];
+    const events = new EventEmitter();
     const output = {
-      write: ((_chunk: unknown, encodingOrCallback?: unknown, callback?: unknown) => {
+      write: ((
+        _chunk: unknown,
+        encodingOrCallback?: unknown,
+        callback?: unknown,
+      ) => {
         callbacks.push(
           (typeof encodingOrCallback === "function"
             ? encodingOrCallback
@@ -25,7 +31,11 @@ describe("request observer", () => {
         );
         return true;
       }) as ResponseBodyByteOutput["write"],
-      end: ((_chunk?: unknown, encodingOrCallback?: unknown, callback?: unknown) => {
+      end: ((
+        _chunk?: unknown,
+        encodingOrCallback?: unknown,
+        callback?: unknown,
+      ) => {
         callbacks.push(
           (typeof encodingOrCallback === "function"
             ? encodingOrCallback
@@ -33,6 +43,7 @@ describe("request observer", () => {
         );
         return output;
       }) as ResponseBodyByteOutput["end"],
+      once: events.once.bind(events) as ResponseBodyByteOutput["once"],
     } satisfies ResponseBodyByteOutput;
     let bytes = 0;
     observeFlushedResponseBody(output, (flushed) => {
@@ -42,13 +53,16 @@ describe("request observer", () => {
     output.write(Buffer.from("abc"));
     output.end("de");
     expect(bytes).toBe(0);
+    events.emit("close");
+    expect(bytes).toBe(0);
     callbacks[0]?.(null);
-    expect(bytes).toBe(3);
+    expect(bytes).toBe(0);
     callbacks[0]?.(null);
-    expect(bytes).toBe(3);
+    expect(bytes).toBe(0);
     callbacks[1]?.(new Error("socket aborted before flush"));
     expect(bytes).toBe(3);
     callbacks[1]?.(null);
+    events.emit("finish");
     expect(bytes).toBe(3);
   });
 

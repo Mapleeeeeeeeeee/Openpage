@@ -1,10 +1,9 @@
 import type {
-  AuditAttemptInput,
+  AuditAttemptIntent,
   AuditIdentity,
   RetentionPolicy,
   SiteDetailResponse,
 } from "@static-html-publishing/contracts";
-import { performance } from "node:perf_hooks";
 
 import {
   SiteExpiredError,
@@ -14,7 +13,10 @@ import {
 } from "../domain/errors.js";
 import type { ServiceClock } from "../domain/models.js";
 import { calculatePurgeAfter } from "../domain/site-retention.js";
-import type { SiteRepository } from "../repositories/site-repository.js";
+import {
+  ExpireDueSitesError,
+  type SiteRepository,
+} from "../repositories/site-repository.js";
 import type { ArtifactStorage } from "../storage/artifact-storage.js";
 import type { DataMutationCoordinator } from "./data-mutation-coordinator.js";
 import type { SiteQueryService } from "./site-query-service.js";
@@ -22,13 +24,11 @@ import type { OperationContextStore } from "../observability/operation-context.j
 import {
   auditIdentityFromContext,
   auditOutcomeForError,
+  completeAuditAttempt,
   createAuditAttemptToken,
-  type AuditAttemptObserver,
+  type AuditAttemptRecorder,
 } from "./audit-attempt-observer.js";
-import {
-  NOOP_METRICS,
-  type MetricsObserver,
-} from "../observability/metrics.js";
+import type { MetricsObserver } from "../observability/metrics.js";
 
 const systemClock: ServiceClock = { now: () => new Date() };
 
@@ -44,7 +44,6 @@ export type SiteRetentionRepository = Pick<
   | "updateRetention"
   | "restore"
   | "findDetailById"
-  | "listDueExpireCandidates"
   | "expireDueSites"
   | "listDuePurgeCandidates"
   | "deleteExpiredIfDue"
@@ -61,8 +60,8 @@ export type SiteRetentionServiceOptions = {
   clock?: ServiceClock;
   logger?: RetentionLogger;
   operationContextStore?: OperationContextStore;
-  auditAttemptObserver?: Pick<AuditAttemptObserver, "recordOnce">;
-  metrics?: MetricsObserver;
+  auditAttemptObserver: AuditAttemptRecorder;
+  metrics: MetricsObserver;
 };
 
 export type RetentionSweepResult = {
@@ -79,7 +78,7 @@ export class SiteRetentionService {
   readonly #clock: ServiceClock;
   readonly #logger: RetentionLogger;
   readonly #operationContextStore: OperationContextStore | undefined;
-  readonly #auditAttemptObserver: Pick<AuditAttemptObserver, "recordOnce">;
+  readonly #auditAttemptObserver: AuditAttemptRecorder;
   readonly #metrics: MetricsObserver;
 
   public constructor(options: SiteRetentionServiceOptions) {
@@ -90,10 +89,8 @@ export class SiteRetentionService {
     this.#clock = options.clock ?? systemClock;
     this.#logger = options.logger ?? console;
     this.#operationContextStore = options.operationContextStore;
-    this.#auditAttemptObserver = options.auditAttemptObserver ?? {
-      recordOnce: () => undefined,
-    };
-    this.#metrics = options.metrics ?? NOOP_METRICS;
+    this.#auditAttemptObserver = options.auditAttemptObserver;
+    this.#metrics = options.metrics;
   }
 
   public async updatePolicy(
@@ -146,6 +143,7 @@ export class SiteRetentionService {
         {
           ...identity,
           action: "retention.changed",
+          resourceType: "site",
           resourceId: siteId,
           metadata: {
             siteId,
@@ -206,6 +204,7 @@ export class SiteRetentionService {
         {
           ...identity,
           action: "site.restored",
+          resourceType: "site",
           resourceId: siteId,
           metadata: { siteId, isSystem: attemptIsSystem },
         },
@@ -219,10 +218,9 @@ export class SiteRetentionService {
     const now = this.#clock.now().toISOString();
     const purgeAfter = calculatePurgeAfter(now);
     const identity = this.#auditIdentity(true, new Date(now));
-    const expireCandidates = this.#repository.listDueExpireCandidates(now);
     let expiredSites: number;
     try {
-      expiredSites = await this.#mutationCoordinator.runExclusive(
+      const expiration = await this.#mutationCoordinator.runExclusive(
         async () =>
           this.#repository.expireDueSites({
             expiredAt: now,
@@ -231,20 +229,23 @@ export class SiteRetentionService {
           }),
         "retentionSweep",
       );
-      for (let index = 0; index < expiredSites; index += 1) {
-        this.#metrics.retentionTransition("expired", "succeeded");
-      }
+      expiredSites = expiration.expiredSites.length;
+      this.#metrics.retentionTransition("expired", "succeeded", expiredSites);
     } catch (error: unknown) {
-      for (const candidate of expireCandidates) {
-        this.#metrics.retentionTransition(
-          "expired",
-          auditOutcomeForError(error).outcome,
-        );
+      const candidates =
+        error instanceof ExpireDueSitesError ? error.candidates : [];
+      this.#metrics.retentionTransition(
+        "expired",
+        auditOutcomeForError(error).outcome,
+        candidates.length,
+      );
+      for (const candidate of candidates) {
         this.#recordAttempt(
           createAuditAttemptToken(),
           {
             ...identity,
             action: "site.expired",
+            resourceType: "site",
             resourceId: candidate.siteId,
             metadata: {
               siteId: candidate.siteId,
@@ -282,21 +283,10 @@ export class SiteRetentionService {
             return { deleted: false, cleanupFailed: false } as const;
           }
 
-          const removeStartedAt = performance.now();
           try {
             await this.#storage.removeSite(candidate.siteId);
-            this.#metrics.storageCompleted({
-              operation: "remove",
-              outcome: "succeeded",
-              durationSeconds: (performance.now() - removeStartedAt) / 1_000,
-            });
             return { deleted: true, cleanupFailed: false } as const;
           } catch (error: unknown) {
-            this.#metrics.storageCompleted({
-              operation: "remove",
-              outcome: "failed",
-              durationSeconds: (performance.now() - removeStartedAt) / 1_000,
-            });
             this.#metrics.cleanupFailed("retention", "cleanup");
             this.#logger.warn(
               {
@@ -320,6 +310,7 @@ export class SiteRetentionService {
             {
               ...identity,
               action: "site.purged",
+              resourceType: "site",
               resourceId: candidate.siteId,
               metadata: { siteId: candidate.siteId, isSystem: false },
             },
@@ -350,13 +341,12 @@ export class SiteRetentionService {
 
   #recordAttempt(
     token: object,
-    intent: Omit<AuditAttemptInput, "outcome" | "errorCode" | "resourceType">,
+    intent: AuditAttemptIntent,
     error: unknown,
   ): void {
-    this.#auditAttemptObserver.recordOnce(token, {
-      ...intent,
-      ...auditOutcomeForError(error),
-      resourceType: "site",
-    } as AuditAttemptInput);
+    this.#auditAttemptObserver.recordOnce(
+      token,
+      completeAuditAttempt(intent, auditOutcomeForError(error)),
+    );
   }
 }

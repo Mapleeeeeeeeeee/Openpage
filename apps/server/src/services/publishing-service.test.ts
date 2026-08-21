@@ -37,7 +37,9 @@ import {
   InProcessDataMutationCoordinator,
   type DataMutationCoordinator,
 } from "./data-mutation-coordinator.js";
-import { ApplicationMetrics } from "../observability/metrics.js";
+import { ApplicationMetrics, NOOP_METRICS } from "../observability/metrics.js";
+import { NOOP_AUDIT_ATTEMPT_OBSERVER } from "./audit-attempt-observer.js";
+import { ObservedArtifactStorage } from "../storage/observed-artifact-storage.js";
 
 const SITE_ID = "00000000-0000-4000-8000-000000000001";
 const FIRST_DEPLOYMENT_ID = "00000000-0000-4000-8000-000000000002";
@@ -767,7 +769,7 @@ describe("PublishingService", () => {
       'page_storage_failures_total{operation="promote"} 1',
     );
     expect(exposition).toContain(
-      'page_storage_failures_total{operation="remove"} 1',
+      'page_storage_failures_total{operation="discard"} 1',
     );
     expect(exposition).toContain(
       'page_cleanup_failures_total{component="storage",operation="cleanup"} 1',
@@ -779,8 +781,10 @@ describe("PublishingService", () => {
     const storage = new InMemoryArtifactStorage();
     const service = new PublishingService({
       repository,
-      storage,
+      storage: new ObservedArtifactStorage(storage, NOOP_METRICS),
       artifactPublicBaseUrl: "http://127.0.0.1:3001",
+      auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
+      metrics: NOOP_METRICS,
     });
 
     const result = await service.createSite({
@@ -845,7 +849,7 @@ function createContext(
   let now = NOW;
   const service = new PublishingService({
     repository,
-    storage,
+    storage: new ObservedArtifactStorage(storage, metrics),
     artifactPublicBaseUrl: "http://127.0.0.1:3001",
     clock: { now: () => now },
     idGenerator: {
@@ -859,6 +863,7 @@ function createContext(
     },
     logger,
     mutationCoordinator,
+    auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
     metrics,
   });
   return {
@@ -1078,7 +1083,10 @@ class InMemorySiteRepository implements SiteRepository {
       return { kind: "expired" } as const;
     }
     if (site.isSystem && !input.trustedSystemMutation) {
-      return { kind: "system" } as const;
+      return {
+        kind: "system",
+        activeDeploymentId: site.activeDeploymentId,
+      } as const;
     }
     if (
       !input.force &&
@@ -1110,7 +1118,10 @@ class InMemorySiteRepository implements SiteRepository {
       return { kind: "missing" } as const;
     }
     if (site.isSystem) {
-      return { kind: "system" } as const;
+      return {
+        kind: "system",
+        activeDeploymentId: site.activeDeploymentId,
+      } as const;
     }
     if (site.lifecycle.status === "expired") {
       return { kind: "expired" } as const;
@@ -1243,7 +1254,7 @@ class InMemorySiteRepository implements SiteRepository {
       return { kind: "missing" };
     }
     if (site.isSystem) {
-      return { kind: "system" };
+      return { kind: "system", isSystem: true };
     }
     this.#sites.delete(siteId);
     return { kind: "deleted" };

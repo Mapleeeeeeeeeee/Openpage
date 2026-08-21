@@ -5,10 +5,7 @@ import {
   createSystemOperationContext,
   type OperationContextStore,
 } from "../observability/operation-context.js";
-import {
-  NOOP_METRICS,
-  type MetricsObserver,
-} from "../observability/metrics.js";
+import type { MetricsObserver } from "../observability/metrics.js";
 
 export interface RetentionSweeper {
   sweep(): Promise<unknown>;
@@ -25,7 +22,7 @@ export type RetentionSchedulerOptions = {
   logger?: RetentionLogger;
   timer?: SchedulerTimer;
   operationContextStore?: OperationContextStore;
-  metrics?: MetricsObserver;
+  metrics: MetricsObserver;
   epochMilliseconds?: () => number;
 };
 
@@ -71,7 +68,7 @@ export class RetentionScheduler {
     this.#timer = options.timer ?? systemTimer;
     this.#operationContextStore =
       options.operationContextStore ?? new AsyncOperationContextStore();
-    this.#metrics = options.metrics ?? NOOP_METRICS;
+    this.#metrics = options.metrics;
     this.#epochMilliseconds = options.epochMilliseconds ?? Date.now;
   }
 

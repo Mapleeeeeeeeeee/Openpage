@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   auditAttemptInputSchema,
+  createAuditAttemptInput,
   auditListQuerySchema,
   auditPageSchema,
   auditSuccessInputSchema,
@@ -72,6 +73,34 @@ describe("Audit contracts", () => {
         metadata: { siteId: SITE_ID, retentionDays: 14, isSystem: false },
       }),
     ).toThrow();
+  });
+
+  it("completes an action-specific attempt intent without a type assertion", () => {
+    expect(
+      createAuditAttemptInput(
+        {
+          occurredAt: 1_786_766_400_000,
+          requestId: "req-1",
+          correlationId: CORRELATION_ID,
+          actor: { type: "anonymous", id: null },
+          action: "deployment.rolled_back",
+          resourceType: "site",
+          resourceId: SITE_ID,
+          metadata: {
+            siteId: SITE_ID,
+            deploymentId: DEPLOYMENT_ID,
+            expectedActiveDeploymentId: DEPLOYMENT_ID,
+            actualActiveDeploymentId: DEPLOYMENT_ID,
+            isSystem: false,
+          },
+        },
+        { outcome: "rejected", errorCode: "STALE_DEPLOYMENT" },
+      ),
+    ).toMatchObject({
+      action: "deployment.rolled_back",
+      outcome: "rejected",
+      errorCode: "STALE_DEPLOYMENT",
+    });
   });
 
   it("accepts audit filter boundaries and rejects cursor-filter mixing", () => {

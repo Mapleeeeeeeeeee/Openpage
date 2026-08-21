@@ -1,8 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { mkdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 
 import proxy from "@fastify/http-proxy";
 import staticFiles from "@fastify/static";
@@ -36,6 +34,7 @@ import {
 } from "./services/site-retention-service.js";
 import { FilesystemArtifactReader } from "./storage/artifact-reader.js";
 import { FilesystemArtifactStorage } from "./storage/artifact-storage.js";
+import { ObservedArtifactStorage } from "./storage/observed-artifact-storage.js";
 import type { UploadPolicy } from "./storage/upload-policy.js";
 import type { AppConfig } from "./config.js";
 import {
@@ -58,7 +57,10 @@ import {
   type SafeDiagnosticCode,
 } from "./observability/structured-logger.js";
 import type { ServiceLogger } from "./domain/models.js";
-import { AuditAttemptObserver } from "./services/audit-attempt-observer.js";
+import {
+  AuditAttemptObserver,
+  StructuredAuditWriteObserver,
+} from "./services/audit-attempt-observer.js";
 import {
   AuditCleanupScheduler,
   type AuditCleanupTimer,
@@ -88,7 +90,7 @@ export type ApplicationResources = {
   repository: SqliteSiteRepository;
   auditRepository: SqliteAuditRepository;
   auditAttemptObserver: AuditAttemptObserver;
-  storage: FilesystemArtifactStorage;
+  storage: ObservedArtifactStorage;
   queryService: SiteQueryService;
   publishingService: PublishingService;
   retentionService: SiteRetentionService;
@@ -161,19 +163,31 @@ export async function createApplicationResources(
   });
 
   try {
-    const repository = new SqliteSiteRepository(database, metrics);
-    const auditRepository = new SqliteAuditRepository(database, metrics);
-    const auditAttemptObserver = new AuditAttemptObserver(
-      auditRepository,
+    const auditWriteObserver = new StructuredAuditWriteObserver(
       structuredLogger,
       roots,
+    );
+    const repository = new SqliteSiteRepository(
+      database,
+      metrics,
+      auditWriteObserver,
+    );
+    const auditRepository = new SqliteAuditRepository(
+      database,
+      metrics,
+      auditWriteObserver,
+    );
+    const auditAttemptObserver = new AuditAttemptObserver(
+      auditRepository,
+      auditWriteObserver,
+    );
+    const storage = new ObservedArtifactStorage(
+      new FilesystemArtifactStorage({
+        dataDirectory: config.dataDirectory,
+        uploadPolicy: uploadPolicyFromConfig(config),
+      }),
       metrics,
     );
-    const storage = new FilesystemArtifactStorage({
-      dataDirectory: config.dataDirectory,
-      uploadPolicy: uploadPolicyFromConfig(config),
-      metrics,
-    });
     const mutationCoordinator = new FilesystemDataMutationCoordinator(
       config.dataDirectory,
       metrics,
@@ -181,24 +195,13 @@ export async function createApplicationResources(
     await operationContextStore.run(
       createSystemOperationContext("reconcileStorage"),
       async () => {
-        const startedAt = performance.now();
         try {
           await mutationCoordinator.runExclusive(async () => {
             const referencedDeployments =
               repository.listReferencedDeploymentKeys();
             await storage.reconcile(referencedDeployments);
           }, "reconcileStorage");
-          metrics.storageCompleted({
-            operation: "reconcile",
-            outcome: "succeeded",
-            durationSeconds: (performance.now() - startedAt) / 1_000,
-          });
         } catch (error: unknown) {
-          metrics.storageCompleted({
-            operation: "reconcile",
-            outcome: "failed",
-            durationSeconds: (performance.now() - startedAt) / 1_000,
-          });
           metrics.cleanupFailed("storage", "reconcile");
           writeOperationalFailure(
             structuredLogger,
@@ -320,8 +323,8 @@ export async function createApplication(
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
     routerOptions: {
-      onBadUrl: (_path, _request, response) => {
-        response.setHeader("X-Request-Id", randomUUID());
+      onBadUrl: (_path, request, response) => {
+        managementObserver.observeBadUrl(request, response);
         response.statusCode = 400;
         response.end();
       },
@@ -615,7 +618,8 @@ export async function createApplication(
         managementClose,
         artifactClose,
       ]);
-      for (const error of listenerErrors) if (error !== null) errors.push(error);
+      for (const error of listenerErrors)
+        if (error !== null) errors.push(error);
       await collectAsync(errors, [
         () => retentionScheduler.stop(),
         () => auditCleanupScheduler.stop(),

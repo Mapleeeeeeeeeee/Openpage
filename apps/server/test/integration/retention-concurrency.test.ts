@@ -16,6 +16,10 @@ import {
 import type { IdGenerator, ServiceClock } from "../../src/domain/models.js";
 import { openDatabase } from "../../src/repositories/database.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
+import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
+import { NOOP_METRICS } from "../../src/observability/metrics.js";
+import { createRequestObserver } from "../../src/observability/request-observer.js";
+import { artifactOperationForRequest } from "../../src/controllers/artifact-controller.js";
 import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
 import {
   InProcessDataMutationCoordinator,
@@ -24,6 +28,7 @@ import {
 import { PublishingService } from "../../src/services/publishing-service.js";
 import { SiteQueryService } from "../../src/services/site-query-service.js";
 import { SiteRetentionService } from "../../src/services/site-retention-service.js";
+import { NOOP_AUDIT_ATTEMPT_OBSERVER } from "../../src/services/audit-attempt-observer.js";
 import {
   FilesystemArtifactReader,
   type ArtifactReader,
@@ -33,6 +38,7 @@ import {
   FilesystemArtifactStorage,
   type ArtifactStorage,
 } from "../../src/storage/artifact-storage.js";
+import { ObservedArtifactStorage } from "../../src/storage/observed-artifact-storage.js";
 
 const migrationsDirectory = fileURLToPath(
   new URL("../../../../migrations", import.meta.url),
@@ -55,7 +61,7 @@ type Harness = {
   directory: string;
   database: Database.Database;
   repository: SqliteSiteRepository;
-  storage: FilesystemArtifactStorage;
+  storage: ArtifactStorage;
   coordinator: ObservableDataMutationCoordinator;
   clock: MutableClock;
   publishing: PublishingService;
@@ -565,7 +571,10 @@ async function createHarness(): Promise<Harness> {
     migrationClock: () => new Date(initialActivityAt),
   });
   const repository = new SqliteSiteRepository(database);
-  const storage = new FilesystemArtifactStorage({ dataDirectory: directory });
+  const storage = new ObservedArtifactStorage(
+    new FilesystemArtifactStorage({ dataDirectory: directory }),
+    NOOP_METRICS,
+  );
   const coordinator = new ObservableDataMutationCoordinator();
   const clock = new MutableClock(initialActivityAt);
   const queryService = new SiteQueryService(repository, artifactPublicBaseUrl);
@@ -576,6 +585,8 @@ async function createHarness(): Promise<Harness> {
     mutationCoordinator: coordinator,
     clock,
     idGenerator: new SequentialIdGenerator(),
+    auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
+    metrics: NOOP_METRICS,
   });
   const retention = new SiteRetentionService({
     repository,
@@ -583,6 +594,8 @@ async function createHarness(): Promise<Harness> {
     queryService,
     mutationCoordinator: coordinator,
     clock,
+    auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
+    metrics: NOOP_METRICS,
   });
   const harness = {
     directory,
@@ -608,7 +621,17 @@ function createArtifactServer(
     artifactReader,
     clock: harness.clock,
   });
-  const server = buildArtifactServer({ artifactAccessService });
+  const server = buildArtifactServer({
+    artifactAccessService,
+    requestObserver: createRequestObserver({
+      logger: { write() {} },
+      contextStore: new AsyncOperationContextStore(),
+      operationForRequest: artifactOperationForRequest,
+      roots: { appRoot: process.cwd() },
+      plane: "artifact",
+      metrics: NOOP_METRICS,
+    }),
+  });
   artifactServers.add(server);
   return server;
 }
@@ -680,6 +703,8 @@ function retentionServiceAt(
     queryService: harness.queryService,
     mutationCoordinator: harness.coordinator,
     clock: fixedClock(timestamp),
+    auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
+    metrics: NOOP_METRICS,
   });
 }
 

@@ -5,6 +5,7 @@ import type { OperationalEventInput } from "../observability/structured-logger.j
 import {
   AuditAttemptObserver,
   createAuditAttemptToken,
+  StructuredAuditWriteObserver,
 } from "./audit-attempt-observer.js";
 
 const ATTEMPT: AuditAttemptInput = {
@@ -26,11 +27,7 @@ const ATTEMPT: AuditAttemptInput = {
 describe("AuditAttemptObserver", () => {
   it("records at most once when controller and service completion share a token", () => {
     const insertAttempt = vi.fn();
-    const observer = new AuditAttemptObserver(
-      { insertAttempt },
-      { write: vi.fn() },
-      { appRoot: "/application" },
-    );
+    const observer = new AuditAttemptObserver({ insertAttempt });
     const token = createAuditAttemptToken();
 
     observer.recordOnce(token, ATTEMPT);
@@ -45,25 +42,20 @@ describe("AuditAttemptObserver", () => {
       code: "SQLITE_BUSY",
     });
     const events: OperationalEventInput[] = [];
-    const auditWriteFailed = vi.fn();
-    const observer = new AuditAttemptObserver(
-      {
-        insertAttempt: () => {
-          throw auditFailure;
-        },
-      },
+    const writeObserver = new StructuredAuditWriteObserver(
       { write: (event) => events.push(event) },
       { appRoot: "/application" },
-      { auditWriteFailed },
     );
+    const observer = new AuditAttemptObserver({
+      insertAttempt(input) {
+        writeObserver.auditWriteFailed({ audit: input, error: auditFailure });
+        throw auditFailure;
+      },
+    });
 
     expect(() =>
       observer.recordOnce(createAuditAttemptToken(), ATTEMPT),
     ).not.toThrow();
-    expect(auditWriteFailed).toHaveBeenCalledWith({
-      operation: "site.deleted",
-      outcome: "rejected",
-    });
     expect(events).toEqual([
       expect.objectContaining({
         component: "audit",

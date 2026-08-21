@@ -7,7 +7,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
-import { createServer as createTcpServer } from "node:net";
+import { createConnection, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -47,6 +47,59 @@ afterEach(async () => {
 });
 
 describe("runtime composition", () => {
+  it("observes a malformed Management URL once without logging its raw path", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const lines: string[] = [];
+    const application = await createApplication(
+      { ...fixture.config, metricsEnabled: true, metricsPort: 0 },
+      fixture.paths,
+      {
+        structuredLogger: {
+          write(event) {
+            lines.push(JSON.stringify(event));
+          },
+        },
+      },
+    );
+    try {
+      await application.start();
+      const address = application.managementServer.server.address();
+      if (address === null || typeof address === "string") {
+        throw new Error("Expected Management listener address");
+      }
+
+      const response = await sendRawRequest(
+        address.port,
+        "GET /api/sites/%zz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+      );
+
+      expect(response).toMatch(/^HTTP\/1\.1 400/iu);
+      expect(response).toMatch(/x-request-id: [0-9a-f-]{36}/iu);
+      const completions = lines
+        .map((line) => JSON.parse(line) as OperationalEventInput)
+        .filter(
+          (event) =>
+            event.event === "request.completed" &&
+            event.operation === "managementFrontend" &&
+            event.statusClass === "4xx",
+        );
+      expect(completions).toHaveLength(1);
+      expect(completions[0]).toMatchObject({
+        level: "info",
+        outcome: "rejected",
+        errorCode: "INVALID_INPUT",
+      });
+      expect(lines.join("\n")).not.toContain("%zz");
+      expect(
+        await application.applicationMetrics?.registry.metrics(),
+      ).toContain(
+        'page_http_requests_total{plane="management",operation="managementFrontend",method="GET",status_class="4xx",outcome="rejected"} 1',
+      );
+    } finally {
+      await application.close();
+    }
+  });
+
   it("does not allocate a registry, sampler, or metrics listener while metrics are disabled", async () => {
     const fixture = await createFixture({ useEphemeralPorts: true });
     const application = await createApplication(fixture.config, fixture.paths);
@@ -745,7 +798,9 @@ describe("runtime composition", () => {
       rebound.listen(metricsPort, "127.0.0.1", resolve).once("error", reject),
     );
     await new Promise<void>((resolve, reject) =>
-      rebound.close((error) => (error === undefined ? resolve() : reject(error))),
+      rebound.close((error) =>
+        error === undefined ? resolve() : reject(error),
+      ),
     );
   });
 
@@ -842,9 +897,7 @@ describe("runtime composition", () => {
       expect(application.database.open).toBe(false);
       const rebound = createTcpServer();
       await new Promise<void>((resolve, reject) =>
-        rebound
-          .listen(metricsPort, "127.0.0.1", resolve)
-          .once("error", reject),
+        rebound.listen(metricsPort, "127.0.0.1", resolve).once("error", reject),
       );
       await new Promise<void>((resolve) => rebound.close(() => resolve()));
     },
@@ -872,7 +925,8 @@ describe("runtime composition", () => {
     await expect(application.start()).rejects.toBeInstanceOf(
       ApplicationStartupCancelledError,
     );
-    if (closing === null) throw new Error("Expected close during sampler start");
+    if (closing === null)
+      throw new Error("Expected close during sampler start");
     await expect(closing).resolves.toBeUndefined();
     expect(application.database.open).toBe(false);
   });
@@ -958,7 +1012,11 @@ describe("runtime composition", () => {
         }),
       ),
     ).toBe(true);
-    expect(isCloseDrivenStartupError(new Error("Application was closed during startup"))).toBe(false);
+    expect(
+      isCloseDrivenStartupError(
+        new Error("Application was closed during startup"),
+      ),
+    ).toBe(false);
   });
 
   it("collects every shutdown failure once for concurrent idempotent close calls", async () => {
@@ -1211,6 +1269,17 @@ async function createFixture(
       : config,
     paths: { migrationsDirectory, webDistributionDirectory },
   };
+}
+
+async function sendRawRequest(port: number, payload: string): Promise<string> {
+  return await new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("error", reject);
+    socket.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    socket.once("connect", () => socket.end(payload));
+  });
 }
 
 class MutableClock implements ServiceClock {

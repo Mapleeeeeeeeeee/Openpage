@@ -25,6 +25,7 @@ import { FilesystemArtifactReader } from "./artifact-reader.js";
 import { DEFAULT_UPLOAD_POLICY, type UploadPolicy } from "./upload-policy.js";
 import { extractZip } from "./zip-extractor.js";
 import { ApplicationMetrics } from "../observability/metrics.js";
+import { ObservedArtifactStorage } from "./observed-artifact-storage.js";
 
 type ZipEntryFixture = {
   name: string;
@@ -165,11 +166,13 @@ describe("FilesystemArtifactStorage", () => {
   it("increments accepted upload bytes from the real streamed payload", async () => {
     const dataDirectory = await makeDataDirectory();
     const metrics = new ApplicationMetrics();
-    const storage = new FilesystemArtifactStorage({
-      dataDirectory,
-      generateOperationId: () => OPERATION_ID,
+    const storage = new ObservedArtifactStorage(
+      new FilesystemArtifactStorage({
+        dataDirectory,
+        generateOperationId: () => OPERATION_ID,
+      }),
       metrics,
-    });
+    );
     const payload = Buffer.from("<h1>streamed bytes</h1>");
 
     await storage.prepareUpload({
@@ -179,6 +182,33 @@ describe("FilesystemArtifactStorage", () => {
 
     expect(await metrics.registry.metrics()).toContain(
       `page_publish_upload_bytes_total{source_kind="html"} ${payload.length}`,
+    );
+    expect(await metrics.registry.metrics()).toContain(
+      'page_storage_operation_duration_seconds_count{operation="prepare",outcome="succeeded"} 1',
+    );
+  });
+
+  it("records one measured discard failure at the storage boundary", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const metrics = new ApplicationMetrics();
+    const clockValues = [100, 350];
+    const storage = new ObservedArtifactStorage(
+      new FilesystemArtifactStorage({ dataDirectory }),
+      metrics,
+      () => clockValues.shift() ?? 350,
+    );
+
+    await expect(storage.discard("not-a-uuid")).rejects.toThrow(TypeError);
+
+    const exposition = await metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_storage_operation_duration_seconds_sum{operation="discard",outcome="failed"} 0.25',
+    );
+    expect(exposition).toContain(
+      'page_storage_operation_duration_seconds_count{operation="discard",outcome="failed"} 1',
+    );
+    expect(exposition).toContain(
+      'page_storage_failures_total{operation="discard"} 1',
     );
   });
 
