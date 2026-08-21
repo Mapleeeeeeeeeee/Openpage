@@ -127,19 +127,32 @@ function commandsInShellBlock(block) {
         return " ";
       }
       if (character === "'" || character === '"') {
-        if (quote === undefined) quote = character;
-        else if (quote === character) quote = undefined;
-        return " ";
+        if (quote === undefined) {
+          quote = character;
+          return character;
+        }
+        if (quote === character) {
+          quote = undefined;
+          return character;
+        }
       }
       return quote === undefined || character === "\n" ? character : " ";
     })
     .join("");
+  const dynamicExecutable =
+    /(?:^|\n|[;|()]|&&|\bthen\b|\bdo\b)\s*(?:(?:if|while|until|!)\s+)?(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&()]+)?)\s+)*(?:["'`]|\$[{(A-Za-z_])/gmu;
+  assert.doesNotMatch(
+    masked,
+    dynamicExecutable,
+    "publish commands must use a statically auditable executable",
+  );
   const commands = [];
   const commandPosition =
-    /(?:^|\n|[;|&()]|\bthen\b|\bdo\b)\s*(?:(?:if|while|until|!)\s+)?(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&()]+))\s+)*([.]|[A-Za-z_][A-Za-z0-9_.-]*)/gmu;
+    /(?:^|\n|[;|()]|&&|\bthen\b|\bdo\b)\s*(?:(?:if|while|until|!)\s+)?(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&()]+)?)\s+)*([^\s;|&()]+)/gmu;
   for (const match of masked.matchAll(commandPosition)) {
     const commandOffset = match.index + match[0].lastIndexOf(match[1]);
     if (masked[commandOffset + match[1].length] === "=") continue;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=\$$/u.test(match[1])) continue;
     if (!["done", "else", "fi", "then", "do"].includes(match[1]))
       commands.push(match[1]);
   }
@@ -151,6 +164,16 @@ function assertPublishRunIsolation(job) {
   assert.ok(blocks.length > 0, "publish must contain auditable run blocks");
   for (const block of blocks) {
     assert.doesNotMatch(
+      block,
+      /`/u,
+      "publish run blocks must not use backtick command substitution",
+    );
+    assert.doesNotMatch(
+      block,
+      /(?<![>&])&(?![>&])/u,
+      "publish run blocks must not launch background commands",
+    );
+    assert.doesNotMatch(
       block.replace(/\\\r?\n/gu, " "),
       /(?:^|[\s;|&(`])(?:bash|bun|node|npm|npx|pnpm|python[0-9.]*|sh)\b/u,
       "publish run blocks must not invoke script or runtime interpreters",
@@ -161,8 +184,19 @@ function assertPublishRunIsolation(job) {
       "publish run blocks must not execute or inspect repository code",
     );
     for (const command of commandsInShellBlock(block)) {
+      const normalizedPath = command.replaceAll("\\", "/");
+      assert.doesNotMatch(
+        normalizedPath,
+        /(?:^|\/)release-assets(?:\/|$)/u,
+        `publish must not execute a release asset: ${command}`,
+      );
+      const executable = path.posix.basename(normalizedPath);
       assert.ok(
-        PUBLISH_COMMAND_ALLOWLIST.has(command),
+        executable !== "" && executable !== "..",
+        `publish executable cannot be normalized: ${command}`,
+      );
+      assert.ok(
+        PUBLISH_COMMAND_ALLOWLIST.has(executable),
         `publish command is outside the allowlist: ${command}`,
       );
     }
@@ -455,6 +489,24 @@ test("policy rejects an unapproved publish executable even without repository pa
     "          curl https://example.invalid/payload\n",
   );
   assert.throws(() => assertReleasePolicy(mutation));
+});
+
+test("publish command parsing fails closed for paths and asset execution", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  for (const dangerous of [
+    "          /bin/sh -c 'printf unsafe'\n",
+    "          ./tool --publish\n",
+    "          release-assets/tool\n",
+    "          release-assets/gh release upload unexpected\n",
+    '          "$RUNNER_TEMP/tool" --publish\n',
+  ]) {
+    assert.throws(() =>
+      assertReleasePolicy(injectIntoFirstPublishRun(source, dangerous)),
+    );
+  }
 });
 
 test("policy rejects publish when an install gate is removed", async () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -230,6 +230,43 @@ test("every Docker invocation passes through the structural no-publish policy", 
   }
 });
 
+test("Docker orchestration has exactly one child-process command wrapper", async () => {
+  const directory = path.join(workspace, "scripts/docker");
+  const filenames = (await readdir(directory))
+    .filter((filename) => filename.endsWith(".mjs"))
+    .filter((filename) => !filename.endsWith(".test.mjs"));
+  const sources = new Map(
+    await Promise.all(
+      filenames.map(async (filename) => [
+        filename,
+        await sourceFile(`scripts/docker/${filename}`),
+      ]),
+    ),
+  );
+
+  for (const [filename, source] of sources) {
+    assertDockerCommandBoundary(filename, source);
+  }
+  assert.equal(
+    [...sources.values()].filter((source) =>
+      /from ["']node:child_process["']/u.test(source),
+    ).length,
+    1,
+  );
+});
+
+test("Docker command boundary rejects spawn and execFile bypasses", async () => {
+  const smoke = await sourceFile("scripts/docker/smoke.mjs");
+  for (const mutation of [
+    `import { spawn } from "node:child_process";\n${smoke}\nspawn("docker", ["push", "unsafe"]);`,
+    `import { execFile } from "node:child_process";\n${smoke}\nexecFile("docker", ["push", "unsafe"]);`,
+    `import { execa } from "execa";\n${smoke}\nexeca("docker", ["push", "unsafe"]);`,
+    `${smoke}\nprocess.getBuiltinModule("node:child_process").spawn("docker", []);`,
+  ]) {
+    assert.throws(() => assertDockerCommandBoundary("smoke.mjs", mutation));
+  }
+});
+
 test("Docker command policy rejects every publishing command shape", () => {
   const mutations = [
     ["push", "openpage-server:test"],
@@ -281,6 +318,45 @@ test("Docker command policy accepts local build, load, pull, and cleanup command
 
 async function sourceFile(relativePath) {
   return await readFile(path.join(workspace, relativePath), "utf8");
+}
+
+function assertDockerCommandBoundary(filename, source) {
+  const launcherModule =
+    /(?:from\s+["'](?:node:)?child_process["']|require\(\s*["'](?:node:)?child_process["']\s*\)|from\s+["'](?:execa|shelljs|zx)["'])/u;
+  const launcherCall =
+    /(?:\b(?:Bun\.spawn|Deno\.Command)|(?<![.\w])(?:exec|execFile|execFileSync|execSync|execa(?:Command)?|fork|spawn|spawnSync))\s*\(/u;
+  const hiddenBuiltin =
+    /\bprocess\.(?:binding|getBuiltinModule)\s*\([^)]*(?:child_process|spawn_sync)/u;
+
+  if (filename === "command.mjs") {
+    assert.equal(
+      matches(source, /import \{ spawn \} from "node:child_process";/gu),
+      1,
+      "command.mjs must remain the unique process-launch wrapper",
+    );
+    assert.doesNotMatch(
+      source.replace('import { spawn } from "node:child_process";', ""),
+      launcherModule,
+    );
+    assert.doesNotMatch(source, hiddenBuiltin);
+    return;
+  }
+
+  assert.doesNotMatch(
+    source,
+    launcherModule,
+    `${filename} must not import a process launcher`,
+  );
+  assert.doesNotMatch(
+    source,
+    launcherCall,
+    `${filename} must not invoke a process launcher`,
+  );
+  assert.doesNotMatch(
+    source,
+    hiddenBuiltin,
+    `${filename} must not obtain a hidden process launcher`,
+  );
 }
 
 function matches(value, pattern) {
