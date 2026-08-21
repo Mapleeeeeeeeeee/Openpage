@@ -89,6 +89,8 @@ export type HarnessCleanup = {
   listenersClosed: boolean;
   tempRootRemoved: boolean;
   residueBytes: number;
+  workloadRootCount: number;
+  workloadRootsRemoved: boolean;
 };
 
 export type DiskSnapshot = {
@@ -142,9 +144,22 @@ export class DiskHighWaterObserver {
 }
 
 export class PerformanceCleanupError extends AggregateError {
-  public constructor(errors: readonly unknown[]) {
+  public readonly cleanup: HarnessCleanup | undefined;
+
+  public constructor(errors: readonly unknown[], cleanup?: HarnessCleanup) {
     super(errors, "Performance harness cleanup failed");
     this.name = "PerformanceCleanupError";
+    this.cleanup = cleanup;
+  }
+}
+
+export class PerformanceHarnessStartError extends AggregateError {
+  public readonly cleanup: HarnessCleanup;
+
+  public constructor(errors: readonly unknown[], cleanup: HarnessCleanup) {
+    super(errors, "Performance harness startup and cleanup failed");
+    this.name = "PerformanceHarnessStartError";
+    this.cleanup = cleanup;
   }
 }
 
@@ -157,12 +172,16 @@ export type PerformanceRootIdentity = {
 
 export type PerformanceHarnessAdapters = {
   removeSampleDirectory(sampleDirectory: string): Promise<void>;
+  installCli(workspaceRoot: string, tempRoot: string): Promise<InstalledCli>;
+  removePerformanceRoot(identity: PerformanceRootIdentity): Promise<void>;
 };
 
 const defaultHarnessAdapters: PerformanceHarnessAdapters = {
   async removeSampleDirectory(sampleDirectory) {
     await rm(sampleDirectory, { recursive: true, force: true });
   },
+  installCli: installPackedCli,
+  removePerformanceRoot: removeOwnedPerformanceRoot,
 };
 
 export async function verifyPerformanceRootOwnership(
@@ -183,7 +202,12 @@ export async function verifyPerformanceRootOwnership(
     ".performance-harness-owner.json",
   );
   const markerStats = await lstat(markerPath);
-  if (!markerStats.isFile() || markerStats.isSymbolicLink())
+  if (
+    !markerStats.isFile() ||
+    markerStats.isSymbolicLink() ||
+    (markerStats.mode & 0o777) !== 0o600 ||
+    (process.getuid !== undefined && markerStats.uid !== process.getuid())
+  )
     throw new Error("Performance root owner marker is not a regular file");
   const marker = JSON.parse(await readFile(markerPath, "utf8")) as {
     kind?: unknown;
@@ -196,6 +220,43 @@ export async function verifyPerformanceRootOwnership(
     marker.token !== identity.token
   )
     throw new Error("Performance root owner marker mismatch");
+}
+
+export async function removeOwnedPerformanceRoot(
+  identity: PerformanceRootIdentity,
+  removeRoot: (rootPath: string) => Promise<void> = async (rootPath) => {
+    await rm(rootPath, { recursive: true, force: true });
+  },
+): Promise<void> {
+  await verifyPerformanceRootOwnership(identity);
+  const markerPath = path.join(
+    identity.path,
+    ".performance-harness-owner.json",
+  );
+  const markerContents = await readFile(markerPath, "utf8");
+  try {
+    await removeRoot(identity.path);
+  } catch (error: unknown) {
+    const restorationErrors: unknown[] = [error];
+    try {
+      const root = await lstat(identity.path);
+      if (root.dev !== identity.device || root.ino !== identity.inode)
+        throw new Error("Performance root identity changed during removal");
+      if (!(await exists(markerPath)))
+        await writeFile(markerPath, markerContents, {
+          encoding: "utf8",
+          mode: 0o600,
+          flag: "wx",
+        });
+    } catch (restorationError: unknown) {
+      restorationErrors.push(restorationError);
+    }
+    throw new PerformanceCleanupError(restorationErrors);
+  }
+  if (await exists(identity.path))
+    throw new PerformanceCleanupError([
+      new Error("Performance root remained after recursive removal"),
+    ]);
 }
 
 export class PerformanceProcessHarness {
@@ -251,9 +312,6 @@ export class PerformanceProcessHarness {
     this.#rootIdentity = input.rootIdentity;
     this.#adapters = input.adapters;
     this.#ownedPaths.add(input.dataDirectory);
-    this.#ownedPaths.add(
-      path.join(input.tempRoot, ".performance-harness-owner.json"),
-    );
     this.#ownedPaths.add(path.join(input.tempRoot, "fixtures"));
     for (const name of ["packs", "installed-cli", "npm-cache", "npmrc"]) {
       this.#ownedPaths.add(path.join(input.tempRoot, name));
@@ -276,20 +334,11 @@ export class PerformanceProcessHarness {
 
   public static async start(
     workspaceRoot: string,
-    adapters: PerformanceHarnessAdapters = defaultHarnessAdapters,
+    adapterOverrides: Partial<PerformanceHarnessAdapters> = {},
   ): Promise<PerformanceProcessHarness> {
+    const adapters = { ...defaultHarnessAdapters, ...adapterOverrides };
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), "page-performance-"));
     const ownerToken = randomUUID();
-    await writeFile(
-      path.join(tempRoot, ".performance-harness-owner.json"),
-      `${JSON.stringify({
-        kind: "page-performance-root-v1",
-        pid: process.pid,
-        rootName: path.basename(tempRoot),
-        token: ownerToken,
-      })}\n`,
-      { encoding: "utf8", mode: 0o600, flag: "wx" },
-    );
     const rootStats = await lstat(tempRoot);
     const rootIdentity: PerformanceRootIdentity = {
       path: tempRoot,
@@ -297,11 +346,24 @@ export class PerformanceProcessHarness {
       inode: rootStats.ino,
       token: ownerToken,
     };
-    const dataDirectory = path.join(tempRoot, "data");
-    await mkdir(dataDirectory, { recursive: true });
-    const installedCli = await installPackedCli(workspaceRoot, tempRoot);
-    const child = spawnBenchmarkChild(workspaceRoot, dataDirectory);
+    let child: ChildProcess | null = null;
+    let markerWritten = false;
     try {
+      await writeFile(
+        path.join(tempRoot, ".performance-harness-owner.json"),
+        `${JSON.stringify({
+          kind: "page-performance-root-v1",
+          pid: process.pid,
+          rootName: path.basename(tempRoot),
+          token: ownerToken,
+        })}\n`,
+        { encoding: "utf8", mode: 0o600, flag: "wx" },
+      );
+      markerWritten = true;
+      const dataDirectory = path.join(tempRoot, "data");
+      await mkdir(dataDirectory, { recursive: true });
+      const installedCli = await adapters.installCli(workspaceRoot, tempRoot);
+      child = spawnBenchmarkChild(workspaceRoot, dataDirectory);
       const ready = await waitForReady(child, 30_000);
       return new PerformanceProcessHarness({
         workspaceRoot,
@@ -314,8 +376,30 @@ export class PerformanceProcessHarness {
         adapters,
       });
     } catch (error: unknown) {
-      await terminateAndReap(child);
-      await rm(tempRoot, { recursive: true, force: true });
+      const cleanupErrors: unknown[] = [];
+      if (child !== null)
+        await terminateAndReap(child).catch((cleanupError: unknown) =>
+          cleanupErrors.push(cleanupError),
+        );
+      await (
+        markerWritten
+          ? adapters.removePerformanceRoot(rootIdentity)
+          : removeFreshUnmarkedRoot(rootIdentity)
+      ).catch((cleanupError: unknown) => cleanupErrors.push(cleanupError));
+      const tempRootRemoved = !(await exists(tempRoot));
+      if (cleanupErrors.length > 0 || !tempRootRemoved) {
+        throw new PerformanceHarnessStartError([error, ...cleanupErrors], {
+          childExited:
+            child === null ||
+            child.exitCode !== null ||
+            child.signalCode !== null,
+          listenersClosed: child === null,
+          tempRootRemoved,
+          residueBytes: await performanceRootResidueBytes(tempRoot),
+          workloadRootCount: 1,
+          workloadRootsRemoved: tempRootRemoved,
+        });
+      }
       throw error;
     }
   }
@@ -750,13 +834,13 @@ export class PerformanceProcessHarness {
     }
     let residueBeforeRemoval = 0;
     try {
-      residueBeforeRemoval = await recursiveSize(this.tempRoot);
+      residueBeforeRemoval = await performanceRootResidueBytes(this.tempRoot);
     } catch (error: unknown) {
       errors.push(error);
     }
     if (ownsRoot) {
       try {
-        await rm(this.tempRoot, { recursive: true, force: true });
+        await this.#adapters.removePerformanceRoot(this.#rootIdentity);
       } catch (error: unknown) {
         errors.push(error);
       }
@@ -767,11 +851,13 @@ export class PerformanceProcessHarness {
       listenersClosed: graceful,
       tempRootRemoved,
       residueBytes: residueBeforeRemoval,
+      workloadRootCount: 1,
+      workloadRootsRemoved: tempRootRemoved,
     };
     errors.push(...this.#sampleCleanupErrors);
     const uniqueErrors = [...new Set(errors)];
     if (uniqueErrors.length > 0)
-      throw new PerformanceCleanupError(uniqueErrors);
+      throw new PerformanceCleanupError(uniqueErrors, outcome);
     return outcome;
   }
 
@@ -1038,6 +1124,31 @@ function maxDiskSnapshot(
       peak.database + peak.wal + peak.shm + peak.artifacts + peak.temporary,
   };
 }
+
+async function performanceRootResidueBytes(rootPath: string): Promise<number> {
+  const totalBytes = await recursiveSize(rootPath);
+  const markerBytes = await sizeOrZero(
+    path.join(rootPath, ".performance-harness-owner.json"),
+  );
+  return Math.max(0, totalBytes - markerBytes);
+}
+
+async function removeFreshUnmarkedRoot(
+  identity: PerformanceRootIdentity,
+): Promise<void> {
+  const root = await lstat(identity.path);
+  if (
+    !root.isDirectory() ||
+    root.isSymbolicLink() ||
+    root.dev !== identity.device ||
+    root.ino !== identity.inode ||
+    (process.getuid !== undefined && root.uid !== process.getuid()) ||
+    (root.mode & 0o777) !== 0o700
+  )
+    throw new Error("Fresh performance root identity changed");
+  await rm(identity.path, { recursive: true, force: true });
+}
+
 async function exists(filePath: string): Promise<boolean> {
   try {
     await stat(filePath);

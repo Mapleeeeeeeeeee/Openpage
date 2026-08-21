@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { comparePerformance } from "./comparator.ts";
-import { PerformanceProcessHarness } from "./process-harness.ts";
+import {
+  PerformanceCleanupError,
+  PerformanceHarnessStartError,
+  PerformanceProcessHarness,
+  type PerformanceHarnessAdapters,
+} from "./process-harness.ts";
 import {
   profileForName,
   type PerformanceProfile,
@@ -35,6 +40,7 @@ export type RunPerformanceOptions = {
   signal?: AbortSignal;
   resultsDirectory?: string;
   readyFile?: string;
+  harnessAdapters?: Partial<PerformanceHarnessAdapters>;
 };
 
 export class PerformanceRunAggregateError extends AggregateError {
@@ -69,6 +75,8 @@ export async function runPerformance(
     listenersClosed: false,
     tempRootRemoved: false,
     residueBytes: 0,
+    workloadRootCount: 0,
+    workloadRootsRemoved: false,
   };
   let failure: { stage: string; message: string } | null = null;
   let primaryError: unknown = null;
@@ -79,7 +87,10 @@ export async function runPerformance(
       options.baselineName,
     );
     try {
-      harness = await PerformanceProcessHarness.start(options.workspaceRoot);
+      harness = await PerformanceProcessHarness.start(
+        options.workspaceRoot,
+        options.harnessAdapters,
+      );
       if (options.readyFile !== undefined) {
         await writeFile(
           options.readyFile,
@@ -139,6 +150,11 @@ export async function runPerformance(
         try {
           cleanup = await harness.close();
         } catch (cleanupError: unknown) {
+          if (
+            cleanupError instanceof PerformanceCleanupError &&
+            cleanupError.cleanup !== undefined
+          )
+            cleanup = cleanupError.cleanup;
           const combined = combineRunFailures(
             primaryError ??
               new Error(failure?.message ?? "Performance run failed"),
@@ -155,20 +171,26 @@ export async function runPerformance(
     } catch (error: unknown) {
       primaryError ??= error;
       failure ??= { stage: "harness", message: safeMessage(error) };
+      if (error instanceof PerformanceHarnessStartError)
+        cleanup = error.cleanup;
       if (harness === null) {
-        cleanup = {
-          childExited: true,
-          listenersClosed: true,
-          tempRootRemoved: true,
-          residueBytes: 0,
-        };
+        if (!(error instanceof PerformanceHarnessStartError))
+          cleanup = {
+            childExited: true,
+            listenersClosed: true,
+            tempRootRemoved: true,
+            residueBytes: 0,
+            workloadRootCount: 1,
+            workloadRootsRemoved: true,
+          };
       }
     }
     if (
       !cleanup.childExited ||
       !cleanup.listenersClosed ||
       !cleanup.tempRootRemoved ||
-      cleanup.residueBytes !== 0
+      cleanup.residueBytes !== 0 ||
+      !cleanup.workloadRootsRemoved
     ) {
       failure ??= {
         stage: "cleanup",

@@ -18,10 +18,11 @@ test(
         const isolatedRoot = await mkdtemp(
           path.join(os.tmpdir(), "page-performance-signal-"),
         );
-        const resultsDirectory = path.join(isolatedRoot, "results");
-        const readyFile = path.join(isolatedRoot, "ready.json");
-        await mkdir(resultsDirectory);
-        const rootsBefore = await ownedPerformanceRoots();
+        const tempDirectory = path.join(isolatedRoot, "tmp");
+        const resultsDirectory = path.join(tempDirectory, "results");
+        const readyFile = path.join(tempDirectory, "ready.json");
+        await mkdir(resultsDirectory, { recursive: true });
+        const rootsBefore = await ownedPerformanceRoots(tempDirectory);
         const entry =
           scenario === "verify"
             ? "scripts/performance/verify-full.ts"
@@ -35,6 +36,9 @@ test(
             NODE_ENV: "test",
             PERF_TEST_RESULTS_DIR: resultsDirectory,
             PERF_TEST_READY_FILE: readyFile,
+            TMPDIR: tempDirectory,
+            TMP: tempDirectory,
+            TEMP: tempDirectory,
           },
           stdio: ["ignore", "pipe", "pipe"],
         });
@@ -64,7 +68,7 @@ test(
               stdout,
             ),
         );
-        await waitForCleanup(rootsBefore, resultsDirectory);
+        await waitForCleanup(rootsBefore, resultsDirectory, tempDirectory);
         const ready = JSON.parse(await readFile(readyFile, "utf8")) as {
           managementUrl: string;
           artifactUrl: string;
@@ -82,11 +86,13 @@ test(
   },
 );
 
-async function ownedPerformanceRoots(): Promise<Set<string>> {
+async function ownedPerformanceRoots(
+  tempDirectory: string,
+): Promise<Set<string>> {
   const roots = new Set<string>();
-  for (const name of await readdir(os.tmpdir())) {
+  for (const name of await readdir(tempDirectory)) {
     if (!name.startsWith("page-performance-")) continue;
-    const root = path.join(os.tmpdir(), name);
+    const root = path.join(tempDirectory, name);
     try {
       const marker = JSON.parse(
         await readFile(
@@ -109,9 +115,10 @@ async function ownedPerformanceRoots(): Promise<Set<string>> {
 async function waitForCleanup(
   rootsBefore: Set<string>,
   resultsDirectory: string,
+  tempDirectory: string,
 ): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
-    const rootsAfter = await ownedPerformanceRoots();
+    const rootsAfter = await ownedPerformanceRoots(tempDirectory);
     const newRoots = [...rootsAfter].filter((root) => !rootsBefore.has(root));
     const lockExists = await exists(
       path.join(resultsDirectory, ".benchmark.lock"),

@@ -7,6 +7,7 @@ import {
   mkdtemp,
   open,
   readFile,
+  readdir,
   rename,
   rm,
   stat,
@@ -22,9 +23,10 @@ import {
   DiskHighWaterObserver,
   PerformanceCleanupError,
   PerformanceProcessHarness,
+  removeOwnedPerformanceRoot,
   verifyPerformanceRootOwnership,
 } from "../performance/process-harness.ts";
-import { QUICK_PROFILE } from "../performance/profiles.ts";
+import { FULL_PROFILE, QUICK_PROFILE } from "../performance/profiles.ts";
 import { runProfileWorkloads } from "../performance/workloads.ts";
 import { assertNoFdLeak } from "../performance/workloads.ts";
 import { acquireRunLock, runPerformance } from "../performance/run.ts";
@@ -238,6 +240,8 @@ test(
         listenersClosed: true,
         tempRootRemoved: true,
         residueBytes: 0,
+        workloadRootCount: 1,
+        workloadRootsRemoved: true,
       });
       await assert.rejects(fetch(`${managementUrl}/health`));
     }
@@ -252,6 +256,8 @@ test(
       listenersClosed: true,
       tempRootRemoved: true,
       residueBytes: 0,
+      workloadRootCount: 1,
+      workloadRootsRemoved: true,
     });
   },
 );
@@ -287,6 +293,142 @@ test("run lock rejects a parallel benchmark and becomes reusable after release",
   }
 });
 
+test(
+  "quick and full reduced runs remove every root in their isolated temp namespace and report an injected startup leak",
+  { timeout: 120_000 },
+  async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "page-root-sandbox-"));
+    const previousTemp = {
+      TMPDIR: process.env.TMPDIR,
+      TMP: process.env.TMP,
+      TEMP: process.env.TEMP,
+    };
+    process.env.TMPDIR = sandbox;
+    process.env.TMP = sandbox;
+    process.env.TEMP = sandbox;
+    let leakedRoot: Parameters<typeof removeOwnedPerformanceRoot>[0] | null =
+      null;
+    try {
+      const profiles = [
+        {
+          ...QUICK_PROFILE,
+          identity: "quick-root-cleanup-test",
+          overridden: true,
+          workloads: [
+            {
+              ...QUICK_PROFILE.workloads[0]!,
+              warmup: { kind: "samples" as const, value: 0 },
+              requiredSamples: 1,
+            },
+            {
+              ...QUICK_PROFILE.workloads[3]!,
+              warmup: { kind: "samples" as const, value: 10 },
+              requiredSamples: 10,
+            },
+          ],
+        },
+        {
+          ...FULL_PROFILE,
+          identity: "full-root-cleanup-test",
+          overridden: true,
+          workloads: [
+            {
+              ...FULL_PROFILE.workloads[0]!,
+              warmup: { kind: "samples" as const, value: 0 },
+              requiredSamples: 1,
+            },
+          ],
+        },
+      ];
+      for (const [index, profile] of profiles.entries()) {
+        const resultsDirectory = path.join(sandbox, `results-${index}`);
+        const result = await runPerformance({
+          workspaceRoot,
+          resultsDirectory,
+          profile,
+        });
+        assert.equal(result.status, "complete");
+        assert.deepEqual(result.cleanup, {
+          childExited: true,
+          listenersClosed: true,
+          tempRootRemoved: true,
+          residueBytes: 0,
+          workloadRootCount: 1,
+          workloadRootsRemoved: true,
+        });
+        assert.deepEqual(await performanceRoots(sandbox), []);
+      }
+
+      const installFailedCleanly = await runPerformance({
+        workspaceRoot,
+        resultsDirectory: path.join(sandbox, "install-failed-results"),
+        profile: {
+          ...QUICK_PROFILE,
+          identity: "quick-install-failure-test",
+          overridden: true,
+          workloads: [],
+        },
+        harnessAdapters: {
+          async installCli() {
+            throw new Error("Injected CLI install failure");
+          },
+        },
+      });
+      assert.equal(installFailedCleanly.status, "incomplete");
+      assert.deepEqual(installFailedCleanly.cleanup, {
+        childExited: true,
+        listenersClosed: true,
+        tempRootRemoved: true,
+        residueBytes: 0,
+        workloadRootCount: 1,
+        workloadRootsRemoved: true,
+      });
+      assert.deepEqual(await performanceRoots(sandbox), []);
+
+      const failed = await runPerformance({
+        workspaceRoot,
+        resultsDirectory: path.join(sandbox, "failed-results"),
+        profile: {
+          ...QUICK_PROFILE,
+          identity: "quick-root-leak-test",
+          overridden: true,
+          workloads: [],
+        },
+        harnessAdapters: {
+          async installCli() {
+            throw new Error("Injected CLI install failure");
+          },
+          async removePerformanceRoot(identity) {
+            leakedRoot = identity;
+            throw new Error("Injected performance root removal failure");
+          },
+        },
+      });
+      assert.equal(failed.status, "incomplete");
+      assert.equal(failed.failure?.stage, "harness");
+      assert.deepEqual(failed.cleanup, {
+        childExited: true,
+        listenersClosed: true,
+        tempRootRemoved: false,
+        residueBytes: 0,
+        workloadRootCount: 1,
+        workloadRootsRemoved: false,
+      });
+      assert.equal((await performanceRoots(sandbox)).length, 1);
+      assert.notEqual(leakedRoot, null);
+      if (leakedRoot !== null) await removeOwnedPerformanceRoot(leakedRoot);
+      assert.deepEqual(await performanceRoots(sandbox), []);
+    } finally {
+      restoreEnvironment("TMPDIR", previousTemp.TMPDIR);
+      restoreEnvironment("TMP", previousTemp.TMP);
+      restoreEnvironment("TEMP", previousTemp.TEMP);
+      if (leakedRoot !== null)
+        await removeOwnedPerformanceRoot(leakedRoot).catch(() => undefined);
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  },
+);
+
 test("root ownership verification preserves missing, mismatched, symlinked, and identity-swapped roots", async () => {
   const parent = await mkdtemp(path.join(os.tmpdir(), "page-root-owner-test-"));
   const root = path.join(parent, "page-performance-owned");
@@ -308,6 +450,15 @@ test("root ownership verification preserves missing, mismatched, symlinked, and 
     token,
   };
   try {
+    await verifyPerformanceRootOwnership(identity);
+    await assert.rejects(
+      removeOwnedPerformanceRoot(identity, async () => {
+        await rm(markerPath);
+        throw new Error("Injected recursive root removal failure");
+      }),
+      PerformanceCleanupError,
+    );
+    assert.equal(await readFile(markerPath, "utf8"), marker);
     await verifyPerformanceRootOwnership(identity);
     await rm(markerPath);
     await assert.rejects(verifyPerformanceRootOwnership(identity));
@@ -368,6 +519,8 @@ test(
         listenersClosed: true,
         tempRootRemoved: true,
         residueBytes: 0,
+        workloadRootCount: 1,
+        workloadRootsRemoved: true,
       });
       const retry = await runPerformance({
         workspaceRoot,
@@ -445,6 +598,8 @@ test(
       listenersClosed: true,
       tempRootRemoved: true,
       residueBytes: 0,
+      workloadRootCount: 1,
+      workloadRootsRemoved: true,
     });
   },
 );
@@ -737,4 +892,18 @@ function processAlive(pid: number): boolean {
       (error as NodeJS.ErrnoException).code === "EPERM"
     );
   }
+}
+
+async function performanceRoots(directory: string): Promise<string[]> {
+  return (await readdir(directory))
+    .filter((entry) => entry.startsWith("page-performance-"))
+    .sort();
+}
+
+function restoreEnvironment(
+  name: "TMPDIR" | "TMP" | "TEMP",
+  value: string | undefined,
+): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
 }

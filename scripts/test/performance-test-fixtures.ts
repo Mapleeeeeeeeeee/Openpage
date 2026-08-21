@@ -286,6 +286,8 @@ export function completeResult(
       listenersClosed: true,
       tempRootRemoved: true,
       residueBytes: 0,
+      workloadRootCount: 1,
+      workloadRootsRemoved: true,
     },
     comparisons: workloads.flatMap((workload) =>
       TEST_COMPARISON_DEFINITIONS.map((definition) => ({

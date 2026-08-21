@@ -45,7 +45,9 @@ export function validateFullResult(value: unknown): PerformanceResultV1 {
     !result.cleanup.childExited ||
     !result.cleanup.listenersClosed ||
     !result.cleanup.tempRootRemoved ||
-    result.cleanup.residueBytes !== 0
+    result.cleanup.residueBytes !== 0 ||
+    !result.cleanup.workloadRootsRemoved ||
+    result.cleanup.workloadRootCount !== 1
   ) {
     throw new Error("Full result cleanup is incomplete");
   }
