@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   assertExactDeploymentHistory,
   assertSanitizedFatalRecords,
+  stoppedContainerLoopbackOrigins,
 } from "./assertions.mjs";
 import { run, runDocker } from "./command.mjs";
 import {
@@ -598,14 +599,8 @@ async function invalidContainerCase(
     ),
     `${caseName} did not mount writable /data`,
   );
-  for (const port of ["3000/tcp", "3001/tcp", "9464/tcp"]) {
-    const binding = inspect.NetworkSettings.Ports?.[port]?.[0];
-    assert(
-      binding?.HostIp === "127.0.0.1" && binding.HostPort !== undefined,
-      `${caseName} did not publish ${port} exclusively to host loopback`,
-    );
-    await assertUnreachable(`http://127.0.0.1:${binding.HostPort}`);
-  }
+  for (const origin of stoppedContainerLoopbackOrigins(inspect))
+    await assertUnreachable(origin);
   const logResult = await runDocker(["logs", name]);
   const logs = `${logResult.stdout}\n${logResult.stderr}`
     .trim()

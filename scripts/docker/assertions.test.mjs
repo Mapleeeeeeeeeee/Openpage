@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   assertExactDeploymentHistory,
   assertSanitizedFatalRecords,
+  stoppedContainerLoopbackOrigins,
 } from "./assertions.mjs";
 
 const VERSION_ONE_ID = "11111111-1111-4111-8111-111111111111";
@@ -71,6 +72,47 @@ test("fatal privacy rejects injected markers and Unix, file URL, or Windows abso
   }
 });
 
+test("stopped invalid containers retain the configured loopback boundary after runtime mappings are released", () => {
+  const inspect = stoppedContainerInspect();
+  assert.deepEqual(stoppedContainerLoopbackOrigins(inspect), []);
+
+  inspect.NetworkSettings.Ports = {
+    "3000/tcp": [{ HostIp: "127.0.0.1", HostPort: "41000" }],
+    "3001/tcp": null,
+    "9464/tcp": [{ HostIp: "127.0.0.1", HostPort: "41001" }],
+  };
+  assert.deepEqual(stoppedContainerLoopbackOrigins(inspect), [
+    "http://127.0.0.1:41000",
+    "http://127.0.0.1:41001",
+  ]);
+});
+
+test("stopped container network oracle rejects boundary and lifecycle mutations", () => {
+  const mutations = [
+    (inspect) => (inspect.State.Running = true),
+    (inspect) => delete inspect.HostConfig.PortBindings["3000/tcp"],
+    (inspect) =>
+      (inspect.HostConfig.PortBindings["3000/tcp"][0].HostIp = "0.0.0.0"),
+    (inspect) =>
+      (inspect.HostConfig.PortBindings["3000/tcp"][0].HostPort = null),
+    (inspect) =>
+      (inspect.HostConfig.PortBindings["8080/tcp"] = [
+        { HostIp: "127.0.0.1", HostPort: "" },
+      ]),
+    (inspect) =>
+      (inspect.NetworkSettings.Ports = {
+        "3000/tcp": [{ HostIp: "0.0.0.0", HostPort: "41000" }],
+        "3001/tcp": null,
+        "9464/tcp": null,
+      }),
+  ];
+  for (const mutate of mutations) {
+    const inspect = stoppedContainerInspect();
+    mutate(inspect);
+    assert.throws(() => stoppedContainerLoopbackOrigins(inspect));
+  }
+});
+
 function expectedVersions() {
   return [
     expectedVersion(VERSION_TWO_ID, 2, 48, true),
@@ -109,5 +151,20 @@ function fatalRecord(files) {
       cause: null,
       aggregate: [],
     },
+  };
+}
+
+function stoppedContainerInspect() {
+  return {
+    State: { Running: false },
+    HostConfig: {
+      PortBindings: Object.fromEntries(
+        ["3000/tcp", "3001/tcp", "9464/tcp"].map((port) => [
+          port,
+          [{ HostIp: "127.0.0.1", HostPort: "" }],
+        ]),
+      ),
+    },
+    NetworkSettings: { Ports: {} },
   };
 }

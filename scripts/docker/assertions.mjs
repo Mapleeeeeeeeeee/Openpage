@@ -14,6 +14,7 @@ const DEPLOYMENT_FIELDS = [
 const CANONICAL_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const EMBEDDED_ABSOLUTE_PATH =
   /(?:file:\/\/\/|(?:^|[\s"'(])\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+)/u;
+const SERVER_PORTS = ["3000/tcp", "3001/tcp", "9464/tcp"];
 
 export function assertExactDeploymentHistory(site, expected) {
   assert(
@@ -89,6 +90,61 @@ export function assertSanitizedFatalRecords(records, sensitiveMarkers) {
       `Fatal stack frame uses an undocumented path form: ${frame.file}`,
     );
   }
+}
+
+export function stoppedContainerLoopbackOrigins(inspect) {
+  assert(
+    inspect?.State?.Running === false,
+    "Invalid container must be stopped before listener checks",
+  );
+  const configured = inspect?.HostConfig?.PortBindings;
+  assert(
+    typeof configured === "object" && configured !== null,
+    "Invalid container has no configured port bindings",
+  );
+  assert(
+    Object.keys(configured).sort().join(",") ===
+      [...SERVER_PORTS].sort().join(","),
+    "Invalid container configured ports differ from the three server planes",
+  );
+  for (const port of SERVER_PORTS) {
+    const bindings = configured[port];
+    assert(
+      Array.isArray(bindings) &&
+        bindings.length === 1 &&
+        bindings[0]?.HostIp === "127.0.0.1" &&
+        typeof bindings[0]?.HostPort === "string",
+      `Invalid container did not configure ${port} exclusively on host loopback`,
+    );
+  }
+
+  const runtime = inspect?.NetworkSettings?.Ports;
+  if (runtime === undefined || runtime === null) return [];
+  assert(
+    typeof runtime === "object" &&
+      Object.keys(runtime).every((port) => SERVER_PORTS.includes(port)),
+    "Invalid container runtime exposed an unexpected port",
+  );
+  const origins = [];
+  for (const port of SERVER_PORTS) {
+    const bindings = runtime[port];
+    if (bindings === undefined || bindings === null) continue;
+    assert(
+      Array.isArray(bindings) && bindings.length === 1,
+      `Invalid container retained ambiguous runtime bindings for ${port}`,
+    );
+    const binding = bindings[0];
+    const hostPort = Number(binding?.HostPort);
+    assert(
+      binding?.HostIp === "127.0.0.1" &&
+        Number.isInteger(hostPort) &&
+        hostPort >= 1 &&
+        hostPort <= 65_535,
+      `Invalid container retained a non-loopback runtime binding for ${port}`,
+    );
+    origins.push(`http://127.0.0.1:${hostPort}`);
+  }
+  return origins;
 }
 
 function collectFrames(error) {
