@@ -7,7 +7,7 @@ import {
   ApplicationLifecycleError,
   ApplicationStartupPhaseError,
 } from "./application-lifecycle-error.js";
-import { loadConfig } from "./config.js";
+import { CONFIG_VALIDATION_ISSUE_IDS, loadConfig } from "./config.js";
 import { createSystemOperationContext } from "./observability/operation-context.js";
 import {
   createStructuredLogger,
@@ -98,7 +98,10 @@ export function startupDiagnosticForError(error: unknown): SafeDiagnosticCode {
   if (!(error instanceof ZodError)) return "STARTUP_FAILED";
   if (
     error.issues.some(
-      (issue) => issue.path.map(String).join(".") === "METRICS_HOST",
+      (issue) =>
+        issue.code === "custom" &&
+        issue.params?.configValidationIssueId ===
+          CONFIG_VALIDATION_ISSUE_IDS.METRICS_HOST_INVALID,
     )
   ) {
     return "CONFIG_METRICS_HOST_INVALID";
@@ -106,10 +109,9 @@ export function startupDiagnosticForError(error: unknown): SafeDiagnosticCode {
   if (
     error.issues.some(
       (issue) =>
-        issue.path.map(String).join(".") === "ARTIFACT_PUBLIC_BASE_URL" &&
-        /^Management and artifact public (?:origins|hosts) must be different$/u.test(
-          issue.message,
-        ),
+        issue.code === "custom" &&
+        issue.params?.configValidationIssueId ===
+          CONFIG_VALIDATION_ISSUE_IDS.PUBLIC_HOST_CONFLICT,
     )
   ) {
     return "CONFIG_PUBLIC_HOST_CONFLICT";

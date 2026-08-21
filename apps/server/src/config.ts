@@ -11,6 +11,17 @@ import { z } from "zod";
 import { DEFAULT_UPLOAD_POLICY } from "./storage/upload-policy.js";
 
 export const DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS = 60;
+export const CONFIG_VALIDATION_ISSUE_IDS = {
+  PUBLIC_HOST_CONFLICT: "public_host_conflict",
+  METRICS_HOST_INVALID: "metrics_host_invalid",
+} as const;
+
+export type ConfigValidationIssueId =
+  (typeof CONFIG_VALIDATION_ISSUE_IDS)[keyof typeof CONFIG_VALIDATION_ISSUE_IDS];
+
+export type ConfigValidationIssueParams = {
+  configValidationIssueId: ConfigValidationIssueId;
+};
 
 const positiveInteger = (
   defaultValue: number,
@@ -44,6 +55,9 @@ const listenerHost = z
         code: "custom",
         message:
           "Host must be an IPv4 address, IPv6 address, or RFC 1123 hostname",
+        params: configValidationIssueParams(
+          CONFIG_VALIDATION_ISSUE_IDS.METRICS_HOST_INVALID,
+        ),
       });
     }
   });
@@ -161,6 +175,9 @@ const environmentSchema = z
         code: "custom",
         message: "Management and artifact public origins must be different",
         path: ["ARTIFACT_PUBLIC_BASE_URL"],
+        params: configValidationIssueParams(
+          CONFIG_VALIDATION_ISSUE_IDS.PUBLIC_HOST_CONFLICT,
+        ),
       });
     }
     if (
@@ -173,6 +190,9 @@ const environmentSchema = z
         code: "custom",
         message: "Management and artifact public hosts must be different",
         path: ["ARTIFACT_PUBLIC_BASE_URL"],
+        params: configValidationIssueParams(
+          CONFIG_VALIDATION_ISSUE_IDS.PUBLIC_HOST_CONFLICT,
+        ),
       });
     }
   });
@@ -246,4 +266,10 @@ function canonicalPublicHostname(hostname: string): string {
     return hostname;
   }
   return hostname.toLowerCase().replace(/\.+$/u, "");
+}
+
+function configValidationIssueParams(
+  configValidationIssueId: ConfigValidationIssueId,
+): ConfigValidationIssueParams {
+  return { configValidationIssueId };
 }
