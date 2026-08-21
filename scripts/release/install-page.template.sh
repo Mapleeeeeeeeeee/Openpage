@@ -382,7 +382,9 @@ function validateOwnedDirectoryRetirement(paths, recordFile, retirement) {
   if (!hasExactKeys(retirement, ["schemaVersion", "owner", "kind", "id", "prefix", "source", "tombstone", "state", "identity", "markerSha256"]) ||
       !isOwnedMarker(retirement, { prefix: paths.prefix }) || !["lock", "control"].includes(retirement.kind) ||
       !/^[0-9a-f]{16}$/.test(retirement.id) || !["prepared", "renamed"].includes(retirement.state) ||
-      !/^[0-9a-f]{64}$/.test(retirement.markerSha256)) fail("owned directory retirement record is invalid");
+      !/^[0-9a-f]{64}$/.test(retirement.markerSha256) ||
+      !hasExactKeys(retirement.identity, ["device", "inode"]) ||
+      !/^\d+$/.test(retirement.identity.device) || !/^\d+$/.test(retirement.identity.inode)) fail("owned directory retirement record is invalid");
   const parent = retirement.kind === "lock" ? paths.control : paths.share;
   const source = retirement.kind === "lock" ? paths.lock : paths.control;
   if (recordFile !== retirementRecordFile(parent, retirement.kind, retirement.id) || retirement.source !== source || retirement.tombstone !== retirementTombstone(parent, retirement.kind, retirement.id)) fail("owned directory retirement paths are invalid");
@@ -398,7 +400,7 @@ function retireOwnedDirectory(paths, kind, source, parent, verifySource) {
   const id = randomBytes(8).toString("hex");
   const recordFile = retirementRecordFile(parent, kind, id);
   const markerFile = path.join(source, "owner.json");
-  const retirement = { schemaVersion: 1, owner: OWNER_IDENTITY, kind, id, prefix: paths.prefix, source, tombstone: retirementTombstone(parent, kind, id), state: "prepared", identity: null, markerSha256: sha256(markerFile) };
+  const retirement = { schemaVersion: 1, owner: OWNER_IDENTITY, kind, id, prefix: paths.prefix, source, tombstone: retirementTombstone(parent, kind, id), state: "prepared", identity: directoryIdentity(source), markerSha256: sha256(markerFile) };
   verifySource(source, retirement.markerSha256);
   writeAtomic(recordFile, `${JSON.stringify(retirement)}\n`);
   completeOwnedDirectoryRetirement(paths, recordFile, retirement, verifySource);
@@ -411,11 +413,15 @@ function completeOwnedDirectoryRetirement(paths, recordFile, retirement, verifyS
     const tombstoneStat = lstatMaybe(retirement.tombstone);
     if (sourceStat && tombstoneStat) fail("owned directory and retirement tombstone both exist");
     if (sourceStat) {
+      if (!sameDirectoryIdentity(retirement.source, retirement.identity)) fail("owned directory retirement source changed concurrently; refusing rename");
       verifySource(retirement.source, retirement.markerSha256);
       renameDurable(retirement.source, retirement.tombstone);
-    } else if (tombstoneStat) verifySource(retirement.tombstone, retirement.markerSha256);
+    } else if (tombstoneStat) {
+      if (!sameDirectoryIdentity(retirement.tombstone, retirement.identity)) fail("owned directory retirement tombstone changed concurrently; refusing deletion");
+      verifySource(retirement.tombstone, retirement.markerSha256);
+    }
     else { unlinkDurable(recordFile); return; }
-    retirement.identity = directoryIdentity(retirement.tombstone);
+    if (!sameDirectoryIdentity(retirement.tombstone, retirement.identity)) fail("owned directory identity changed during retirement rename");
     retirement.state = "renamed";
     writeAtomic(recordFile, `${JSON.stringify(retirement)}\n`);
   }

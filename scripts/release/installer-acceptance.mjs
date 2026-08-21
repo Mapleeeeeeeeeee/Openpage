@@ -277,6 +277,20 @@ async function invokeFromStdin(args, environment) {
   };
 }
 
+function spawnInvocation(args, environment) {
+  const child = spawn("/bin/sh", [installer, ...args], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
+  const stdout = [];
+  const stderr = [];
+  child.stdout.on("data", (chunk) => stdout.push(chunk));
+  child.stderr.on("data", (chunk) => stderr.push(chunk));
+  const result = once(child, "exit").then(([status, signal]) => ({
+    status: status ?? signal,
+    stdout: Buffer.concat(stdout).toString("utf8"),
+    stderr: Buffer.concat(stderr).toString("utf8"),
+  }));
+  return { child, result };
+}
+
 async function invokeInteractive(args, answers, environment) {
   const quote = (value) => `'${value.replaceAll("'", `'"'"'`)}'`;
   const installerCommand = ["/bin/sh", installer, ...args];
@@ -337,6 +351,12 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
   const originalWriteFile = fs.writeFileSync;
   const descriptors = new Map();
   let writeFaultTriggered = false;
+  const pauseAt = (stage, kind) => {
+    if (process.env.OPENPAGE_PAUSE_STAGE !== stage || (process.env.OPENPAGE_PAUSE_KIND && process.env.OPENPAGE_PAUSE_KIND !== kind)) return;
+    fs.writeFileSync(process.env.OPENPAGE_PAUSE_READY, stage + "\\n");
+    const waiter = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync(process.env.OPENPAGE_PAUSE_RESUME)) Atomics.wait(waiter, 0, 0, 20);
+  };
   const writeFault = (stage, target) => {
     if (writeFaultTriggered || process.env.OPENPAGE_WRITE_FAULT_STAGE !== stage || !String(target).includes(process.env.OPENPAGE_WRITE_FAULT_MATCH || "__OPENPAGE_NO_WRITE_FAULT__")) return;
     writeFaultTriggered = true;
@@ -400,12 +420,14 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
     const destinationText = String(destination);
     let killAfterRename = false;
     let throwAfterRename = false;
+    let ownedRecordKind = null;
     if (process.env.OPENPAGE_KILL_RENAME_INCLUDES && destinationText.includes(process.env.OPENPAGE_KILL_RENAME_INCLUDES)) killAfterRename = true;
     if (destinationText.endsWith("/retired-transaction.json") && process.env.OPENPAGE_KILL_RETIRE_STEP) {
       const retirement = JSON.parse(fs.readFileSync(source, "utf8"));
       if ((retirement.state === "prepared" && process.env.OPENPAGE_KILL_RETIRE_STEP === "record-prepared") ||
           (retirement.state === "renamed" && process.env.OPENPAGE_KILL_RETIRE_STEP === "record-renamed")) killAfterRename = true;
     }
+    if (/\.(?:lock|openpage-installer)-retirement-[0-9a-f]{16}\.json$/.test(destinationText)) ownedRecordKind = JSON.parse(fs.readFileSync(source, "utf8")).kind;
     if (destinationText.includes("/.retired-") && process.env.OPENPAGE_KILL_RETIRE_STEP === "tombstone-renamed") killAfterRename = true;
     const ownedRenameKind = destinationText.includes("/.lock-retired-") ? "lock" : destinationText.includes("/.openpage-installer-retired-") ? "control" : null;
     if (ownedRenameKind === process.env.OPENPAGE_OWNED_RETIRE_KIND && process.env.OPENPAGE_OWNED_RETIRE_STEP === "renamed") killAfterRename = true;
@@ -426,6 +448,8 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
     const result = originalRename.apply(this, arguments);
     trace("rename:" + String(source) + ">" + String(destination));
     writeFault("rename", destination);
+    if (ownedRecordKind) pauseAt("owned-record-written", ownedRecordKind);
+    if (destinationText.endsWith("/active-transaction.json")) pauseAt("active-written", "transaction");
     if (throwAfterRename) {
       const replacement = process.env.OPENPAGE_FOREIGN_REPLACE_PATH;
       if (replacement) {
@@ -1912,6 +1936,70 @@ test("normal locks, stale locks, and empty control roots recover from owned reti
       assert.deepEqual((await readdir(control)).filter((entry) => entry.startsWith(".lock-retire")), []);
       assert.deepEqual((await readdir(path.join(prefix, "share"))).filter((entry) => entry.startsWith(".openpage-installer-retire")), []);
     }
+  }
+});
+
+test("a paused prepared retirement cannot rename or delete another actor's recreated formal directory", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-retirement-aba-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
+  const injector = await createFaultInjector(root);
+  for (const kind of ["lock", "control"]) {
+    const scenario = path.join(root, kind);
+    const prefix = path.join(scenario, "prefix");
+    const environment = { HOME: path.join(scenario, "home"), PATH: commandPath };
+    await mkdir(environment.HOME, { recursive: true });
+    if (kind === "control") {
+      const installed = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+      assert.equal(installed.status, 0, installed.stderr);
+    }
+    const aReady = path.join(scenario, "a-ready");
+    const aResume = path.join(scenario, "a-resume");
+    const actorA = spawnInvocation(
+      kind === "control" ? ["--uninstall", "--prefix", prefix, "--non-interactive"] : ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+      {
+        ...environment,
+        NODE_OPTIONS: `--require=${injector}`,
+        OPENPAGE_PAUSE_STAGE: "owned-record-written",
+        OPENPAGE_PAUSE_KIND: kind,
+        OPENPAGE_PAUSE_READY: aReady,
+        OPENPAGE_PAUSE_RESUME: aResume,
+      },
+    );
+    await Promise.race([
+      waitForFile(aReady),
+      actorA.result.then((result) => { throw new Error(`actor A exited before pause: ${result.stderr}`); }),
+    ]);
+
+    const bReady = path.join(scenario, "b-ready");
+    const bResume = path.join(scenario, "b-resume");
+    const actorB = spawnInvocation(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], {
+      ...environment,
+      NODE_OPTIONS: `--require=${injector}`,
+      OPENPAGE_PAUSE_STAGE: "active-written",
+      OPENPAGE_PAUSE_KIND: "transaction",
+      OPENPAGE_PAUSE_READY: bReady,
+      OPENPAGE_PAUSE_RESUME: bResume,
+    });
+    await Promise.race([
+      waitForFile(bReady),
+      actorB.result.then((result) => { throw new Error(`actor B exited before pause: ${result.stderr}`); }),
+    ]);
+    const protectedMarker = kind === "lock"
+      ? path.join(prefix, "share", ".openpage-installer", "lock", "owner.json")
+      : path.join(prefix, "share", ".openpage-installer", "owner.json");
+    const before = await readFile(protectedMarker);
+    await writeFile(aResume, "resume\n");
+    const aResult = await actorA.result;
+    assert.notEqual(aResult.status, 0);
+    assert.match(aResult.stderr, /retirement source changed concurrently; refusing rename/u);
+    assert.deepEqual(await readFile(protectedMarker), before);
+    await writeFile(bResume, "resume\n");
+    const bResult = await actorB.result;
+    assert.equal(bResult.status, 0, bResult.stderr);
+    assert.equal((await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim(), "0.1.0");
   }
 });
 
