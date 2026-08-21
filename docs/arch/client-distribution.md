@@ -62,11 +62,11 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 
 ### 修改
 
-| File                         | Change                                                                                                                |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `package.json`               | 加入 `ci`、`docs:check`、`release:package`、`release:verify`、`release:test` 與 installer acceptance scripts。        |
-| `.gitignore`                 | 忽略本機 release staging／output，不忽略 tracked installer。                                                          |
-| `README.md`                  | 加入下載後檢閱再安裝、`curl \| sh`、non-interactive 與 Server 分離部署的入口。                                         |
+| File           | Change                                                                                                         |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `package.json` | 加入 `ci`、`docs:check`、`release:package`、`release:verify`、`release:test` 與 installer acceptance scripts。 |
+| `.gitignore`   | 忽略本機 release staging／output，不忽略 tracked installer。                                                   |
+| `README.md`    | 加入下載後檢閱再安裝、`curl \| sh`、non-interactive 與 Server 分離部署的入口。                                 |
 
 ## `vX.Y.Z` 與七份 package manifest 必須完全一致
 

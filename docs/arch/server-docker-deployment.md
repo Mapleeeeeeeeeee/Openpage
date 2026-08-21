@@ -40,7 +40,7 @@ Runtime `WORKDIR` 是 `/opt/openpage`，啟動命令固定為 exec-form `node ap
 | `deploy/Caddyfile.example`                    | 提供可執行的 Host-based routing 與 Management Basic Auth 範例；只處理內部 HTTP proxy，TLS certificate 由 operator 管理。                                           |
 | `scripts/docker/platforms.mjs`                | 以 Buildx 建置不推送的 linux/amd64 與 linux/arm64 OCI layout，解析 index/manifests 並驗證兩個 platform 都存在。                                                    |
 | `scripts/docker/smoke.mjs`                    | 使用真實 `docker compose` build/run 驗證 image、發布、Artifact、Metrics、SIGTERM與重啟持久性。                                                                     |
-| `scripts/docker/smoke-state.mjs`              | 定義 smoke resource名稱、ownership label、state schema與驗證規則。                                                                                                |
+| `scripts/docker/smoke-state.mjs`              | 定義 smoke resource名稱、ownership label、state schema與驗證規則。                                                                                                 |
 | `scripts/docker/cleanup.mjs`                  | 只依通過identity驗證的state清理由同一次smoke建立的container、network、volume與image。                                                                              |
 | `docs/operations/server-docker-deployment.md` | 說明首次啟動、reverse proxy、health、metrics、backup/restore、升級與限制。                                                                                         |
 
@@ -60,18 +60,18 @@ Runtime `WORKDIR` 是 `/opt/openpage`，啟動命令固定為 exec-form `node ap
 
 ## Responsibility Map
 
-| 元件                              | 負責                                                                                                                            | 不碰                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `Dockerfile`                      | Locked install、targeted build、pnpm production deploy、runtime filesystem 與 process contract。                                | Runtime configuration、TLS、reverse proxy、Release publishing。                 |
-| `compose.yaml`                    | 單機預設值、port/volume mapping、container hardening、health 與 stop policy。                                                   | DNS、certificate、Management authentication、多 replica orchestration。         |
-| `loadConfig`                      | 將 `METRICS_HOST` 驗證並轉成 typed config。                                                                                     | 判斷是否正在 container 內、偷偷改變非 Docker 預設。                             |
-| `MetricsServer`                   | 在指定 host/port 提供獨立 Prometheus listener，並等待 active connection 關閉。                                                  | 將 `/metrics` 掛進 Management 或 Artifact server、實作網路 ACL。                |
-| `main.ts` / `Application.close()` | 接收 SIGTERM 並依既有順序 drain listeners、停止 background work、關閉 SQLite。                                                  | Docker-specific branching、強制 `process.exit()`。                              |
-| `scripts/docker/platforms.mjs`    | 建立雙平台 OCI layout，遞迴驗證 descriptor、digest、media type 與 platform。                                                    | Push image、登入 registry、把 cross-build 宣稱成 cross-platform runtime smoke。 |
-| `scripts/docker/smoke.mjs`        | 建立唯一 Compose project，走真實 Server 與 Caddy container journey，並持久化run-owned state。                                  | Mock Docker API、`docker system prune`、使用固定 shared resource name。         |
-| `scripts/docker/smoke-state.mjs`  | 集中state schema、resource命名與ownership label。                                                                               | 執行Docker命令或接受foreign workspace/state。                                   |
-| `scripts/docker/cleanup.mjs`      | 驗證state identity後精確清理該run資源。                                                                                         | 無state刪除、跨run刪除或廣域prune。                                              |
-| CI Docker job                     | 在乾淨 runner 建置與執行 smoke，提供合併 gate。                                                                                 | 發布 GHCR、使用 release credentials、重複執行整套 pnpm quality job。            |
+| 元件                              | 負責                                                                                             | 不碰                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `Dockerfile`                      | Locked install、targeted build、pnpm production deploy、runtime filesystem 與 process contract。 | Runtime configuration、TLS、reverse proxy、Release publishing。                 |
+| `compose.yaml`                    | 單機預設值、port/volume mapping、container hardening、health 與 stop policy。                    | DNS、certificate、Management authentication、多 replica orchestration。         |
+| `loadConfig`                      | 將 `METRICS_HOST` 驗證並轉成 typed config。                                                      | 判斷是否正在 container 內、偷偷改變非 Docker 預設。                             |
+| `MetricsServer`                   | 在指定 host/port 提供獨立 Prometheus listener，並等待 active connection 關閉。                   | 將 `/metrics` 掛進 Management 或 Artifact server、實作網路 ACL。                |
+| `main.ts` / `Application.close()` | 接收 SIGTERM 並依既有順序 drain listeners、停止 background work、關閉 SQLite。                   | Docker-specific branching、強制 `process.exit()`。                              |
+| `scripts/docker/platforms.mjs`    | 建立雙平台 OCI layout，遞迴驗證 descriptor、digest、media type 與 platform。                     | Push image、登入 registry、把 cross-build 宣稱成 cross-platform runtime smoke。 |
+| `scripts/docker/smoke.mjs`        | 建立唯一 Compose project，走真實 Server 與 Caddy container journey，並持久化run-owned state。    | Mock Docker API、`docker system prune`、使用固定 shared resource name。         |
+| `scripts/docker/smoke-state.mjs`  | 集中state schema、resource命名與ownership label。                                                | 執行Docker命令或接受foreign workspace/state。                                   |
+| `scripts/docker/cleanup.mjs`      | 驗證state identity後精確清理該run資源。                                                          | 無state刪除、跨run刪除或廣域prune。                                             |
+| CI Docker job                     | 在乾淨 runner 建置與執行 smoke，提供合併 gate。                                                  | 發布 GHCR、使用 release credentials、重複執行整套 pnpm quality job。            |
 
 ## Interface Design
 
