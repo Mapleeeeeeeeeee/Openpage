@@ -11,6 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
+import { createServer } from "node:net";
 import path from "node:path";
 
 import {
@@ -285,9 +286,9 @@ export class PerformanceProcessHarness {
   #sampleCleanupErrors: unknown[] = [];
   #closed = false;
   #serverTransition: Promise<void> | null = null;
-  #currentServerClosedGracefully = false;
   #closePromise: Promise<HarnessCleanup> | null = null;
   #ownedPaths = new Set<string>();
+  #listenerOrigins = new Set<string>();
 
   private constructor(input: {
     workspaceRoot: string;
@@ -316,6 +317,7 @@ export class PerformanceProcessHarness {
     for (const name of ["packs", "installed-cli", "npm-cache", "npmrc"]) {
       this.#ownedPaths.add(path.join(input.tempRoot, name));
     }
+    this.#recordListenerOrigins(input);
     this.#bindChild(input.child);
   }
 
@@ -420,7 +422,6 @@ export class PerformanceProcessHarness {
       throw new Error("Cannot restart benchmark server with pending IPC");
     if (this.child.exitCode === null && this.child.signalCode === null) {
       await this.#request("shutdown", {}, 10_000);
-      this.#currentServerClosedGracefully = true;
       await this.#terminate(this.child);
     }
     if (this.#closed) throw new Error("Performance harness is closing");
@@ -432,10 +433,10 @@ export class PerformanceProcessHarness {
     try {
       const ready = await waitForReady(child, 30_000);
       this.child = child;
-      this.#currentServerClosedGracefully = false;
       this.managementUrl = ready.managementUrl;
       this.artifactUrl = ready.artifactUrl;
       this.metricsUrl = ready.metricsUrl;
+      this.#recordListenerOrigins(ready);
       this.#bindChild(child);
     } catch (error: unknown) {
       await this.#terminate(child);
@@ -558,7 +559,8 @@ export class PerformanceProcessHarness {
         },
       );
       this.#sampleChildren.add(child);
-      await waitForReady(child, 30_000);
+      const ready = await waitForReady(child, 30_000);
+      this.#recordListenerOrigins(ready);
       await requestChild(child, "resetStorageEpoch", {}, 10_000);
       if (child.pid === undefined)
         throw new Error("Retention child has no pid");
@@ -783,6 +785,16 @@ export class PerformanceProcessHarness {
     return pendingClose;
   }
 
+  #recordListenerOrigins(input: {
+    managementUrl: string;
+    artifactUrl: string;
+    metricsUrl: string;
+  }): void {
+    this.#listenerOrigins.add(new URL(input.managementUrl).origin);
+    this.#listenerOrigins.add(new URL(input.artifactUrl).origin);
+    this.#listenerOrigins.add(new URL(input.metricsUrl).origin);
+  }
+
   async #close(): Promise<HarnessCleanup> {
     this.#closed = true;
     const errors: unknown[] = [];
@@ -799,14 +811,11 @@ export class PerformanceProcessHarness {
       }),
       errors,
     );
-    let graceful = this.#currentServerClosedGracefully;
     if (this.child.exitCode === null && this.child.signalCode === null) {
       try {
         await this.#request("shutdown", {}, 10_000);
-        graceful = true;
-        this.#currentServerClosedGracefully = true;
       } catch {
-        graceful = false;
+        // terminateAndReap below is the bounded fallback.
       }
     }
     try {
@@ -816,6 +825,12 @@ export class PerformanceProcessHarness {
     }
     const childExited =
       this.child.exitCode !== null || this.child.signalCode !== null;
+    let listenersClosed = false;
+    try {
+      listenersClosed = await listenerOriginsReleased(this.#listenerOrigins);
+    } catch (error: unknown) {
+      errors.push(error);
+    }
     let ownsRoot = true;
     try {
       await verifyPerformanceRootOwnership(this.#rootIdentity);
@@ -848,7 +863,7 @@ export class PerformanceProcessHarness {
     const tempRootRemoved = !(await exists(this.tempRoot));
     const outcome = {
       childExited,
-      listenersClosed: graceful,
+      listenersClosed,
       tempRootRemoved,
       residueBytes: residueBeforeRemoval,
       workloadRootCount: 1,
@@ -1147,6 +1162,37 @@ async function removeFreshUnmarkedRoot(
   )
     throw new Error("Fresh performance root identity changed");
   await rm(identity.path, { recursive: true, force: true });
+}
+
+async function listenerOriginsReleased(
+  origins: ReadonlySet<string>,
+): Promise<boolean> {
+  const results = await Promise.all(
+    [...origins].map(async (origin) => await listenerOriginReleased(origin)),
+  );
+  return results.every(Boolean);
+}
+
+async function listenerOriginReleased(origin: string): Promise<boolean> {
+  const parsed = new URL(origin);
+  const port = Number(parsed.port);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535)
+    throw new Error(`Benchmark listener origin has an invalid port: ${origin}`);
+  const server = createServer();
+  return await new Promise<boolean>((resolve, reject) => {
+    const finish = (error: Error | null, released = false): void => {
+      server.removeAllListeners();
+      if (error !== null) reject(error);
+      else resolve(released);
+    };
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE") finish(null, false);
+      else finish(error);
+    });
+    server.listen(port, parsed.hostname, () => {
+      server.close((error) => finish(error ?? null, error === undefined));
+    });
+  });
 }
 
 async function exists(filePath: string): Promise<boolean> {

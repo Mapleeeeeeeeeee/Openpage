@@ -69,6 +69,28 @@ test(
             ),
         );
         await waitForCleanup(rootsBefore, resultsDirectory, tempDirectory);
+        const latest = JSON.parse(
+          await readFile(path.join(resultsDirectory, "latest.json"), "utf8"),
+        ) as {
+          status: string;
+          cleanup: {
+            childExited: boolean;
+            listenersClosed: boolean;
+            tempRootRemoved: boolean;
+            residueBytes: number;
+            workloadRootCount: number;
+            workloadRootsRemoved: boolean;
+          };
+        };
+        assert.equal(latest.status, "incomplete");
+        assert.deepEqual(latest.cleanup, {
+          childExited: true,
+          listenersClosed: true,
+          tempRootRemoved: true,
+          residueBytes: 0,
+          workloadRootCount: 1,
+          workloadRootsRemoved: true,
+        });
         const ready = JSON.parse(await readFile(readyFile, "utf8")) as {
           managementUrl: string;
           artifactUrl: string;

@@ -554,7 +554,7 @@ test(
 );
 
 test(
-  "forced child exit is reaped and owned temp data is removed without claiming graceful listener shutdown",
+  "forced child exit is reaped and reports listeners closed only after their ports are released",
   { timeout: 30_000 },
   async () => {
     const harness = await PerformanceProcessHarness.start(workspaceRoot);
@@ -565,7 +565,7 @@ test(
     );
     const cleanup = await harness.close();
     assert.equal(cleanup.childExited, true);
-    assert.equal(cleanup.listenersClosed, false);
+    assert.equal(cleanup.listenersClosed, true);
     assert.equal(cleanup.tempRootRemoved, true);
     assert.equal(cleanup.residueBytes, 1);
   },
