@@ -223,6 +223,7 @@ done
 case "$url" in
   */releases/download/v0.0.0/*) release='${releases.bootstrap}' ;;
   */releases/download/v0.1.0/*) release='${releases.candidate}' ;;
+  */releases/download/v0.2.0/*) release='${releases.next ?? releases.candidate}' ;;
   *) printf '%s\\n' "unexpected fixed-origin URL: $url" >&2; exit 22 ;;
 esac
 asset=\${url##*/}
@@ -1062,4 +1063,232 @@ test("every persisted install and uninstall phase recovers by rollback or commit
       );
     }
   }
+});
+
+test("extra files in an installed CLI version block upgrade and uninstall without data loss", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-cli-extra-file-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const prefix = path.join(root, "prefix");
+  const environment = {
+    HOME: path.join(root, "home"),
+    CODEX_HOME: path.join(root, "codex"),
+    PATH: commandPath,
+  };
+  await mkdir(environment.HOME, { recursive: true });
+  const installed = await invoke(
+    ["--version", "0.0.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.equal(installed.status, 0, installed.stderr);
+  const extraFile = path.join(
+    prefix,
+    "share",
+    "openpage",
+    "versions",
+    "0.0.0",
+    "user-notes.txt",
+  );
+  await writeFile(extraFile, "keep this CLI note\n");
+
+  const upgrade = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(upgrade.status, 0);
+  assert.match(upgrade.stderr, /missing or extra paths/);
+  assert.equal(await readFile(extraFile, "utf8"), "keep this CLI note\n");
+  assert.equal(
+    (
+      await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], {
+        env: environment,
+      })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+
+  const uninstall = await invoke(
+    ["--uninstall", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(uninstall.status, 0);
+  assert.match(uninstall.stderr, /missing or extra paths/);
+  assert.equal(await readFile(extraFile, "utf8"), "keep this CLI note\n");
+  assert.equal(
+    (
+      await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], {
+        env: environment,
+      })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+
+  await rm(extraFile);
+  const installedMain = path.join(
+    prefix,
+    "share",
+    "openpage",
+    "versions",
+    "0.0.0",
+    "package",
+    "dist",
+    "main.js",
+  );
+  const modifiedMain = `${await readFile(installedMain, "utf8")}\n// user modification\n`;
+  await writeFile(installedMain, modifiedMain, { mode: 0o755 });
+  const modifiedUpgrade = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(modifiedUpgrade.status, 0);
+  assert.match(modifiedUpgrade.stderr, /file differs from manifest/);
+  assert.equal(await readFile(installedMain, "utf8"), modifiedMain);
+  const modifiedUninstall = await invoke(
+    ["--uninstall", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(modifiedUninstall.status, 0);
+  assert.equal(await readFile(installedMain, "utf8"), modifiedMain);
+});
+
+test("extra files in Codex or Claude Skills block updates and uninstall without data loss", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-skill-extra-file-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const next = await buildReleaseAssets(assets, "0.2.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+    next,
+  });
+  const prefix = path.join(root, "prefix");
+  const home = path.join(root, "home");
+  const codexHome = path.join(root, "codex");
+  const environment = { HOME: home, CODEX_HOME: codexHome, PATH: commandPath };
+  await mkdir(home, { recursive: true });
+  const installed = await invoke(
+    [
+      "--version",
+      "0.1.0",
+      "--prefix",
+      prefix,
+      "--skills",
+      "all",
+      "--non-interactive",
+    ],
+    environment,
+  );
+  assert.equal(installed.status, 0, installed.stderr);
+  const codexExtra = path.join(
+    codexHome,
+    "skills",
+    "openpage-admin",
+    "user.txt",
+  );
+  const claudeExtra = path.join(
+    home,
+    ".claude",
+    "skills",
+    "openpage-publish",
+    "user.txt",
+  );
+  await writeFile(codexExtra, "keep Codex file\n");
+  await writeFile(claudeExtra, "keep Claude file\n");
+
+  for (const target of ["codex", "claude"]) {
+    const update = await invoke(
+      [
+        "--version",
+        "0.2.0",
+        "--prefix",
+        prefix,
+        "--skills",
+        target,
+        "--non-interactive",
+      ],
+      environment,
+    );
+    assert.notEqual(update.status, 0);
+    assert.match(update.stderr, /contains unowned or missing files/);
+    assert.equal(await readFile(codexExtra, "utf8"), "keep Codex file\n");
+    assert.equal(await readFile(claudeExtra, "utf8"), "keep Claude file\n");
+    assert.equal(
+      (
+        await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], {
+          env: environment,
+        })
+      ).stdout.trim(),
+      "0.1.0",
+    );
+  }
+
+  const uninstall = await invoke(
+    ["--uninstall", "--prefix", prefix, "--skills", "all", "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(uninstall.status, 0);
+  assert.match(uninstall.stderr, /contains unowned or missing files/);
+  assert.equal(await readFile(codexExtra, "utf8"), "keep Codex file\n");
+  assert.equal(await readFile(claudeExtra, "utf8"), "keep Claude file\n");
+  assert.equal(
+    (
+      await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], {
+        env: environment,
+      })
+    ).stdout.trim(),
+    "0.1.0",
+  );
+
+  await rm(codexExtra);
+  await rm(claudeExtra);
+  const codexSkillFile = path.join(
+    codexHome,
+    "skills",
+    "openpage-admin",
+    "SKILL.md",
+  );
+  const claudeSkillFile = path.join(
+    home,
+    ".claude",
+    "skills",
+    "openpage-publish",
+    "SKILL.md",
+  );
+  const modifiedCodexSkill = `${await readFile(codexSkillFile, "utf8")}\nuser edit\n`;
+  const modifiedClaudeSkill = `${await readFile(claudeSkillFile, "utf8")}\nuser edit\n`;
+  await writeFile(codexSkillFile, modifiedCodexSkill);
+  await writeFile(claudeSkillFile, modifiedClaudeSkill);
+  for (const target of ["codex", "claude"]) {
+    const update = await invoke(
+      [
+        "--version",
+        "0.2.0",
+        "--prefix",
+        prefix,
+        "--skills",
+        target,
+        "--non-interactive",
+      ],
+      environment,
+    );
+    assert.notEqual(update.status, 0);
+    assert.match(update.stderr, /Skill target identity changed/);
+  }
+  assert.equal(await readFile(codexSkillFile, "utf8"), modifiedCodexSkill);
+  assert.equal(await readFile(claudeSkillFile, "utf8"), modifiedClaudeSkill);
+  const modifiedUninstall = await invoke(
+    ["--uninstall", "--prefix", prefix, "--skills", "all", "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(modifiedUninstall.status, 0);
+  assert.equal(await readFile(codexSkillFile, "utf8"), modifiedCodexSkill);
+  assert.equal(await readFile(claudeSkillFile, "utf8"), modifiedClaudeSkill);
 });

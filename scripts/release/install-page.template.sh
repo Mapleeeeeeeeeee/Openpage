@@ -184,6 +184,13 @@ function isOwnedMarker(marker, expected = {}) {
   return marker?.schemaVersion === 1 && marker?.owner === OWNER_IDENTITY && Object.entries(expected).every(([key, value]) => marker[key] === value);
 }
 
+function hasExactKeys(value, keys) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+}
+
 function assertOwnedControl(paths) {
   if (!existsSync(paths.control)) return false;
   const stat = lstatSync(paths.control);
@@ -330,9 +337,17 @@ function rollbackTransaction(paths, transaction) {
     assertSafeSkillChange(change, transaction.journal.id);
     if (change.staged) rmSync(change.staged, { recursive: true, force: true });
     if (existsSync(change.backup)) {
-      rmSync(change.target, { recursive: true, force: true });
+      const skillName = path.basename(change.target);
+      assertOwnedSkillTarget(change.backup, skillName);
+      if (existsSync(change.target)) {
+        assertOwnedSkillTarget(change.target, skillName);
+        rmSync(change.target, { recursive: true });
+      }
       renameSync(change.backup, change.target);
-    } else if (change.created) rmSync(change.target, { recursive: true, force: true });
+    } else if (change.created && existsSync(change.target)) {
+      assertOwnedSkillTarget(change.target, path.basename(change.target));
+      rmSync(change.target, { recursive: true });
+    }
   }
   if (transaction.journal.quarantine) {
     if (transaction.journal.quarantine !== path.join(paths.control, `payload-${transaction.journal.id}`)) fail("transaction quarantine path is invalid");
@@ -351,14 +366,17 @@ function rollbackTransaction(paths, transaction) {
   rmSync(`${paths.launcher}.next-${transaction.journal.id}`, { force: true });
   if (transaction.journal.createdVersion) {
     if (path.dirname(transaction.journal.createdVersion) !== paths.versions) fail("transaction version path is outside the managed root");
-    rmSync(transaction.journal.createdVersion, { recursive: true, force: true });
+    if (existsSync(transaction.journal.createdVersion)) {
+      assertVersionTree(transaction.journal.createdVersion, path.basename(transaction.journal.createdVersion));
+      rmSync(transaction.journal.createdVersion, { recursive: true });
+    }
   }
   if (transaction.journal.stagedVersion) {
     if (transaction.journal.stagedVersion !== path.join(paths.versions, `.new-${transaction.journal.id}`)) fail("transaction staged version path is invalid");
     rmSync(transaction.journal.stagedVersion, { recursive: true, force: true });
   }
   if (transaction.journal.operation === "install" && transaction.journal.previous.payload.type === "missing") {
-    rmSync(paths.payload, { recursive: true, force: true });
+    removeEmptyFirstInstallPayload(paths);
   }
   rmSync(paths.active, { force: true });
   rmSync(transaction.directory, { recursive: true, force: true });
@@ -368,14 +386,39 @@ function cleanupCommitted(paths, transaction) {
   for (const change of transaction.journal.skillChanges) {
     assertSafeSkillChange(change, transaction.journal.id);
     if (change.staged) rmSync(change.staged, { recursive: true, force: true });
-    if (change.backup) rmSync(change.backup, { recursive: true, force: true });
+    if (change.backup && existsSync(change.backup)) {
+      assertOwnedSkillTarget(change.backup, path.basename(change.target));
+      rmSync(change.backup, { recursive: true });
+    }
   }
   if (transaction.journal.quarantine) {
     if (transaction.journal.quarantine !== path.join(paths.control, `payload-${transaction.journal.id}`)) fail("transaction quarantine path is invalid");
-    rmSync(transaction.journal.quarantine, { recursive: true, force: true });
+    if (existsSync(transaction.journal.quarantine)) {
+      const quarantinedPaths = {
+        ...paths,
+        payload: transaction.journal.quarantine,
+        versions: path.join(transaction.journal.quarantine, "versions"),
+        current: path.join(transaction.journal.quarantine, "current"),
+        state: path.join(transaction.journal.quarantine, "install-state.json"),
+      };
+      assertManagedInstall(quarantinedPaths, false);
+      rmSync(transaction.journal.quarantine, { recursive: true });
+    }
   }
   rmSync(paths.active, { force: true });
   rmSync(transaction.directory, { recursive: true, force: true });
+}
+
+function removeEmptyFirstInstallPayload(paths) {
+  if (!existsSync(paths.payload)) return;
+  const payloadEntries = readdirSync(paths.payload);
+  if (payloadEntries.some((entry) => entry !== "versions")) fail(`first-install rollback found an unowned payload path: ${paths.payload}`);
+  if (existsSync(paths.versions)) {
+    if (readdirSync(paths.versions).length !== 0) fail(`first-install rollback found an unowned version path: ${paths.versions}`);
+    rmSync(paths.versions, { recursive: true });
+  }
+  if (readdirSync(paths.payload).length !== 0) fail(`first-install rollback cannot remove non-empty payload: ${paths.payload}`);
+  rmSync(paths.payload, { recursive: true });
 }
 
 function assertSafeSkillChange(change, transactionId) {
@@ -425,9 +468,18 @@ function cliPath(root) {
   return path.join(root, "package", "dist", "main.js");
 }
 
-function assertInstalledVersion(target, source, manifest, version, assetSha256) {
+function assertVersionTree(target, version, expectedAssetSha256) {
+  const targetStat = lstatMaybe(target);
+  if (!targetStat?.isDirectory() || targetStat.isSymbolicLink() || (targetStat.mode & 0o777) !== 0o755) fail(`managed version directory is missing or altered: ${target}`);
   const marker = readJson(path.join(target, ".openpage-owner.json"));
-  if (!isOwnedMarker(marker, { version, assetSha256 })) fail(`existing version directory does not match release: ${target}`);
+  if (!hasExactKeys(marker, ["schemaVersion", "owner", "version", "assetSha256", "manifestSha256", "transactionId"]) || !isOwnedMarker(marker, { version }) || !/^[0-9a-f]{64}$/.test(marker.assetSha256) || !/^[0-9a-f]{64}$/.test(marker.manifestSha256) || (expectedAssetSha256 !== undefined && marker.assetSha256 !== expectedAssetSha256)) fail(`managed version ownership mismatch: ${target}`);
+  const manifestFile = path.join(target, "manifest.json");
+  const manifestStat = lstatSync(manifestFile);
+  const markerStat = lstatSync(path.join(target, ".openpage-owner.json"));
+  if (!manifestStat.isFile() || manifestStat.isSymbolicLink() || (manifestStat.mode & 0o777) !== 0o644 || !markerStat.isFile() || markerStat.isSymbolicLink() || (markerStat.mode & 0o777) !== 0o600) fail(`managed version metadata identity changed: ${target}`);
+  if (sha256(manifestFile) !== marker.manifestSha256) fail(`managed version manifest was modified: ${target}`);
+  const manifest = readJson(manifestFile);
+  if (!hasExactKeys(manifest, ["schemaVersion", "product", "version", "entries"]) || manifest.schemaVersion !== 1 || manifest.product !== "cli" || manifest.version !== version || !Array.isArray(manifest.entries)) fail(`managed version manifest identity is invalid: ${target}`);
   const expectedPaths = new Set(["manifest.json", ...manifest.entries.map((entry) => entry.path)]);
   const actualPaths = [];
   function walk(directory, relative = "") {
@@ -441,15 +493,23 @@ function assertInstalledVersion(target, source, manifest, version, assetSha256) 
   }
   walk(target);
   if (actualPaths.length !== expectedPaths.size || actualPaths.some((entry) => !expectedPaths.has(entry))) fail(`existing version tree contains missing or extra paths: ${target}`);
-  if (!readFileSync(path.join(target, "manifest.json")).equals(readFileSync(path.join(source, "manifest.json")))) fail(`existing version manifest differs from release: ${target}`);
+  const seen = new Set();
   for (const expected of manifest.entries) {
+    if (typeof expected.path !== "string" || seen.has(expected.path)) fail(`managed version manifest contains an invalid path: ${target}`);
+    seen.add(expected.path);
     const file = path.join(target, ...expected.path.split("/"));
     const stat = lstatSync(file);
     const type = stat.isDirectory() ? "directory" : stat.isFile() ? "file" : stat.isSymbolicLink() ? "symlink" : "other";
-    if (type !== expected.type || (stat.mode & 0o777) !== expected.mode) fail(`existing version entry differs from release: ${expected.path}`);
-    if (type === "file" && (stat.size !== expected.size || sha256(file) !== expected.sha256)) fail(`existing version file differs from release: ${expected.path}`);
-    if (type === "symlink" && readlinkSync(file) !== expected.target) fail(`existing version symlink differs from release: ${expected.path}`);
+    if (!Number.isInteger(expected.mode) || type !== expected.type || (stat.mode & 0o777) !== expected.mode) fail(`managed version entry differs from manifest: ${expected.path}`);
+    if (type === "file" && (stat.size !== expected.size || sha256(file) !== expected.sha256)) fail(`managed version file differs from manifest: ${expected.path}`);
+    if (type === "symlink" && readlinkSync(file) !== expected.target) fail(`managed version symlink differs from manifest: ${expected.path}`);
   }
+  return { manifest, marker };
+}
+
+function assertInstalledVersion(target, source, manifest, version, assetSha256) {
+  const verified = assertVersionTree(target, version, assetSha256);
+  if (!readFileSync(path.join(target, "manifest.json")).equals(readFileSync(path.join(source, "manifest.json"))) || verified.marker.manifestSha256 !== sha256(path.join(source, "manifest.json"))) fail(`existing version manifest differs from release: ${target}`);
 }
 
 function executeCli(script, args, environment = process.env) {
@@ -505,39 +565,62 @@ function skillRoots(selection) {
 }
 
 function installSkills(extractedRoot, selection, version, assetHash, transaction) {
-  for (const root of skillRoots(selection)) {
+  const roots = skillRoots(selection);
+  assertSelectedSkillTargets(selection);
+  for (const root of roots) {
     mkdirSync(root, { recursive: true, mode: 0o700 });
     for (const name of SKILL_NAMES) {
       const source = path.join(extractedRoot, name);
       const target = path.join(root, name);
-      const markerFile = path.join(target, ".openpage-owner.json");
-      if (existsSync(target)) {
-        const stat = lstatSync(target);
-        if (!stat.isDirectory() || stat.isSymbolicLink() || !existsSync(markerFile) || !isOwnedMarker(readJson(markerFile), { skill: name })) fail(`foreign Skill target: ${target}`);
-      }
       const staged = path.join(root, `.${name}.new-${transaction.journal.id}`);
       const change = { target, staged, backup: null, created: !existsSync(target) };
       transaction.journal.skillChanges.push(change);
       saveJournal(transaction, transaction.journal.phase);
       copyTree(source, staged);
-      writeAtomic(path.join(staged, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, skill: name, version, assetSha256: assetHash })}\n`);
+      writeAtomic(path.join(staged, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, skill: name, version, assetSha256: assetHash, skillFileSha256: sha256(path.join(staged, "SKILL.md")) })}\n`);
       if (existsSync(target)) {
         change.backup = path.join(root, `.${name}.backup-${transaction.journal.id}`);
         saveJournal(transaction, transaction.journal.phase);
         renameSync(target, change.backup);
       }
       renameSync(staged, target);
+      assertOwnedSkillTarget(target, name);
     }
   }
 }
 
-function uninstallSkills(selection, transaction) {
+function assertSelectedSkillTargets(selection) {
   for (const root of skillRoots(selection)) for (const name of SKILL_NAMES) {
     const target = path.join(root, name);
+    if (existsSync(target)) assertOwnedSkillTarget(target, name);
+  }
+}
+
+function assertOwnedSkillTarget(target, name) {
+  const stat = lstatMaybe(target);
+  const markerFile = path.join(target, ".openpage-owner.json");
+  if (!stat?.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o755 || !existsSync(markerFile)) fail(`foreign Skill target: ${target}`);
+  const marker = readJson(markerFile);
+  if (!hasExactKeys(marker, ["schemaVersion", "owner", "skill", "version", "assetSha256", "skillFileSha256"]) || !isOwnedMarker(marker, { skill: name }) || !/^[0-9a-f]{64}$/.test(marker.assetSha256) || !/^[0-9a-f]{64}$/.test(marker.skillFileSha256)) fail(`foreign Skill target: ${target}`);
+  const entries = readdirSync(target).sort();
+  if (entries.length !== 2 || entries[0] !== ".openpage-owner.json" || entries[1] !== "SKILL.md") fail(`Skill target contains unowned or missing files: ${target}`);
+  const skillFile = path.join(target, "SKILL.md");
+  const skillStat = lstatSync(skillFile);
+  const markerStat = lstatSync(markerFile);
+  if (!skillStat.isFile() || skillStat.isSymbolicLink() || (skillStat.mode & 0o777) !== 0o644 || sha256(skillFile) !== marker.skillFileSha256 || !markerStat.isFile() || markerStat.isSymbolicLink() || (markerStat.mode & 0o777) !== 0o600) fail(`Skill target identity changed: ${target}`);
+  return marker;
+}
+
+function uninstallSkills(selection, transaction) {
+  const roots = skillRoots(selection);
+  for (const root of roots) for (const name of SKILL_NAMES) {
+    const target = path.join(root, name);
+    if (existsSync(target)) assertOwnedSkillTarget(target, name);
+  }
+  for (const root of roots) for (const name of SKILL_NAMES) {
+    const target = path.join(root, name);
     if (!existsSync(target)) continue;
-    const markerFile = path.join(target, ".openpage-owner.json");
-    const stat = lstatSync(target);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !existsSync(markerFile) || !isOwnedMarker(readJson(markerFile), { skill: name })) fail(`foreign Skill target: ${target}`);
+    assertOwnedSkillTarget(target, name);
     const backup = path.join(root, `.${name}.backup-${transaction.journal.id}`);
     transaction.journal.skillChanges.push({ target, staged: null, backup, created: false });
     saveJournal(transaction, transaction.journal.phase);
@@ -563,18 +646,21 @@ function assertLauncher(paths) {
   return true;
 }
 
-function assertManagedInstall(paths) {
+function assertManagedInstall(paths, validateLauncher = true) {
   const state = readJson(paths.state);
-  if (!isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
+  if (!hasExactKeys(state, ["schemaVersion", "owner", "canonicalPrefix", "currentVersion", "cliAssetSha256", "installerVersion"]) || !isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
+  const payloadEntries = readdirSync(paths.payload).sort();
+  if (payloadEntries.length !== 3 || payloadEntries[0] !== "current" || payloadEntries[1] !== "install-state.json" || payloadEntries[2] !== "versions") fail(`managed payload contains unowned or missing paths: ${paths.payload}`);
   const currentStat = lstatMaybe(paths.current);
   const expectedCurrent = `versions/${state.currentVersion}`;
   if (!currentStat?.isSymbolicLink() || readlinkSync(paths.current) !== expectedCurrent) fail(`managed current link is missing or altered: ${paths.current}`);
-  const versionDirectory = path.join(paths.versions, state.currentVersion);
-  const versionStat = lstatMaybe(versionDirectory);
-  if (!versionStat?.isDirectory() || versionStat.isSymbolicLink()) fail(`managed version directory is missing or altered: ${versionDirectory}`);
-  const marker = readJson(path.join(versionDirectory, ".openpage-owner.json"));
-  if (!isOwnedMarker(marker, { version: state.currentVersion, assetSha256: state.cliAssetSha256 })) fail(`managed version ownership mismatch: ${versionDirectory}`);
-  assertLauncher(paths);
+  const versionNames = readdirSync(paths.versions);
+  if (versionNames.length === 0) fail(`managed versions directory is empty: ${paths.versions}`);
+  for (const installedVersion of versionNames) {
+    if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(installedVersion)) fail(`managed versions directory contains an unowned path: ${installedVersion}`);
+    assertVersionTree(path.join(paths.versions, installedVersion), installedVersion, installedVersion === state.currentVersion ? state.cliAssetSha256 : undefined);
+  }
+  if (validateLauncher) assertLauncher(paths);
   return state;
 }
 
@@ -607,6 +693,7 @@ function installUnlocked(options, paths, temp) {
   if (existsSync(targetVersion)) {
     assertInstalledVersion(targetVersion, cliRoot, manifest, version, assets.checksums.get("openpage-page-cli.tar.gz"));
   }
+  assertSelectedSkillTargets(options.skills);
   const transaction = beginTransaction(paths, "install");
   try {
     mkdirSync(paths.versions, { recursive: true, mode: 0o755 });
@@ -616,7 +703,7 @@ function installUnlocked(options, paths, temp) {
       transaction.journal.createdVersion = targetVersion;
       saveJournal(transaction, transaction.journal.phase);
       copyTree(cliRoot, stagedVersion);
-      writeAtomic(path.join(stagedVersion, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, version, assetSha256: assets.checksums.get("openpage-page-cli.tar.gz"), transactionId: transaction.journal.id })}\n`);
+      writeAtomic(path.join(stagedVersion, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, version, assetSha256: assets.checksums.get("openpage-page-cli.tar.gz"), manifestSha256: sha256(path.join(stagedVersion, "manifest.json")), transactionId: transaction.journal.id })}\n`);
       renameSync(stagedVersion, targetVersion);
     }
     saveJournal(transaction, "payload-installed");
@@ -672,7 +759,10 @@ function pruneVersions(paths, currentVersion) {
     return existsSync(marker) && isOwnedMarker(readJson(marker), { version: name });
   }).sort((a, b) => a.localeCompare(b));
   const keep = new Set([currentVersion, ...owned.filter((name) => name !== currentVersion).slice(-1)]);
-  for (const version of owned) if (!keep.has(version)) rmSync(path.join(paths.versions, version), { recursive: true, force: true });
+  for (const version of owned) if (!keep.has(version)) {
+    assertVersionTree(path.join(paths.versions, version), version);
+    rmSync(path.join(paths.versions, version), { recursive: true, force: true });
+  }
 }
 
 function uninstallUnlocked(options, paths) {
@@ -680,6 +770,7 @@ function uninstallUnlocked(options, paths) {
   assertManagedInstall(paths);
   const currentCli = path.join(paths.payload, "current", "package", "dist", "main.js");
   if (!existsSync(currentCli)) fail("installed CLI is missing");
+  assertSelectedSkillTargets(options.skills);
   const transaction = beginTransaction(paths, "uninstall");
   try {
     transaction.journal.rollbackCli = currentCli;

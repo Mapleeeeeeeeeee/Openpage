@@ -1,0 +1,247 @@
+name: Release client
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install pnpm
+        run: corepack enable && corepack prepare pnpm@11.19.0 --activate
+      - run: pnpm install --frozen-lockfile
+      - name: Run all release gates
+        run: pnpm run ci
+      - name: Verify tag and build assets
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          pnpm release:versions --tag "$RELEASE_TAG"
+          mkdir release-assets release-assets-second
+          pnpm release:package --output release-assets --tag "$RELEASE_TAG"
+          pnpm release:verify --assets release-assets --version "${RELEASE_TAG#v}"
+          pnpm release:package --output release-assets-second --tag "$RELEASE_TAG"
+          diff -u release-assets/checksums.txt release-assets-second/checksums.txt
+          for asset in openpage-page-cli.tar.gz openpage-skills.tar.gz install-page.sh checksums.txt; do
+            cmp "release-assets/$asset" "release-assets-second/$asset"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 1
+
+  install-smoke:
+    needs: verify-and-package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Verify the exact candidate installer
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          before=$(shasum -a 256 release-assets/install-page.sh | awk '{print $1}')
+          expected=$(awk '$2 == "install-page.sh" {print $1}' release-assets/checksums.txt)
+          test "$before" = "$expected"
+          work="$RUNNER_TEMP/openpage smoke"
+          mkdir -p "$work/home"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Openpage test CA' -keyout "$work/ca.key" -out "$work/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=github.com' -keyout "$work/server.key" -out "$work/server.csr"
+          printf '%s\n' 'subjectAltName=DNS:github.com,DNS:api.github.com' > "$work/ext.cnf"
+          openssl x509 -req -days 1 -in "$work/server.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial -extfile "$work/ext.cnf" -out "$work/server.pem"
+          runner_user=$(id -un)
+          node_path=$(command -v node)
+          sudo "$node_path" scripts/release/github-origin-harness.mjs \
+            --assets "$PWD/release-assets" --tag "$RELEASE_TAG" \
+            --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
+            sudo -u "$runner_user" env HOME="$work/home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
+            sh "$PWD/release-assets/install-page.sh" --version "$RELEASE_TAG" --prefix "$work/prefix with spaces" \
+              --api-url https://publisher.example.test --skills all --non-interactive
+          page="$work/prefix with spaces/bin/page"
+          test "$("$page" --version)" = "${RELEASE_TAG#v}"
+          "$page" --help >/dev/null
+          "$page" config get api-url --json | grep -F 'publisher.example.test' >/dev/null
+          test -f "$work/home/.codex/skills/openpage-publish/SKILL.md"
+          test -f "$work/home/.claude/skills/openpage-admin/SKILL.md"
+          after=$(shasum -a 256 release-assets/install-page.sh | awk '{print $1}')
+          test "$after" = "$before"
+
+  upgrade-smoke:
+    needs: verify-and-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install pnpm
+        run: corepack enable && corepack prepare pnpm@11.19.0 --activate
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Find the previous stable release
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          gh api --paginate --slurp 'repos/${{ github.repository }}/releases?per_page=100' > "$RUNNER_TEMP/releases.json"
+          previous=$(node -e 'const fs=require("fs"); const current=process.env.CURRENT_TAG.slice(1).split(".").map(Number); const lower=v=>{const p=v.split(".").map(Number); return p[0]<current[0]||(p[0]===current[0]&&(p[1]<current[1]||(p[1]===current[1]&&p[2]<current[2])))}; const rows=JSON.parse(fs.readFileSync(process.argv[1])).flat().filter(r=>!r.draft&&!r.prerelease&&/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(r.tag_name)&&lower(r.tag_name.slice(1))).sort((a,b)=>a.tag_name.localeCompare(b.tag_name,undefined,{numeric:true})); process.stdout.write(rows.at(-1)?.tag_name??"")' "$RUNNER_TEMP/releases.json")
+          printf 'tag=%s\n' "$previous" >> "$GITHUB_OUTPUT"
+      - name: Upgrade the tracked bootstrap with the exact candidate assets
+        if: steps.previous.outputs.tag == ''
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          echo 'upgradeSource: bootstrap-v0.0.0'
+          bash scripts/release/workflow-bootstrap-upgrade-smoke.sh \
+            "$PWD/release-assets" "$RELEASE_TAG" "$RUNNER_TEMP/bootstrap-upgrade" \
+            "$RUNNER_TEMP/upgrade-prefix" "$RUNNER_TEMP/upgrade-home"
+      - name: Install the previous release
+        if: steps.previous.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+        run: |
+          set -eu
+          echo "upgradeSource: $PREVIOUS_TAG"
+          mkdir "$RUNNER_TEMP/previous-assets"
+          for asset in openpage-page-cli.tar.gz openpage-skills.tar.gz install-page.sh checksums.txt; do
+            gh release download "$PREVIOUS_TAG" --repo "${{ github.repository }}" --pattern "$asset" --dir "$RUNNER_TEMP/previous-assets"
+          done
+          pnpm release:verify --assets "$RUNNER_TEMP/previous-assets" --version "${PREVIOUS_TAG#v}"
+          HOME="$RUNNER_TEMP/upgrade-home" sh "$RUNNER_TEMP/previous-assets/install-page.sh" \
+            --version "$PREVIOUS_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
+      - name: Upgrade to the exact candidate and reject corrupted bytes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/upgrade"
+          mkdir -p "$work/home"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Openpage test CA' -keyout "$work/ca.key" -out "$work/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=github.com' -keyout "$work/server.key" -out "$work/server.csr"
+          printf '%s\n' 'subjectAltName=DNS:github.com,DNS:api.github.com' > "$work/ext.cnf"
+          openssl x509 -req -days 1 -in "$work/server.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial -extfile "$work/ext.cnf" -out "$work/server.pem"
+          runner_user=$(id -un)
+          node_path=$(command -v node)
+          sudo "$node_path" scripts/release/github-origin-harness.mjs \
+            --assets "$PWD/release-assets" --tag "$RELEASE_TAG" \
+            --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
+            sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
+            sh "$PWD/release-assets/install-page.sh" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
+          test "$("$RUNNER_TEMP/upgrade-prefix/bin/page" --version)" = "${RELEASE_TAG#v}"
+          cp -R release-assets "$work/corrupt-assets"
+          printf x >> "$work/corrupt-assets/openpage-page-cli.tar.gz"
+          if sudo "$node_path" scripts/release/github-origin-harness.mjs \
+            --assets "$work/corrupt-assets" --tag "$RELEASE_TAG" \
+            --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
+            sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
+            sh "$PWD/release-assets/install-page.sh" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive; then
+            echo 'corrupted archive was accepted' >&2
+            exit 1
+          fi
+          test "$("$RUNNER_TEMP/upgrade-prefix/bin/page" --version)" = "${RELEASE_TAG#v}"
+
+  publish:
+    needs: [verify-and-package, install-smoke, upgrade-smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Verify assets and create a new draft
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -eu
+          if gh release view "$RELEASE_TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG already exists; refusing to update it" >&2
+            exit 1
+          fi
+          cd release-assets
+          sha256sum -c checksums.txt
+          cd ..
+          release_id=$(gh api --method POST "repos/$REPOSITORY/releases" \
+            -f tag_name="$RELEASE_TAG" -f name="$RELEASE_TAG" -F draft=true -F prerelease=false --jq .id)
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+      - name: Upload the fixed assets and publish the verified draft
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.create.outputs.release_id }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -eu
+          gh release upload "$RELEASE_TAG" --repo "$REPOSITORY" \
+            release-assets/openpage-page-cli.tar.gz \
+            release-assets/openpage-skills.tar.gz \
+            release-assets/install-page.sh \
+            release-assets/checksums.txt
+          names=$(gh api "repos/$REPOSITORY/releases/$RELEASE_ID/assets" --jq 'sort_by(.name) | map(.name) | join("\n")')
+          expected=$(printf '%s\n' checksums.txt install-page.sh openpage-page-cli.tar.gz openpage-skills.tar.gz)
+          test "$names" = "$expected"
+          test "$(gh api "repos/$REPOSITORY/releases/$RELEASE_ID/assets" --jq 'map(select(.size <= 0)) | length')" = 0
+          gh api --method PATCH "repos/$REPOSITORY/releases/$RELEASE_ID" -F draft=false >/dev/null
+          printf 'published=true\n' >> "$GITHUB_OUTPUT"
+      - name: Remove only this run's unpublished draft
+        if: ${{ always() && steps.create.outputs.release_id != '' && steps.publish.outputs.published != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.create.outputs.release_id }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -eu
+          draft=$(gh api "repos/$REPOSITORY/releases/$RELEASE_ID" --jq .draft)
+          tag=$(gh api "repos/$REPOSITORY/releases/$RELEASE_ID" --jq .tag_name)
+          test "$draft" = true
+          test "$tag" = "$RELEASE_TAG"
+          gh api --method DELETE "repos/$REPOSITORY/releases/$RELEASE_ID"

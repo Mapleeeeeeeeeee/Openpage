@@ -1,8 +1,36 @@
-# Static HTML Publishing
+# Openpage
 
 公司內網使用的 HTML 發布服務。上傳單一 HTML 或完整網站 ZIP 後，服務會提供固定網址；更新與 rollback 都不會改變分享連結。
 
 MVP 不需要 Git，也沒有登入或權限區分。所有能存取管理介面的人都能建立、更新、rollback 及刪除內容。
+
+## 只安裝 `page` client
+
+Server 由管理者另外部署。Client 使用者只需要 Node.js 24，不需要 clone repository，也不需要安裝 git、npm、pnpm 或使用 `sudo`。
+
+建議先下載 installer 與 checksums，核對 installer 後再執行：
+
+```bash
+curl -fLO https://github.com/Mapleeeeeeeeeee/Openpage/releases/latest/download/install-page.sh
+curl -fLO https://github.com/Mapleeeeeeeeeee/Openpage/releases/latest/download/checksums.txt
+expected=$(awk '$2 == "install-page.sh" {print $1}' checksums.txt)
+actual=$(node -e 'const fs=require("fs"),c=require("crypto"); process.stdout.write(c.createHash("sha256").update(fs.readFileSync("install-page.sh")).digest("hex"))')
+test "$actual" = "$expected"
+sh install-page.sh
+```
+
+直接在終端機執行時，installer 會詢問安裝位置、Management API URL，以及是否安裝 Codex／Claude Code Skills。從 pipe、CI 或 Agent 執行時不會等待輸入；請用 flags 明確設定：
+
+```bash
+sh install-page.sh \
+  --non-interactive \
+  --api-url https://openpage.example.com \
+  --skills codex
+```
+
+未提供 `--api-url` 或 `--skills` 時，installer 不改 API 設定，也不安裝 Skills。安裝器會驗證下載 bundle 的 SHA-256；checksum 只能確認下載內容與同一個 GitHub Release 相符，不是程式碼簽章。
+
+完整的安裝、升級、PATH 與移除方式請見 [Client 安裝手冊](docs/operations/client-installation.md)。Server 的 Docker image 與部署流程目前未包含在 client installer，請見[服務操作手冊](docs/operations/static-html-publishing.md)使用 source deployment。
 
 ## 本機啟動
 
