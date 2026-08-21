@@ -28,7 +28,10 @@ import {
 } from "../performance/process-harness.ts";
 import { FULL_PROFILE, QUICK_PROFILE } from "../performance/profiles.ts";
 import { runProfileWorkloads } from "../performance/workloads.ts";
-import { assertNoFdLeak } from "../performance/workloads.ts";
+import {
+  assertNoFdLeak,
+  waitForFileDescriptorQuiescence,
+} from "../performance/workloads.ts";
 import { acquireRunLock, runPerformance } from "../performance/run.ts";
 import {
   freshProcessPeakRssBytes,
@@ -499,7 +502,7 @@ test("root ownership verification preserves missing, mismatched, symlinked, and 
 });
 
 test(
-  "timed-out reduced run cleans completely and an immediate isolated retry completes",
+  "timed-out reduced run cleans completely, preserves absent-or-present workspace latest, and an isolated retry completes",
   { timeout: 60_000 },
   async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "page-timeout-retry-"));
@@ -510,7 +513,7 @@ test(
       workspaceRoot,
       "performance-results/latest.json",
     );
-    const latestBefore = await readFile(workspaceLatest);
+    const latestBefore = await readOptionalFile(workspaceLatest);
     try {
       const workload = {
         ...QUICK_PROFILE.workloads[0]!,
@@ -562,9 +565,12 @@ test(
         ).status,
         "complete",
       );
-      assert.deepEqual(await readFile(workspaceLatest), latestBefore);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      try {
+        await assertOptionalFileUnchanged(workspaceLatest, latestBefore);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     }
   },
 );
@@ -809,6 +815,44 @@ test("native max RSS is normalized to bytes while workload sampling may decrease
   assert.ok(runWideNativePeak > laterWorkload.value());
 });
 
+test("FD quiescence accepts delayed socket closure but preserves a persistent increase for the hard gate", async () => {
+  const before = { available: true as const, value: 30 };
+  const timer = new ManualQuiescenceTimer();
+  const transientValues = [31, 31, 30];
+  const transient = await waitForFileDescriptorQuiescence(
+    before,
+    async () => resourceSnapshot(transientValues.shift() ?? 30),
+    { timeoutMs: 100, intervalMs: 25, timer },
+  );
+  assert.deepEqual(transient.after.openFileDescriptors, before);
+  assert.deepEqual(transient.peak, { available: true, value: 31 });
+  assert.equal(transient.sampleCount, 3);
+  assert.doesNotThrow(() =>
+    assertNoFdLeak(
+      before,
+      transient.after.openFileDescriptors,
+      "delayed-close",
+    ),
+  );
+
+  const persistentTimer = new ManualQuiescenceTimer();
+  const persistent = await waitForFileDescriptorQuiescence(
+    before,
+    async () => resourceSnapshot(31),
+    { timeoutMs: 50, intervalMs: 25, timer: persistentTimer },
+  );
+  assert.equal(persistent.sampleCount, 3);
+  assert.throws(
+    () =>
+      assertNoFdLeak(
+        before,
+        persistent.after.openFileDescriptors,
+        "persistent-leak",
+      ),
+    /File descriptor leak in persistent-leak: 30 -> 31/u,
+  );
+});
+
 test("storage epochs reject contamination and reset only after temporary bytes return to zero", () => {
   const recorder = new StorageResourceRecorder();
   recorder.temporaryBytesChanged(4_096);
@@ -922,4 +966,52 @@ function restoreEnvironment(
 ): void {
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
+}
+
+class ManualQuiescenceTimer {
+  #now = 0;
+
+  public now(): number {
+    return this.#now;
+  }
+
+  public async sleep(milliseconds: number): Promise<void> {
+    this.#now += milliseconds;
+  }
+}
+
+function resourceSnapshot(openFileDescriptors: number) {
+  return {
+    rssBytes: { available: true as const, value: 1 },
+    openFileDescriptors: {
+      available: true as const,
+      value: openFileDescriptors,
+    },
+  };
+}
+
+type OptionalFileState = { exists: false } | { exists: true; bytes: Buffer };
+
+async function readOptionalFile(filePath: string): Promise<OptionalFileState> {
+  try {
+    return { exists: true, bytes: await readFile(filePath) };
+  } catch (error: unknown) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    )
+      return { exists: false };
+    throw error;
+  }
+}
+
+async function assertOptionalFileUnchanged(
+  filePath: string,
+  before: OptionalFileState,
+): Promise<void> {
+  const after = await readOptionalFile(filePath);
+  assert.equal(after.exists, before.exists);
+  if (before.exists && after.exists)
+    assert.deepEqual(after.bytes, before.bytes);
 }
