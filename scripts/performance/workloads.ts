@@ -458,7 +458,9 @@ async function runRetention(
   );
   isolatedDiskPeak = withExactTemporaryPeak(
     isolatedDiskPeak,
-    Math.max(...measured.map((sample) => sample.storageTemporaryPeakBytes)),
+    Math.max(
+      ...measured.map((sample) => sample.storageTemporaryEpochPeakBytes),
+    ),
   );
   for (const sample of measured)
     assertNoFdLeak(sample.fdBefore, sample.fdAfter, definition.id);
@@ -552,6 +554,7 @@ async function measureWorkload<K extends WorkloadDefinition>(
   warmupCompleted: number,
   bytesPerOperation: number,
 ): Promise<WorkloadResult> {
+  await harness.resetStorageEpoch();
   const before = await harness.sample();
   const initialExternal = await harness.sampleExternalResources();
   const diskBefore = await harness.diskSnapshot();
@@ -596,6 +599,7 @@ async function measureWorkload<K extends WorkloadDefinition>(
   }
   const wallDurationMs = performance.now() - started;
   const after = await harness.sample();
+  await harness.resetStorageEpoch();
   const external = await harness.sampleExternalResources();
   if (external.rssBytes.available) peakRss.capture(external.rssBytes.value);
   peakRss.capture(after.rssBytes);
@@ -611,7 +615,10 @@ async function measureWorkload<K extends WorkloadDefinition>(
     peakFd = external.openFileDescriptors;
   const diskAfter = await harness.diskSnapshot();
   diskPeak = maxDiskSnapshot(diskPeak, diskAfter);
-  diskPeak = withExactTemporaryPeak(diskPeak, after.storageTemporaryPeakBytes);
+  diskPeak = withExactTemporaryPeak(
+    diskPeak,
+    after.storageTemporaryEpochPeakBytes,
+  );
   const sizes = await harness.sqliteSizes();
   const operations = latencies.length;
   const cpuUserSeconds =
@@ -640,7 +647,7 @@ async function measureWorkload<K extends WorkloadDefinition>(
     eventLoopDelayP95Ms: available(after.eventLoopDelayP95Ms),
     eventLoopDelayP99Ms: available(after.eventLoopDelayP99Ms),
     mutationWaitP95Ms: mutationWaitP95(before, after),
-    tempDiskPeakBytes: available(after.storageTemporaryPeakBytes),
+    tempDiskPeakBytes: available(after.storageTemporaryEpochPeakBytes),
     sqliteBytes: available(sizes.sqliteBytes),
     walBytes: available(sizes.walBytes),
     openFileDescriptorsPeak: peakFd,

@@ -15,8 +15,8 @@ import {
   SqliteDeploymentRepository,
 } from "./deployment-repository.js";
 import {
-  type AuditSuccessWriter,
   type PreparedAuditSuccess,
+  SqliteAuditRepository,
 } from "./audit-repository.js";
 import { type MetricsObserver } from "../observability/metrics.js";
 import { runObservedImmediateTransaction } from "./observed-transaction.js";
@@ -271,7 +271,7 @@ const DEPLOYMENT_VERSION_CONSTRAINT =
 export class SqliteSiteRepository implements SiteRepository {
   readonly #database: Database.Database;
   readonly #deploymentRepository: SqliteDeploymentRepository;
-  readonly #auditRepository: AuditSuccessWriter;
+  readonly #auditRepository: SqliteAuditRepository;
   readonly #metrics: MetricsObserver;
   readonly #listSitesStatement: Database.Statement<[], SiteRow>;
   readonly #siteExistsStatement: Database.Statement<
@@ -353,8 +353,9 @@ export class SqliteSiteRepository implements SiteRepository {
   public constructor(
     database: Database.Database,
     metrics: MetricsObserver,
-    auditRepository: AuditSuccessWriter,
+    auditRepository: SqliteAuditRepository,
   ) {
+    auditRepository.assertBoundTo(database);
     this.#database = database;
     this.#metrics = metrics;
     this.#deploymentRepository = new SqliteDeploymentRepository(database);

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openDatabase } from "../../src/repositories/database.js";
 import {
+  AuditRepositoryDatabaseMismatchError,
   buildAuditUpperQuery,
   NOOP_AUDIT_WRITE_OBSERVER,
   SqliteAuditRepository,
@@ -41,6 +42,36 @@ afterEach(() => {
 });
 
 describe("SqliteAuditRepository", () => {
+  it("binds a Site repository to the same SQLite connection", () => {
+    const { database } = createDatabase();
+    const auditRepository = createAuditRepository(database);
+
+    expect(
+      new SqliteSiteRepository(database, NOOP_METRICS, auditRepository).list(),
+    ).toEqual([]);
+  });
+
+  it("rejects an Audit writer from a different SQLite connection immediately", () => {
+    const { database, directory } = createDatabase();
+    const secondDatabase = openDatabase({
+      databasePath: join(directory, "app.sqlite"),
+      migrationsDirectory,
+    });
+    databases.push({ database: secondDatabase, directory });
+
+    expect(
+      () =>
+        new SqliteSiteRepository(
+          secondDatabase,
+          NOOP_METRICS,
+          createAuditRepository(database),
+        ),
+    ).toThrowError(new AuditRepositoryDatabaseMismatchError());
+    expect(
+      secondDatabase.prepare("SELECT COUNT(*) AS count FROM sites").get(),
+    ).toEqual({ count: 0 });
+  });
+
   it("persists a validated success through the public writer contract", () => {
     const { database } = createDatabase();
     const repository = createAuditRepository(database);

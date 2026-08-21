@@ -27,8 +27,8 @@ export type ChildTelemetry = {
   cpuSystemMicroseconds: number;
   rssBytes: number;
   runPeakRssBytes: number;
-  storageTemporaryCurrentBytes: number;
-  storageTemporaryPeakBytes: number;
+  storageTemporaryEpochCurrentBytes: number;
+  storageTemporaryEpochPeakBytes: number;
   heapUsedBytes: number;
   eventLoopDelayMeanMs: number;
   eventLoopDelayP50Ms: number;
@@ -45,8 +45,8 @@ export type RetentionSweepTelemetry = {
   peakRssBytes: number;
   nativePeakRssBytes: number;
   heapUsedBytes: number;
-  storageTemporaryCurrentBytes: number;
-  storageTemporaryPeakBytes: number;
+  storageTemporaryEpochCurrentBytes: number;
+  storageTemporaryEpochPeakBytes: number;
   eventLoopDelayMeanMs: number;
   eventLoopDelayP50Ms: number;
   eventLoopDelayP95Ms: number;
@@ -363,6 +363,18 @@ export class PerformanceProcessHarness {
     return (await this.#request("sample", {})) as ChildTelemetry;
   }
 
+  public async resetStorageEpoch(): Promise<void> {
+    const result = (await this.#request("resetStorageEpoch", {})) as {
+      currentTemporaryBytes?: unknown;
+      epochPeakTemporaryBytes?: unknown;
+    };
+    if (
+      result.currentTemporaryBytes !== 0 ||
+      result.epochPeakTemporaryBytes !== 0
+    )
+      throw new Error("Storage epoch reset returned a contaminated snapshot");
+  }
+
   public async peekMemory(): Promise<{
     rssBytes: number;
     heapUsedBytes: number;
@@ -463,6 +475,7 @@ export class PerformanceProcessHarness {
       );
       this.#sampleChildren.add(child);
       await waitForReady(child, 30_000);
+      await requestChild(child, "resetStorageEpoch", {}, 10_000);
       if (child.pid === undefined)
         throw new Error("Retention child has no pid");
       const [resourceBefore, diskBefore] = await Promise.all([
@@ -497,6 +510,7 @@ export class PerformanceProcessHarness {
           | "peakRssBytes"
         > & { runPeakRssBytes: number }
       >(child, "runRetentionSweep", { siteCount: input.siteCount }, 120_000);
+      await requestChild(child, "resetStorageEpoch", {}, 10_000);
       await sampler.stop();
       sampler = null;
       const diskPeak = await diskObserver.stop();

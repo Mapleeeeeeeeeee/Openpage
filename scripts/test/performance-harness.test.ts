@@ -33,6 +33,10 @@ import {
   resourceUsageMaxRssBytes,
   SampledRssHighWater,
 } from "../performance/resource-sampler.ts";
+import {
+  StorageEpochContaminationError,
+  StorageResourceRecorder,
+} from "../performance/storage-resource-recorder.ts";
 
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -86,6 +90,16 @@ test(
       assert.ok(after.cpuUserMicroseconds >= before.cpuUserMicroseconds);
       assert.ok(after.rssBytes > 0);
       assert.ok(after.runPeakRssBytes >= after.rssBytes);
+      assert.equal(after.storageTemporaryEpochCurrentBytes, 0);
+      assert.equal(after.storageTemporaryEpochPeakBytes, 2 * 1_048_576);
+      await harness.resetStorageEpoch();
+      assert.equal(
+        (await fetch(`${harness.managementUrl}/health`)).status,
+        200,
+      );
+      const cleanEpoch = await harness.sample();
+      assert.equal(cleanEpoch.storageTemporaryEpochCurrentBytes, 0);
+      assert.equal(cleanEpoch.storageTemporaryEpochPeakBytes, 0);
       const external = await harness.sampleExternalResources();
       if (process.platform === "linux" || process.platform === "darwin") {
         assert.equal(external.openFileDescriptors.available, true);
@@ -130,6 +144,11 @@ test(
         identity: "quick-v1-retention-read-test",
         overridden: true,
         workloads: [
+          ...QUICK_PROFILE.workloads.slice(0, 3).map((workload) => ({
+            ...workload,
+            warmup: { kind: "samples" as const, value: 0 },
+            requiredSamples: 1,
+          })),
           {
             ...QUICK_PROFILE.workloads[6]!,
             warmup: { kind: "samples" as const, value: 1 },
@@ -156,7 +175,13 @@ test(
       );
       assert.deepEqual(
         reducedResults.map(({ id }) => id),
-        ["quick.retention.100", "quick.read.c1"],
+        [
+          "quick.deploy.html-1m.c1",
+          "quick.deploy.html-1m.c2",
+          "quick.deploy.html-1m.c4",
+          "quick.retention.100",
+          "quick.read.c1",
+        ],
       );
       assert.equal(new Set(workloadPids).size, workloadPids.length);
       for (const workload of reducedResults) {
@@ -165,7 +190,18 @@ test(
             workload.metrics.processes.server.nativePeakRssBytes,
         );
       }
-      const retentionResult = reducedResults[0]!;
+      for (const deploy of reducedResults.filter(
+        ({ kind }) => kind === "deploy",
+      )) {
+        assert.deepEqual(deploy.metrics.tempDiskPeakBytes, {
+          available: true,
+          value: 2 * 1_048_576,
+        });
+        assert.equal(deploy.metrics.diskBytes.peak.temporary, 2 * 1_048_576);
+      }
+      const retentionResult = reducedResults.find(
+        ({ kind }) => kind === "retention-sweep",
+      )!;
       assert.deepEqual(retentionResult.metrics.peakRssBytes, {
         available: true,
         value: retentionResult.metrics.processes.server.peakRssBytes,
@@ -178,6 +214,14 @@ test(
         available: true,
         value: 1,
       });
+      const readResult = reducedResults.find(
+        ({ kind }) => kind === "artifact-read",
+      )!;
+      assert.deepEqual(readResult.metrics.tempDiskPeakBytes, {
+        available: true,
+        value: 0,
+      });
+      assert.equal(readResult.metrics.diskBytes.peak.temporary, 0);
       assert.throws(
         () =>
           assertNoFdLeak(
@@ -592,6 +636,29 @@ test("native max RSS is normalized to bytes while workload sampling may decrease
   assert.equal(laterWorkload.value(), 120);
   assert.ok(laterWorkload.value() < firstWorkload.value());
   assert.ok(runWideNativePeak > laterWorkload.value());
+});
+
+test("storage epochs reject contamination and reset only after temporary bytes return to zero", () => {
+  const recorder = new StorageResourceRecorder();
+  recorder.temporaryBytesChanged(4_096);
+  assert.throws(
+    () => recorder.resetEpoch(),
+    (error: unknown) => {
+      assert.ok(error instanceof StorageEpochContaminationError);
+      assert.equal(error.code, "STORAGE_EPOCH_CONTAMINATED");
+      return true;
+    },
+  );
+  recorder.temporaryBytesChanged(-4_096);
+  assert.deepEqual(recorder.snapshot(), {
+    currentTemporaryBytes: 0,
+    epochPeakTemporaryBytes: 4_096,
+  });
+  recorder.resetEpoch();
+  assert.deepEqual(recorder.snapshot(), {
+    currentTemporaryBytes: 0,
+    epochPeakTemporaryBytes: 0,
+  });
 });
 
 test("fresh workload children capture a short native RSS spike and allow the next peak to decrease", async () => {

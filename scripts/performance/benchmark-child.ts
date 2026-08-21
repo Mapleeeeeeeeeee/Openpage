@@ -5,28 +5,16 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { Application } from "../../apps/server/dist/app.js";
-import type { StorageResourceObserver } from "../../apps/server/src/storage/storage-resource-observer.ts";
 import { buildBenchmarkConfig } from "./benchmark-config.ts";
 import { resourceUsageMaxRssBytes } from "./resource-sampler.ts";
+import { StorageResourceRecorder } from "./storage-resource-recorder.ts";
 
 type ParentMessage =
   | { type: "sample"; requestId: string }
   | { type: "peek"; requestId: string }
+  | { type: "resetStorageEpoch"; requestId: string }
   | { type: "runRetentionSweep"; requestId: string; siteCount: number }
   | { type: "shutdown"; requestId: string };
-
-class StorageResourceRecorder implements StorageResourceObserver {
-  public currentBytes = 0;
-  public peakBytes = 0;
-
-  public temporaryBytesChanged(deltaBytes: number): void {
-    const nextBytes = this.currentBytes + deltaBytes;
-    if (!Number.isSafeInteger(nextBytes) || nextBytes < 0)
-      throw new Error("Benchmark temporary byte accounting became invalid");
-    this.currentBytes = nextBytes;
-    this.peakBytes = Math.max(this.peakBytes, nextBytes);
-  }
-}
 
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 const dataDirectory = process.env.PERF_DATA_DIR;
@@ -110,6 +98,7 @@ async function handleMessage(message: ParentMessage): Promise<void> {
       const memory = process.memoryUsage();
       const metricsText =
         await application.applicationMetrics?.registry.metrics();
+      const storage = storageResources.snapshot();
       process.send?.({
         type: "result",
         requestId: message.requestId,
@@ -118,8 +107,8 @@ async function handleMessage(message: ParentMessage): Promise<void> {
           cpuSystemMicroseconds: cpu.system,
           rssBytes: memory.rss,
           runPeakRssBytes: resourceUsageMaxRssBytes(),
-          storageTemporaryCurrentBytes: storageResources.currentBytes,
-          storageTemporaryPeakBytes: storageResources.peakBytes,
+          storageTemporaryEpochCurrentBytes: storage.currentTemporaryBytes,
+          storageTemporaryEpochPeakBytes: storage.epochPeakTemporaryBytes,
           heapUsedBytes: memory.heapUsed,
           eventLoopDelayMeanMs: finiteDelay(loopDelay.mean / 1e6),
           eventLoopDelayP50Ms: finiteDelay(loopDelay.percentile(50) / 1e6),
@@ -132,6 +121,14 @@ async function handleMessage(message: ParentMessage): Promise<void> {
       loopDelay.reset();
       return;
     }
+    case "resetStorageEpoch":
+      storageResources.resetEpoch();
+      process.send?.({
+        type: "result",
+        requestId: message.requestId,
+        result: storageResources.snapshot(),
+      });
+      return;
     case "peek": {
       const memory = process.memoryUsage();
       process.send?.({
@@ -158,6 +155,7 @@ async function handleMessage(message: ParentMessage): Promise<void> {
       await new Promise<void>((resolve) => setImmediate(resolve));
       const sweepMetrics =
         await application.applicationMetrics?.registry.metrics();
+      const storage = storageResources.snapshot();
       process.send?.({
         type: "result",
         requestId: message.requestId,
@@ -167,8 +165,8 @@ async function handleMessage(message: ParentMessage): Promise<void> {
           cpuSystemSeconds: sweepCpu.system / 1e6,
           rssBytes: sweepMemory.rss,
           runPeakRssBytes: resourceUsageMaxRssBytes(),
-          storageTemporaryCurrentBytes: storageResources.currentBytes,
-          storageTemporaryPeakBytes: storageResources.peakBytes,
+          storageTemporaryEpochCurrentBytes: storage.currentTemporaryBytes,
+          storageTemporaryEpochPeakBytes: storage.epochPeakTemporaryBytes,
           heapUsedBytes: sweepMemory.heapUsed,
           eventLoopDelayMeanMs: finiteDelay(loopDelay.mean / 1e6),
           eventLoopDelayP50Ms: finiteDelay(loopDelay.percentile(50) / 1e6),

@@ -51,14 +51,6 @@ export interface AuditWriter {
   insertAttempt(input: AuditAttemptInput): void;
 }
 
-export interface AuditSuccessWriter {
-  prepareSuccess(input: AuditSuccessInput): PreparedAuditSuccess;
-  insertPreparedSuccess(
-    prepared: PreparedAuditSuccess,
-    metadataJson?: string,
-  ): void;
-}
-
 export interface AuditWriteObserver {
   auditWriteFailed(input: { audit: AuditInput; error: unknown }): void;
 }
@@ -96,7 +88,7 @@ type LeaseRow = {
   filter_limit: number;
 };
 
-export class SqliteAuditRepository implements AuditWriter, AuditSuccessWriter {
+export class SqliteAuditRepository implements AuditWriter {
   readonly #database: Database.Database;
   readonly #insertStatement: Database.Statement;
   readonly #metrics: MetricsObserver;
@@ -126,6 +118,12 @@ export class SqliteAuditRepository implements AuditWriter, AuditSuccessWriter {
       input: validated,
       metadataJson: JSON.stringify(validated.metadata),
     };
+  }
+
+  public assertBoundTo(database: Database.Database): void {
+    if (this.#database !== database) {
+      throw new AuditRepositoryDatabaseMismatchError();
+    }
   }
   public insertPreparedSuccess(
     prepared: PreparedAuditSuccess,
@@ -500,6 +498,15 @@ export class SqliteAuditRepository implements AuditWriter, AuditSuccessWriter {
         )
         .get() as { expires_at: number | null }
     ).expires_at;
+  }
+}
+
+export class AuditRepositoryDatabaseMismatchError extends Error {
+  public constructor() {
+    super(
+      "Site and Audit repositories must share the same database connection",
+    );
+    this.name = "AuditRepositoryDatabaseMismatchError";
   }
 }
 
