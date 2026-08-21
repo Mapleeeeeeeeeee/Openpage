@@ -10,6 +10,7 @@ export const ARCHIVE_ROOTS = Object.freeze({
 
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
+export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
 
 export const CHECKSUM_TARGETS = Object.freeze(
   [ARCHIVE_ASSETS.cli, ARCHIVE_ASSETS.skills, INSTALLER_ASSET].sort(),
@@ -24,7 +25,28 @@ export const SKILL_NAMES = Object.freeze([
   "openpage-publish",
 ]);
 
+export const ARCHIVE_LIMITS = Object.freeze({
+  compressedBytes: 128 * 1024 * 1024,
+  uncompressedBytes: 512 * 1024 * 1024,
+  fileBytes: 96 * 1024 * 1024,
+  entries: 50_000,
+  pathBytes: 4096,
+  pathSegmentBytes: 255,
+  paxBytes: 16 * 1024,
+  manifestBytes: 16 * 1024 * 1024,
+});
+
+export const ASSET_SIZE_LIMITS = Object.freeze({
+  [CHECKSUMS_ASSET]: 64 * 1024,
+  [INSTALLER_ASSET]: 4 * 1024 * 1024,
+  [ARCHIVE_ASSETS.cli]: ARCHIVE_LIMITS.compressedBytes,
+  [ARCHIVE_ASSETS.skills]: ARCHIVE_LIMITS.compressedBytes,
+});
+
+export const LATEST_METADATA_MAX_BYTES = 1024 * 1024;
+
 export const DISTRIBUTION_CONTRACT = Object.freeze({
+  ownerIdentity: OWNER_IDENTITY,
   archiveAssets: ARCHIVE_ASSETS,
   archiveRoots: ARCHIVE_ROOTS,
   installerAsset: INSTALLER_ASSET,
@@ -32,4 +54,7 @@ export const DISTRIBUTION_CONTRACT = Object.freeze({
   checksumTargets: CHECKSUM_TARGETS,
   assetNames: ASSET_NAMES,
   skillNames: SKILL_NAMES,
+  archiveLimits: ARCHIVE_LIMITS,
+  assetSizeLimits: ASSET_SIZE_LIMITS,
+  latestMetadataMaxBytes: LATEST_METADATA_MAX_BYTES,
 });

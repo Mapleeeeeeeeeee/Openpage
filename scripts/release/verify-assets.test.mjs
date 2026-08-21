@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   ARCHIVE_ASSETS,
+  ASSET_SIZE_LIMITS,
   CHECKSUMS_ASSET,
   CHECKSUM_TARGETS,
   INSTALLER_ASSET,
@@ -60,7 +61,7 @@ test("asset verification rejects an oversized regular file before hashing it", a
     await chmod(path.join(directory, INSTALLER_ASSET), 0o755);
     await writeFile(path.join(directory, ARCHIVE_ASSETS.skills), "skills");
     const oversized = await open(path.join(directory, ARCHIVE_ASSETS.cli), "w");
-    await oversized.truncate(128 * 1024 * 1024 + 1);
+    await oversized.truncate(ASSET_SIZE_LIMITS[ARCHIVE_ASSETS.cli] + 1);
     await oversized.close();
     await assert.rejects(
       verifyReleaseAssets({ assetsDirectory: directory }),

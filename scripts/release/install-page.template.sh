@@ -55,10 +55,10 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 
 const INSTALLER_VERSION = "@OPENPAGE_INSTALLER_VERSION@";
-const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
-const API_ORIGIN = "https://api.github.com";
-const DOWNLOAD_ORIGIN = "https://github.com/Mapleeeeeeeeeee/Openpage";
 const DISTRIBUTION_CONTRACT = @OPENPAGE_DISTRIBUTION_CONTRACT_JSON@;
+const OWNER_IDENTITY = DISTRIBUTION_CONTRACT.ownerIdentity;
+const API_ORIGIN = "https://api.github.com";
+const DOWNLOAD_ORIGIN = `https://${OWNER_IDENTITY}`;
 const ASSETS = DISTRIBUTION_CONTRACT.checksumTargets;
 const CLI_ASSET = DISTRIBUTION_CONTRACT.archiveAssets.cli;
 const SKILLS_ASSET = DISTRIBUTION_CONTRACT.archiveAssets.skills;
@@ -68,12 +68,7 @@ const SKILLS_ARCHIVE_ROOT = DISTRIBUTION_CONTRACT.archiveRoots.skills;
 const PHASES = ["prepared", "payload-installed", "links-switched", "state-written", "side-effects-written", "committed"];
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
 const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
-const DOWNLOAD_LIMITS = Object.freeze({
-  latestMetadata: 1024 * 1024,
-  [CHECKSUMS_ASSET]: 64 * 1024,
-  [CLI_ASSET]: 128 * 1024 * 1024,
-  [SKILLS_ASSET]: 128 * 1024 * 1024,
-});
+const DOWNLOAD_LIMITS = DISTRIBUTION_CONTRACT.assetSizeLimits;
 
 function fail(message) {
   throw new Error(message);
@@ -626,7 +621,7 @@ function assertSafeSkillChange(change, transactionId) {
 
 function resolveLatestTag(temp) {
   const metadata = path.join(temp, "latest.json");
-  curlTo(`${API_ORIGIN}/repos/Mapleeeeeeeeeee/Openpage/releases/latest`, metadata, DOWNLOAD_LIMITS.latestMetadata);
+  curlTo(`${API_ORIGIN}/repos/${OWNER_IDENTITY.replace(/^github\.com\//u, "")}/releases/latest`, metadata, DISTRIBUTION_CONTRACT.latestMetadataMaxBytes);
   const release = readJson(metadata);
   if (release.draft || release.prerelease || typeof release.tag_name !== "string") fail("latest release metadata is not a stable release");
   return normalizeVersion(release.tag_name);

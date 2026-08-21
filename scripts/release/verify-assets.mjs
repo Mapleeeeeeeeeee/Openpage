@@ -2,11 +2,13 @@
 import { execFile } from "node:child_process";
 import {
   lstat,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
   rm,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,12 +21,14 @@ import {
   CHECKSUM_TARGETS,
   INSTALLER_ASSET,
   DISTRIBUTION_CONTRACT,
+  ASSET_SIZE_LIMITS,
 } from "./distribution-contract.mjs";
 import { verifyArchive } from "./archive-policy.mjs";
 import { sha256File } from "./archive-manifest.mjs";
 import { assertStableVersion } from "./verify-versions.mjs";
 
 const execFileAsync = promisify(execFile);
+const SAFE_ASSET_NAME = /^[A-Za-z0-9._-]+$/u;
 
 export function parseChecksums(text) {
   if (typeof text !== "string" || !text.endsWith("\n"))
@@ -57,13 +61,6 @@ export function parseChecksums(text) {
   }
   return result;
 }
-
-const ASSET_SIZE_LIMITS = Object.freeze({
-  [CHECKSUMS_ASSET]: 64 * 1024,
-  [INSTALLER_ASSET]: 4 * 1024 * 1024,
-  [ARCHIVE_ASSETS.cli]: 128 * 1024 * 1024,
-  [ARCHIVE_ASSETS.skills]: 128 * 1024 * 1024,
-});
 
 async function assertBoundedRegularFile(assetsDirectory, name) {
   const filePath = path.join(assetsDirectory, name);
@@ -158,27 +155,72 @@ export async function verifyReleaseAssets({
   }
 }
 
+async function writeWorkflowMetadata(directory) {
+  const values = {
+    OPENPAGE_CHECKSUMS_ASSET: CHECKSUMS_ASSET,
+    OPENPAGE_INSTALLER_ASSET: INSTALLER_ASSET,
+    OPENPAGE_CLI_ASSET: ARCHIVE_ASSETS.cli,
+    OPENPAGE_ASSET_NAMES_FILE: "release-metadata/release-assets.txt",
+  };
+  for (const [name, value] of Object.entries(values)) {
+    if (
+      !/^OPENPAGE_[A-Z_]+$/u.test(name) ||
+      !SAFE_ASSET_NAME.test(value.replaceAll("/", ""))
+    )
+      throw new Error(`Unsafe workflow metadata: ${name}`);
+  }
+  if (new Set(ASSET_NAMES).size !== ASSET_NAMES.length)
+    throw new Error("Workflow asset names must be unique");
+  for (const name of ASSET_NAMES) {
+    if (!SAFE_ASSET_NAME.test(name))
+      throw new Error(`Unsafe workflow asset name: ${name}`);
+  }
+  await mkdir(directory, { recursive: true, mode: 0o755 });
+  await Promise.all([
+    writeFile(
+      path.join(directory, "release.env"),
+      `${Object.entries(values)
+        .map(([name, value]) => `${name}=${value}`)
+        .join("\n")}\n`,
+      { mode: 0o644 },
+    ),
+    writeFile(
+      path.join(directory, "release-assets.txt"),
+      `${ASSET_NAMES.join("\n")}\n`,
+      { mode: 0o644 },
+    ),
+  ]);
+}
+
 async function main(argv) {
   let assetsDirectory;
   let expectedVersion;
+  let workflowMetadataDirectory;
   for (let index = 0; index < argv.length; index += 2) {
     if (argv[index] === "--assets" && argv[index + 1] !== undefined)
       assetsDirectory = path.resolve(argv[index + 1]);
     else if (argv[index] === "--version" && argv[index + 1] !== undefined)
       expectedVersion = argv[index + 1];
+    else if (
+      argv[index] === "--workflow-metadata" &&
+      argv[index + 1] !== undefined
+    )
+      workflowMetadataDirectory = path.resolve(argv[index + 1]);
     else
       throw new Error(
-        "Usage: node verify-assets.mjs --assets DIR [--version X.Y.Z]",
+        "Usage: node verify-assets.mjs --assets DIR [--version X.Y.Z] [--workflow-metadata DIR]",
       );
   }
   if (assetsDirectory === undefined)
     throw new Error(
-      "Usage: node verify-assets.mjs --assets DIR [--version X.Y.Z]",
+      "Usage: node verify-assets.mjs --assets DIR [--version X.Y.Z] [--workflow-metadata DIR]",
     );
   const result = await verifyReleaseAssets({
     assetsDirectory,
     expectedVersion,
   });
+  if (workflowMetadataDirectory !== undefined)
+    await writeWorkflowMetadata(workflowMetadataDirectory);
   process.stdout.write(
     `${JSON.stringify({ ok: true, version: result.version, distribution: DISTRIBUTION_CONTRACT })}\n`,
   );

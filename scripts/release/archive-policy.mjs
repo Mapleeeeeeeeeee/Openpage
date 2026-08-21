@@ -13,20 +13,13 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
-import { ARCHIVE_ROOTS, SKILL_NAMES } from "./distribution-contract.mjs";
-
-const LIMITS = Object.freeze({
-  compressedBytes: 128 * 1024 * 1024,
-  uncompressedBytes: 512 * 1024 * 1024,
-  fileBytes: 96 * 1024 * 1024,
-  entries: 50_000,
-  pathBytes: 4096,
-  pathSegmentBytes: 255,
-});
+import {
+  ARCHIVE_LIMITS as LIMITS,
+  ARCHIVE_ROOTS,
+  SKILL_NAMES,
+} from "./distribution-contract.mjs";
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const SHA256 = /^[a-f0-9]{64}$/u;
-const MAX_PAX_BYTES = 16 * 1024;
-const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 
 function fail(message) {
   throw new Error(`Invalid Openpage archive: ${message}`);
@@ -269,7 +262,7 @@ async function scanTarGzip(archivePath, { visitor, manifestPath } = {}) {
       }
       if (!Number.isSafeInteger(entrySize) || entrySize > LIMITS.fileBytes)
         fail("single entry size limit exceeded");
-      if (typeFlag === "x" && entrySize > MAX_PAX_BYTES)
+      if (typeFlag === "x" && entrySize > LIMITS.paxBytes)
         fail("PAX header size limit exceeded");
 
       if (typeFlag === "x") {
@@ -321,7 +314,7 @@ async function scanTarGzip(archivePath, { visitor, manifestPath } = {}) {
         ...(type === "symlink" ? { target } : {}),
         ...(type === "file" ? { size: entrySize } : {}),
       };
-      if (entryPath === manifestPath && entrySize > MAX_MANIFEST_BYTES)
+      if (entryPath === manifestPath && entrySize > LIMITS.manifestBytes)
         fail("manifest.json size limit exceeded");
       const sink = await visitor?.start?.(baseEntry, entries.length);
       const digest = type === "file" ? createHash("sha256") : undefined;

@@ -55,10 +55,10 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 
 const INSTALLER_VERSION = "0.1.0";
-const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
+const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
+const OWNER_IDENTITY = DISTRIBUTION_CONTRACT.ownerIdentity;
 const API_ORIGIN = "https://api.github.com";
-const DOWNLOAD_ORIGIN = "https://github.com/Mapleeeeeeeeeee/Openpage";
-const DISTRIBUTION_CONTRACT = {"archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"]};
+const DOWNLOAD_ORIGIN = `https://${OWNER_IDENTITY}`;
 const ASSETS = DISTRIBUTION_CONTRACT.checksumTargets;
 const CLI_ASSET = DISTRIBUTION_CONTRACT.archiveAssets.cli;
 const SKILLS_ASSET = DISTRIBUTION_CONTRACT.archiveAssets.skills;
@@ -68,12 +68,7 @@ const SKILLS_ARCHIVE_ROOT = DISTRIBUTION_CONTRACT.archiveRoots.skills;
 const PHASES = ["prepared", "payload-installed", "links-switched", "state-written", "side-effects-written", "committed"];
 const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
 const SKILL_NAMES = DISTRIBUTION_CONTRACT.skillNames;
-const DOWNLOAD_LIMITS = Object.freeze({
-  latestMetadata: 1024 * 1024,
-  [CHECKSUMS_ASSET]: 64 * 1024,
-  [CLI_ASSET]: 128 * 1024 * 1024,
-  [SKILLS_ASSET]: 128 * 1024 * 1024,
-});
+const DOWNLOAD_LIMITS = DISTRIBUTION_CONTRACT.assetSizeLimits;
 
 function fail(message) {
   throw new Error(message);
@@ -626,7 +621,7 @@ function assertSafeSkillChange(change, transactionId) {
 
 function resolveLatestTag(temp) {
   const metadata = path.join(temp, "latest.json");
-  curlTo(`${API_ORIGIN}/repos/Mapleeeeeeeeeee/Openpage/releases/latest`, metadata, DOWNLOAD_LIMITS.latestMetadata);
+  curlTo(`${API_ORIGIN}/repos/${OWNER_IDENTITY.replace(/^github\.com\//u, "")}/releases/latest`, metadata, DISTRIBUTION_CONTRACT.latestMetadataMaxBytes);
   const release = readJson(metadata);
   if (release.draft || release.prerelease || typeof release.tag_name !== "string") fail("latest release metadata is not a stable release");
   return normalizeVersion(release.tag_name);
@@ -1100,6 +1095,7 @@ export const ARCHIVE_ROOTS = Object.freeze({
 
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
+export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
 
 export const CHECKSUM_TARGETS = Object.freeze(
   [ARCHIVE_ASSETS.cli, ARCHIVE_ASSETS.skills, INSTALLER_ASSET].sort(),
@@ -1114,7 +1110,28 @@ export const SKILL_NAMES = Object.freeze([
   "openpage-publish",
 ]);
 
+export const ARCHIVE_LIMITS = Object.freeze({
+  compressedBytes: 128 * 1024 * 1024,
+  uncompressedBytes: 512 * 1024 * 1024,
+  fileBytes: 96 * 1024 * 1024,
+  entries: 50_000,
+  pathBytes: 4096,
+  pathSegmentBytes: 255,
+  paxBytes: 16 * 1024,
+  manifestBytes: 16 * 1024 * 1024,
+});
+
+export const ASSET_SIZE_LIMITS = Object.freeze({
+  [CHECKSUMS_ASSET]: 64 * 1024,
+  [INSTALLER_ASSET]: 4 * 1024 * 1024,
+  [ARCHIVE_ASSETS.cli]: ARCHIVE_LIMITS.compressedBytes,
+  [ARCHIVE_ASSETS.skills]: ARCHIVE_LIMITS.compressedBytes,
+});
+
+export const LATEST_METADATA_MAX_BYTES = 1024 * 1024;
+
 export const DISTRIBUTION_CONTRACT = Object.freeze({
+  ownerIdentity: OWNER_IDENTITY,
   archiveAssets: ARCHIVE_ASSETS,
   archiveRoots: ARCHIVE_ROOTS,
   installerAsset: INSTALLER_ASSET,
@@ -1122,6 +1139,9 @@ export const DISTRIBUTION_CONTRACT = Object.freeze({
   checksumTargets: CHECKSUM_TARGETS,
   assetNames: ASSET_NAMES,
   skillNames: SKILL_NAMES,
+  archiveLimits: ARCHIVE_LIMITS,
+  assetSizeLimits: ASSET_SIZE_LIMITS,
+  latestMetadataMaxBytes: LATEST_METADATA_MAX_BYTES,
 });
 __OPENPAGE_DISTRIBUTION_CONTRACT_END__
 cat > "$installer_tmp/archive-policy.mjs" <<'__OPENPAGE_ARCHIVE_POLICY_END__'
@@ -1140,20 +1160,13 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
-import { ARCHIVE_ROOTS, SKILL_NAMES } from "./distribution-contract.mjs";
-
-const LIMITS = Object.freeze({
-  compressedBytes: 128 * 1024 * 1024,
-  uncompressedBytes: 512 * 1024 * 1024,
-  fileBytes: 96 * 1024 * 1024,
-  entries: 50_000,
-  pathBytes: 4096,
-  pathSegmentBytes: 255,
-});
+import {
+  ARCHIVE_LIMITS as LIMITS,
+  ARCHIVE_ROOTS,
+  SKILL_NAMES,
+} from "./distribution-contract.mjs";
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const SHA256 = /^[a-f0-9]{64}$/u;
-const MAX_PAX_BYTES = 16 * 1024;
-const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 
 function fail(message) {
   throw new Error(`Invalid Openpage archive: ${message}`);
@@ -1396,7 +1409,7 @@ async function scanTarGzip(archivePath, { visitor, manifestPath } = {}) {
       }
       if (!Number.isSafeInteger(entrySize) || entrySize > LIMITS.fileBytes)
         fail("single entry size limit exceeded");
-      if (typeFlag === "x" && entrySize > MAX_PAX_BYTES)
+      if (typeFlag === "x" && entrySize > LIMITS.paxBytes)
         fail("PAX header size limit exceeded");
 
       if (typeFlag === "x") {
@@ -1448,7 +1461,7 @@ async function scanTarGzip(archivePath, { visitor, manifestPath } = {}) {
         ...(type === "symlink" ? { target } : {}),
         ...(type === "file" ? { size: entrySize } : {}),
       };
-      if (entryPath === manifestPath && entrySize > MAX_MANIFEST_BYTES)
+      if (entryPath === manifestPath && entrySize > LIMITS.manifestBytes)
         fail("manifest.json size limit exceeded");
       const sink = await visitor?.start?.(baseEntry, entries.length);
       const digest = type === "file" ? createHash("sha256") : undefined;

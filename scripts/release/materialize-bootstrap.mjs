@@ -15,8 +15,8 @@ import {
   createArchiveManifest,
   serializeArchiveManifest,
 } from "./archive-manifest.mjs";
+import { OWNER_IDENTITY } from "./distribution-contract.mjs";
 
-const OWNER = "github.com/Mapleeeeeeeeeee/Openpage";
 const VERSION = "0.0.0";
 const BOOTSTRAP_ASSET_SHA256 = "0".repeat(64);
 
@@ -73,7 +73,7 @@ export async function materializeBootstrap({ prefix, workspaceDirectory }) {
     path.join(versionDirectory, ".openpage-owner.json"),
     json({
       schemaVersion: 1,
-      owner: OWNER,
+      owner: OWNER_IDENTITY,
       version: VERSION,
       assetSha256: BOOTSTRAP_ASSET_SHA256,
       manifestSha256: sha256(manifestBytes),
@@ -83,14 +83,14 @@ export async function materializeBootstrap({ prefix, workspaceDirectory }) {
   );
   await writeFile(
     path.join(control, "owner.json"),
-    json({ schemaVersion: 1, owner: OWNER, canonicalPrefix: prefix }),
+    json({ schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: prefix }),
     { mode: 0o600 },
   );
   await writeFile(
     path.join(prefix, "share/openpage/install-state.json"),
     json({
       schemaVersion: 1,
-      owner: OWNER,
+      owner: OWNER_IDENTITY,
       canonicalPrefix: prefix,
       currentVersion: VERSION,
       cliAssetSha256: BOOTSTRAP_ASSET_SHA256,

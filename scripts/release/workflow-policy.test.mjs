@@ -35,27 +35,19 @@ function assertCheckoutDoesNotPersistCredentials(source) {
   assert.equal(disabled.length, checkouts.length);
 }
 
-function assertDistributionMetadataResolution(job) {
-  for (const lookup of [
-    ".distribution.checksumsAsset",
-    ".distribution.installerAsset",
-    ".distribution.archiveAssets.cli",
-    ".distribution.assetNames",
-  ]) {
-    assert.equal(
-      job.split(lookup).length - 1,
-      1,
-      `${lookup} must be resolved exactly once per job`,
-    );
-  }
-  for (const variable of [
-    "OPENPAGE_CHECKSUMS_ASSET",
-    "OPENPAGE_INSTALLER_ASSET",
-    "OPENPAGE_CLI_ASSET",
-    "OPENPAGE_ASSET_NAMES_FILE",
-  ]) {
-    assert.match(job, new RegExp(`${variable}=%s`));
-  }
+function assertVerifiedMetadataConsumption(job) {
+  assert.equal(
+    job.match(/^\s*\. release-metadata\/release\.env$/gmu)?.length,
+    1,
+    "each release job must source verifier-produced metadata exactly once",
+  );
+  assert.equal(
+    job.match(/^\s*cat release-metadata\/release\.env >> "\$GITHUB_ENV"$/gmu)
+      ?.length,
+    1,
+    "each release job must export the validated metadata without reparsing it",
+  );
+  assert.doesNotMatch(job, /jq\s+-e?r[^\n]*\.distribution/u);
 }
 
 function assertProjectPnpmActivation(job) {
@@ -119,7 +111,7 @@ export function assertReleasePolicy(source) {
   );
   assert.match(
     source,
-    /pnpm release:verify --assets release-assets --version "\$\{RELEASE_TAG#v\}" > release-metadata\/distribution\.json/u,
+    /pnpm release:verify --assets release-assets --version "\$\{RELEASE_TAG#v\}" \\\n\s+--workflow-metadata release-metadata > release-metadata\/distribution\.json/u,
   );
   const publish = jobSource(source, "publish");
   const nonPublish = source.replace(publish, "");
@@ -158,7 +150,12 @@ export function assertReleasePolicy(source) {
   assertProjectPnpmActivation(verifyAndPackage);
   assertProjectPnpmActivation(upgrade);
   for (const job of [verifyAndPackage, installSmoke, upgrade, publish])
-    assertDistributionMetadataResolution(job);
+    assertVerifiedMetadataConsumption(job);
+  assert.equal(
+    source.match(/jq\s+-e?r[^\n]*\.distribution/gu)?.length ?? 0,
+    0,
+    "release jobs must not independently parse distribution metadata",
+  );
   assert.match(
     installSmoke,
     /\$OPENPAGE_INSTALLER_ASSET" --uninstall[\s\\]*\n\s+--prefix .* --skills all --non-interactive/,
@@ -420,17 +417,21 @@ test("policy rejects a bootstrap smoke that does not feed the exact candidate up
   );
 });
 
-test("policy rejects duplicated metadata resolution and hardcoded release asset names", async () => {
+test("policy rejects duplicated metadata loading and hardcoded release asset names", async () => {
   const source = await readFile(
     path.join(root, ".github/workflows/release.yml"),
     "utf8",
   );
-  const lookup =
-    "checksums_asset=$(jq -er '.distribution.checksumsAsset | select";
+  const lookup = ". release-metadata/release.env";
   assert.notEqual(source.indexOf(lookup), -1);
   assert.throws(() =>
     assertReleasePolicy(
-      source.replace(lookup, `${lookup}\n          # ${lookup}`),
+      source.replace(lookup, `${lookup}\n          ${lookup}`),
+    ),
+  );
+  assert.throws(() =>
+    assertReleasePolicy(
+      source.replace(lookup, `${lookup}; printf 'OPENPAGE_CLI_ASSET=evil\\n'`),
     ),
   );
   assert.throws(() =>

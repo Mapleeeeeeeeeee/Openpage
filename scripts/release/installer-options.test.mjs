@@ -6,6 +6,7 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { promisify } from "node:util";
+import { OWNER_IDENTITY } from "./distribution-contract.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -57,8 +58,14 @@ test("generated installer is current and exposes the fixed public options", asyn
 
 test("public installer keeps GitHub origins fixed while the external harness remains explicit", async () => {
   const source = await readFile(installer, "utf8");
+  const template = await readFile(
+    path.join(repositoryRoot, "scripts/release/install-page.template.sh"),
+    "utf8",
+  );
   assert.match(source, /https:\/\/api\.github\.com/);
-  assert.match(source, /https:\/\/github\.com\/Mapleeeeeeeeeee\/Openpage/);
+  assert.match(source, new RegExp(OWNER_IDENTITY.replaceAll(".", "\\.")));
+  assert.match(source, /DOWNLOAD_ORIGIN = `https:\/\/\$\{OWNER_IDENTITY\}`/);
+  assert.doesNotMatch(template, /github\.com\/Mapleeeeeeeeeee\/Openpage/);
   assert.doesNotMatch(source, /OPENPAGE_(?:API|DOWNLOAD|GITHUB)_ORIGIN/);
   const harness = await execFileAsync(
     process.execPath,

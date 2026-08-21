@@ -37,22 +37,14 @@ jobs:
           mkdir release-assets release-assets-second
           pnpm release:package --output release-assets --tag "$RELEASE_TAG"
           mkdir release-metadata
-          pnpm release:verify --assets release-assets --version "${RELEASE_TAG#v}" > release-metadata/distribution.json
+          pnpm release:verify --assets release-assets --version "${RELEASE_TAG#v}" \
+            --workflow-metadata release-metadata > release-metadata/distribution.json
           pnpm release:package --output release-assets-second --tag "$RELEASE_TAG"
-      - name: Resolve verified distribution metadata
+      - name: Load verified distribution metadata
         run: |
           set -eu
-          metadata=release-metadata/distribution.json
-          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
-          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
-          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
-          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
-            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
+          . release-metadata/release.env
+          cat release-metadata/release.env >> "$GITHUB_ENV"
       - name: Prove deterministic packaging
         run: |
           diff -u "release-assets/$OPENPAGE_CHECKSUMS_ASSET" "release-assets-second/$OPENPAGE_CHECKSUMS_ASSET"
@@ -95,20 +87,11 @@ jobs:
         with:
           name: release-metadata
           path: release-metadata
-      - name: Resolve verified distribution metadata
+      - name: Load verified distribution metadata
         run: |
           set -eu
-          metadata=release-metadata/distribution.json
-          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
-          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
-          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
-          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
-            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
+          . release-metadata/release.env
+          cat release-metadata/release.env >> "$GITHUB_ENV"
       - name: Verify the exact candidate installer
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -180,20 +163,11 @@ jobs:
         with:
           name: release-metadata
           path: release-metadata
-      - name: Resolve verified distribution metadata
+      - name: Load verified distribution metadata
         run: |
           set -eu
-          metadata=release-metadata/distribution.json
-          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
-          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
-          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
-          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
-            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
+          . release-metadata/release.env
+          cat release-metadata/release.env >> "$GITHUB_ENV"
       - name: Find the previous stable release
         id: previous
         env:
@@ -273,20 +247,11 @@ jobs:
         with:
           name: release-metadata
           path: release-metadata
-      - name: Resolve verified distribution metadata
+      - name: Load verified distribution metadata
         run: |
           set -eu
-          metadata=release-metadata/distribution.json
-          checksums_asset=$(jq -er '.distribution.checksumsAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          installer_asset=$(jq -er '.distribution.installerAsset | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          cli_asset=$(jq -er '.distribution.archiveAssets.cli | select(test("^[A-Za-z0-9._-]+$"))' "$metadata")
-          asset_names_file="$RUNNER_TEMP/openpage-release-assets.txt"
-          jq -er '.distribution.assetNames | select(length > 0 and length == (unique | length) and all(test("^[A-Za-z0-9._-]+$"))) | .[]' "$metadata" > "$asset_names_file"
-          grep -Fx "$checksums_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$installer_asset" "$asset_names_file" >/dev/null
-          grep -Fx "$cli_asset" "$asset_names_file" >/dev/null
-          printf 'OPENPAGE_CHECKSUMS_ASSET=%s\nOPENPAGE_INSTALLER_ASSET=%s\nOPENPAGE_CLI_ASSET=%s\nOPENPAGE_ASSET_NAMES_FILE=%s\n' \
-            "$checksums_asset" "$installer_asset" "$cli_asset" "$asset_names_file" >> "$GITHUB_ENV"
+          . release-metadata/release.env
+          cat release-metadata/release.env >> "$GITHUB_ENV"
       - name: Verify assets and create a new draft
         id: create
         env:
