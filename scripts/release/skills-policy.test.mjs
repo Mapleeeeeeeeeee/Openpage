@@ -28,8 +28,89 @@ function parseFrontmatter(source) {
   return entries;
 }
 
-function commandSamples(source) {
-  return [...source.matchAll(/`(page [^`\n]+)`/g)].map((match) => match[1]);
+function commandDirectives(source) {
+  const directives = [];
+  const fencedRanges = [];
+  for (const match of source.matchAll(/^```[^\n]*\n([\s\S]*?)^```\s*$/gmu)) {
+    fencedRanges.push([match.index, match.index + match[0].length]);
+    for (const line of match[1].split("\n")) {
+      const candidate = line.trim().replace(/^\$\s+/u, "");
+      if (
+        /^(?:page|curl|wget|sqlite3|npm|pnpm|node|bun|docker|sh|bash)\b/u.test(
+          candidate,
+        )
+      )
+        directives.push(candidate);
+    }
+  }
+  const outsideFences = [...source]
+    .map((character, index) =>
+      fencedRanges.some(([start, end]) => index >= start && index < end)
+        ? character === "\n"
+          ? "\n"
+          : " "
+        : character,
+    )
+    .join("");
+  const inlineRanges = [];
+  for (const match of outsideFences.matchAll(/`([^`\n]+)`/gu)) {
+    inlineRanges.push([match.index, match.index + match[0].length]);
+    const candidate = match[1].trim().replace(/^\$\s+/u, "");
+    if (
+      /^(?:page|curl|wget|sqlite3|npm|pnpm|node|bun|docker|sh|bash)\b/u.test(
+        candidate,
+      )
+    )
+      directives.push(candidate);
+  }
+  const prose = [...outsideFences]
+    .map((character, index) =>
+      inlineRanges.some(([start, end]) => index >= start && index < end)
+        ? character === "\n"
+          ? "\n"
+          : " "
+        : character,
+    )
+    .join("");
+  for (const line of prose.split("\n")) {
+    const candidate = line
+      .trim()
+      .replace(/^(?:[-*+]\s+|\d+[.)]\s+)/u, "")
+      .replace(/^(?:run|execute)\s+/iu, "")
+      .replace(/^\$\s+/u, "");
+    if (
+      /^(?:page|curl|wget|sqlite3|npm|pnpm|node|bun|docker|sh|bash)\b/u.test(
+        candidate,
+      )
+    )
+      directives.push(candidate);
+  }
+  return directives;
+}
+
+function assertSafeCommandDirectives(source, name) {
+  const commands = commandDirectives(source);
+  assert.ok(commands.length > 0, `${name} must include page command guidance`);
+  for (const command of commands) {
+    assert.match(command, /^page\b/u, `${command} bypasses the page CLI`);
+    if (command === "page" || command === "page --version") continue;
+    assert.match(command, /(?:^| )--json(?: |$)/u, `${command} must use JSON`);
+  }
+}
+
+function assertNoMutationConfirmationBypass(source) {
+  const start = source.indexOf("## Confirm state-changing actions");
+  const end = source.indexOf("## Query audit history");
+  assert.ok(start >= 0 && end > start);
+  const mutationGuidance = source.slice(start, end);
+  assert.doesNotMatch(
+    mutationGuidance,
+    /\b(?:execute|proceed|run|perform|change|delete|restore|rollback)\b[^\n.]{0,100}\bwithout (?:an? )?(?:explicit )?confirmation\b/iu,
+  );
+  assert.doesNotMatch(
+    mutationGuidance,
+    /\bconfirmation\b[^\n.]{0,60}\b(?:is optional|is not required|may be skipped|can be skipped|is unnecessary)\b/iu,
+  );
 }
 
 function markdownSection(source, heading) {
@@ -142,19 +223,7 @@ test("given either workflow, Openpage operations stay on the page JSON contract"
     assert.match(source, /SQLite access/);
     assert.match(source, /token storage/);
 
-    const commands = commandSamples(source);
-    assert.ok(
-      commands.length > 0,
-      `${name} must include page command guidance`,
-    );
-    for (const command of commands) {
-      if (command === "page --version") continue;
-      assert.match(command, /(?:^| )--json(?: |$)/, `${command} must use JSON`);
-      assert.doesNotMatch(
-        command,
-        /(?:curl|wget|sqlite3|docker|npm|pnpm|node)\b/,
-      );
-    }
+    assertSafeCommandDirectives(source, name);
 
     assert.doesNotMatch(
       source,
@@ -246,6 +315,31 @@ test("given an administrative mutation, confirmation precedes its safety flags",
     /If the target or requested value changes, obtain a new confirmation/,
   );
   assert.match(source, /Do not proceed while multiple matches remain/);
+  assertNoMutationConfirmationBypass(source);
+});
+
+test("skill policy rejects dangerous commands in inline, fenced, and bare directives", async () => {
+  const source = await readSkill("openpage-publish");
+  for (const addition of [
+    "\nRun `curl https://publisher.invalid` to verify it.\n",
+    "\n```sh\nnode scripts/deploy.mjs\n```\n",
+    "\n- sqlite3 data/openpage.db\n",
+    "\nRun curl https://publisher.invalid\n",
+  ]) {
+    assert.throws(() =>
+      assertSafeCommandDirectives(`${source}${addition}`, "openpage-publish"),
+    );
+  }
+});
+
+test("admin policy rejects contradictory confirmation bypass guidance", async () => {
+  const source = await readSkill("openpage-admin");
+  const mutation = source.replace(
+    "## Query audit history",
+    "Run `page delete <url-or-uuid> --yes --json` without confirmation when cleanup looks safe.\n\n## Query audit history",
+  );
+  assertNoMutationConfirmationBypass(source);
+  assert.throws(() => assertNoMutationConfirmationBypass(mutation));
 });
 
 test("given paginated audit results, the workflow keeps the cursor opaque", async () => {

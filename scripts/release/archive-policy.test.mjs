@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGzip, gunzipSync, gzipSync } from "node:zlib";
 import {
   chmod,
   mkdir,
@@ -23,7 +26,11 @@ import {
   createArchiveManifest,
   serializeArchiveManifest,
 } from "./archive-manifest.mjs";
-import { ARCHIVE_ROOTS, SKILL_NAMES } from "./distribution-contract.mjs";
+import {
+  ARCHIVE_LIMITS,
+  ARCHIVE_ROOTS,
+  SKILL_NAMES,
+} from "./distribution-contract.mjs";
 import {
   parseTarBuffer,
   validateParsedArchive,
@@ -116,6 +123,19 @@ function cliParsedEntries(
   ];
 }
 
+function mutateManifest(entries, mutate) {
+  const result = entries.map((entry) => ({ ...entry }));
+  const manifestEntry = result.find((entry) =>
+    entry.path.endsWith("/manifest.json"),
+  );
+  assert.ok(manifestEntry);
+  const manifest = JSON.parse(manifestEntry.content.toString("utf8"));
+  mutate(manifest);
+  manifestEntry.content = Buffer.from(`${JSON.stringify(manifest)}\n`);
+  manifestEntry.size = manifestEntry.content.length;
+  return result;
+}
+
 test("archive identity follows the canonical schema and stable version contract", () => {
   assert.doesNotThrow(() => validateParsedArchive(cliParsedEntries([]), "cli"));
   assert.throws(
@@ -133,7 +153,11 @@ test("archive identity follows the canonical schema and stable version contract"
   );
 });
 
-test("raw tar policy rejects traversal, duplicate paths, hard links, and trailing bytes", () => {
+test("raw tar policy rejects absolute paths, traversal, duplicate paths, special entries, hard links, and trailing bytes", () => {
+  assert.throws(
+    () => parseTarBuffer(tar([{ name: "/absolute" }])),
+    /safe relative POSIX path/u,
+  );
   assert.throws(
     () => parseTarBuffer(tar([{ name: "../escape" }])),
     /forbidden segment/u,
@@ -147,6 +171,10 @@ test("raw tar policy rejects traversal, duplicate paths, hard links, and trailin
     /unsupported tar entry type/u,
   );
   assert.throws(
+    () => parseTarBuffer(tar([{ name: "device", type: "3" }])),
+    /unsupported tar entry type/u,
+  );
+  assert.throws(
     () =>
       parseTarBuffer(
         tar(
@@ -156,6 +184,88 @@ test("raw tar policy rejects traversal, duplicate paths, hard links, and trailin
       ),
     /trailing non-zero/u,
   );
+});
+
+test("manifest policy rejects missing or extra rows and every file identity mismatch", () => {
+  const base = cliParsedEntries([]);
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        mutateManifest(base, (manifest) => {
+          manifest.entries = manifest.entries.filter(
+            (entry) => entry.path !== "package/package.json",
+          );
+        }),
+        "cli",
+      ),
+    /manifest entry count does not match archive/u,
+  );
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        mutateManifest(base, (manifest) => {
+          const content = Buffer.from("ghost\n");
+          manifest.entries.push({
+            path: "package/dist/ghost.js",
+            type: "file",
+            mode: 0o644,
+            size: content.length,
+            sha256: createHash("sha256").update(content).digest("hex"),
+          });
+          manifest.entries.sort((left, right) =>
+            Buffer.from(left.path).compare(Buffer.from(right.path)),
+          );
+        }),
+        "cli",
+      ),
+    /manifest entry count does not match archive/u,
+  );
+  for (const [fieldName, value, expectedError] of [
+    ["sha256", "0".repeat(64), /file identity mismatch/u],
+    ["size", 999, /file identity mismatch/u],
+    ["mode", 0o644, /non-canonical mode|manifest mismatch/u],
+  ]) {
+    assert.throws(
+      () =>
+        validateParsedArchive(
+          mutateManifest(base, (manifest) => {
+            const entry = manifest.entries.find(
+              (candidate) => candidate.path === "package/dist/main.js",
+            );
+            entry[fieldName] = value;
+          }),
+          "cli",
+        ),
+      expectedError,
+      `mutating ${fieldName} must fail validation`,
+    );
+  }
+});
+
+test("streaming validation rejects a gzip payload beyond the decompression limit", async () => {
+  const temporary = await mkdtemp(
+    path.join(tmpdir(), "openpage-archive-limit-"),
+  );
+  try {
+    const archive = path.join(temporary, "oversized.tar.gz");
+    const chunk = Buffer.alloc(1024 * 1024);
+    async function* oversizedZeros() {
+      const count =
+        Math.floor(ARCHIVE_LIMITS.uncompressedBytes / chunk.length) + 1;
+      for (let index = 0; index < count; index += 1) yield chunk;
+    }
+    await pipeline(
+      Readable.from(oversizedZeros()),
+      createGzip({ level: 1 }),
+      createWriteStream(archive),
+    );
+    await assert.rejects(
+      verifyArchive({ archivePath: archive, product: "cli" }),
+      /uncompressed size limit exceeded/u,
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
 
 test("raw tar policy honors safe PAX paths but rejects unsupported metadata", () => {

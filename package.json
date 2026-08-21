@@ -33,6 +33,7 @@
     "perf:full:verify": "exec node --experimental-strip-types scripts/performance/verify-full.ts",
     "perf:baseline:update": "node --experimental-strip-types scripts/performance/update-baseline.ts",
     "qa:retention": "pnpm build && node --experimental-strip-types scripts/retention-qa-harness.ts",
+    "release:candidate:smoke": "node scripts/release/candidate-cli-smoke.mjs",
     "release:installer:test": "node --test scripts/release/installer-acceptance.mjs",
     "release:package": "node scripts/release/build-assets.mjs",
     "release:test": "node --test scripts/release/*.test.mjs scripts/release/installer-acceptance.mjs",

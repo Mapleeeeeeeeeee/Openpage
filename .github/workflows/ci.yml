@@ -48,6 +48,8 @@ jobs:
           pnpm release:verify --assets release-assets > release-metadata/distribution.json
           jq -er '.ok == true and (.distribution.assetNames | length == 4)' release-metadata/distribution.json >/dev/null
           jq -r '.distribution.assetNames[]' release-metadata/distribution.json > release-metadata/release-assets.txt
+      - name: Run the relocated packaged CLI
+        run: pnpm release:candidate:smoke --assets release-assets
       - name: Prove deterministic packaging
         run: |
           mkdir release-assets-second
