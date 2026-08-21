@@ -333,6 +333,7 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
   const originalClose = fs.closeSync;
   const originalFsync = fs.fsyncSync;
   const originalRm = fs.rmSync;
+  const originalUnlink = fs.unlinkSync;
   const originalWriteFile = fs.writeFileSync;
   const descriptors = new Map();
   let writeFaultTriggered = false;
@@ -376,12 +377,28 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
       if (entries.length > 0) originalRm(require("node:path").join(String(target), entries[0]), { recursive: true, force: true });
       process.kill(process.pid, "SIGKILL");
     }
-    return originalRm.apply(this, arguments);
+    if (process.env.OPENPAGE_THROW_RETIRE_REMOVE && String(target).includes("/.retired-")) throw Object.assign(new Error("injected retirement removal failure"), { code: "EIO" });
+    const result = originalRm.apply(this, arguments);
+    if (process.env.OPENPAGE_KILL_RETIRE_STEP === "tombstone-removed" && String(target).includes("/.retired-")) process.kill(process.pid, "SIGKILL");
+    return result;
+  };
+  fs.unlinkSync = function (target) {
+    const result = originalUnlink.apply(this, arguments);
+    if (process.env.OPENPAGE_KILL_RETIRE_STEP === "active-unlinked" && String(target).endsWith("/active-transaction.json")) process.kill(process.pid, "SIGKILL");
+    if (process.env.OPENPAGE_KILL_RETIRE_STEP === "retirement-unlinked" && String(target).endsWith("/retired-transaction.json")) process.kill(process.pid, "SIGKILL");
+    return result;
   };
   fs.renameSync = function (source, destination) {
     const destinationText = String(destination);
     let killAfterRename = false;
     let throwAfterRename = false;
+    if (process.env.OPENPAGE_KILL_RENAME_INCLUDES && destinationText.includes(process.env.OPENPAGE_KILL_RENAME_INCLUDES)) killAfterRename = true;
+    if (destinationText.endsWith("/retired-transaction.json") && process.env.OPENPAGE_KILL_RETIRE_STEP) {
+      const retirement = JSON.parse(fs.readFileSync(source, "utf8"));
+      if ((retirement.state === "prepared" && process.env.OPENPAGE_KILL_RETIRE_STEP === "record-prepared") ||
+          (retirement.state === "renamed" && process.env.OPENPAGE_KILL_RETIRE_STEP === "record-renamed")) killAfterRename = true;
+    }
+    if (destinationText.includes("/.retired-") && process.env.OPENPAGE_KILL_RETIRE_STEP === "tombstone-renamed") killAfterRename = true;
     if ((process.env.OPENPAGE_KILL_PHASE || process.env.OPENPAGE_THROW_JOURNAL_PHASE) && destinationText.endsWith("/journal.json")) {
       const journal = JSON.parse(fs.readFileSync(source, "utf8"));
       killAfterRename = journal.phase === process.env.OPENPAGE_KILL_PHASE && journal.operation === process.env.OPENPAGE_KILL_OPERATION;
@@ -1770,6 +1787,76 @@ test("partial recursive disposal resumes from journal in rollback and committed 
     await assert.rejects(readdir(partial.trash), { code: "ENOENT" });
     const installed = (await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim();
     assert.equal(installed, scenario === "rollback" ? "0.0.0" : "0.2.0");
+  }
+});
+
+test("created-version recovery keeps the stable version identity across the disposal rename journal window", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-created-version-window-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const injector = await createFaultInjector(root);
+  const prefix = path.join(root, "prefix");
+  const environment = { HOME: path.join(root, "home"), PATH: commandPath };
+  await mkdir(environment.HOME, { recursive: true });
+  const initial = await invoke(["--version", "0.0.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.equal(initial.status, 0, initial.stderr);
+  const killed = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], {
+    ...environment,
+    NODE_OPTIONS: `--require=${injector}`,
+    OPENPAGE_THROW_RENAME_SUFFIX: "/current",
+    OPENPAGE_KILL_RENAME_INCLUDES: "/.openpage-trash-",
+  });
+  assert.notEqual(killed.status, 0);
+  const control = path.join(prefix, "share", ".openpage-installer");
+  const active = JSON.parse(await readFile(path.join(control, "active-transaction.json"), "utf8"));
+  const journal = JSON.parse(await readFile(path.join(control, "transactions", active.transactionId, "journal.json"), "utf8"));
+  const disposal = journal.disposals.find((entry) => entry.label === "created version");
+  assert.equal(disposal.state, "prepared");
+  await readdir(disposal.trash);
+  const archive = path.join(candidate, "openpage-page-cli.tar.gz");
+  const archiveBytes = await readFile(archive);
+  await rm(archive);
+  const recovered = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.notEqual(recovered.status, 0);
+  await writeFile(archive, archiveBytes);
+  assert.equal((await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim(), "0.0.0");
+  await assert.rejects(readdir(disposal.trash), { code: "ENOENT" });
+});
+
+test("every durable transaction retirement step and removal failure recovers on the next invocation", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-retirement-matrix-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
+  const injector = await createFaultInjector(root);
+  const scenarios = ["record-prepared", "active-unlinked", "tombstone-renamed", "record-renamed", "tombstone-partial", "tombstone-removed", "retirement-unlinked", "remove-failure"];
+  const archive = path.join(candidate, "openpage-page-cli.tar.gz");
+  for (const scenario of scenarios) {
+    const scenarioRoot = path.join(root, scenario);
+    const prefix = path.join(scenarioRoot, "prefix");
+    const environment = { HOME: path.join(scenarioRoot, "home"), PATH: commandPath };
+    await mkdir(environment.HOME, { recursive: true });
+    const interrupted = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], {
+      ...environment,
+      NODE_OPTIONS: `--require=${injector}`,
+      ...(scenario === "tombstone-partial" ? { OPENPAGE_PARTIAL_RM_INCLUDES: "/.retired-" } : {}),
+      ...(scenario === "remove-failure" ? { OPENPAGE_THROW_RETIRE_REMOVE: "1" } : { OPENPAGE_KILL_RETIRE_STEP: scenario }),
+    });
+    assert.notEqual(interrupted.status, 0, `${scenario} did not interrupt retirement`);
+    const archiveBytes = await readFile(archive);
+    await rm(archive);
+    const recovered = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+    assert.notEqual(recovered.status, 0);
+    await writeFile(archive, archiveBytes);
+    const control = path.join(prefix, "share", ".openpage-installer");
+    await assert.rejects(readFile(path.join(control, "active-transaction.json")), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(control, "retired-transaction.json")), { code: "ENOENT" });
+    assert.deepEqual(await readdir(path.join(control, "transactions")), []);
+    assert.equal((await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim(), "0.1.0");
   }
 });
 

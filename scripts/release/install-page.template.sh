@@ -48,6 +48,7 @@ import {
   rmdirSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -250,6 +251,7 @@ function makePaths(prefix) {
     prefix, share, payload, control,
     controlOwner: path.join(control, "owner.json"),
     active: path.join(control, "active-transaction.json"),
+    retirement: path.join(control, "retired-transaction.json"),
     transactions: path.join(control, "transactions"),
     lock: path.join(control, "lock"),
     versions: path.join(payload, "versions"),
@@ -422,6 +424,7 @@ function saveJournal(transaction, phase) {
 }
 
 function recover(paths) {
+  recoverRetirement(paths);
   cleanupTransactionStaging(paths);
   if (!existsSync(paths.active)) {
     const orphan = findOrphanTransaction(paths);
@@ -461,6 +464,7 @@ function cleanupTransactionStaging(paths) {
   }
   for (const entry of readdirSync(paths.control)) {
     if (/^active-transaction\.json\.tmp-[1-9]\d*-[0-9a-f]{10}$/.test(entry)) rmSync(path.join(paths.control, entry), { force: true });
+    if (/^retired-transaction\.json\.tmp-[1-9]\d*-[0-9a-f]{10}$/.test(entry)) rmSync(path.join(paths.control, entry), { force: true });
   }
   if (existsSync(paths.payload)) {
     for (const entry of readdirSync(paths.payload)) {
@@ -534,8 +538,9 @@ function rollbackTransaction(paths, transaction) {
   if (transaction.journal.createdVersion) {
     if (path.dirname(transaction.journal.createdVersion) !== paths.versions) fail("transaction version path is outside the managed root");
     if (existsSync(transaction.journal.createdVersion) || hasDisposal(transaction, transaction.journal.createdVersion)) {
+      const createdVersion = path.basename(transaction.journal.createdVersion);
       disposeDirectory(transaction, transaction.journal.createdVersion, (target) => {
-        const verified = assertVersionTree(target, path.basename(target));
+        const verified = assertVersionTree(target, createdVersion);
         if (verified.marker.transactionId !== transaction.journal.id) fail("created version ownership changed while rolling back");
       }, "created version");
     }
@@ -661,18 +666,93 @@ function disposeDirectory(transaction, source, verifySource, label) {
 
 function finishTransaction(paths, transaction) {
   if ((transaction.journal.disposals ?? []).some((entry) => entry.state !== "deleted")) fail("transaction has unfinished disposal work");
-  rmSync(paths.active, { force: true });
   const launcherBackup = path.join(transaction.directory, "page-link");
   if (lstatMaybe(launcherBackup)) {
     if (!capturedEquals(launcherBackup, transaction.journal.previous.launcher)) fail("launcher backup identity mismatch during cleanup");
     rmSync(launcherBackup, { force: true });
   }
-  const journalFile = path.join(transaction.directory, "journal.json");
-  rmSync(journalFile, { force: true });
   const leftovers = readdirSync(transaction.directory);
-  if (leftovers.length !== 0) fail(`transaction directory contains unexpected paths: ${transaction.directory}`);
-  rmdirSync(transaction.directory);
+  if (leftovers.length !== 1 || leftovers[0] !== "journal.json") fail(`transaction directory contains unexpected paths: ${transaction.directory}`);
+  retireTransaction(paths, transaction);
+}
+
+function retirementDocument(paths, transaction) {
+  return {
+    schemaVersion: 1,
+    owner: OWNER_IDENTITY,
+    id: transaction.journal.id,
+    prefix: paths.prefix,
+    source: transaction.directory,
+    tombstone: path.join(paths.transactions, `.retired-${transaction.journal.id}`),
+    state: "prepared",
+    identity: null,
+  };
+}
+
+function validateRetirement(paths, retirement) {
+  if (!hasExactKeys(retirement, ["schemaVersion", "owner", "id", "prefix", "source", "tombstone", "state", "identity"]) ||
+      !isOwnedMarker(retirement, { prefix: paths.prefix }) ||
+      !/^[0-9]+-[1-9]\d*-[0-9a-f]{16}$/.test(retirement.id) ||
+      retirement.source !== path.join(paths.transactions, retirement.id) ||
+      retirement.tombstone !== path.join(paths.transactions, `.retired-${retirement.id}`) ||
+      !["prepared", "renamed"].includes(retirement.state)) fail("transaction retirement record is invalid");
+}
+
+function unlinkDurable(target) {
+  unlinkSync(target);
+  fsyncDirectory(path.dirname(target));
+}
+
+function retireTransaction(paths, transaction) {
+  if (existsSync(paths.retirement)) fail("another transaction retirement is active");
+  const retirement = retirementDocument(paths, transaction);
+  writeAtomic(paths.retirement, `${JSON.stringify(retirement)}\n`);
+  completeRetirement(paths, retirement);
+}
+
+function recoverRetirement(paths) {
+  if (!existsSync(paths.retirement)) return;
+  const retirement = readJson(paths.retirement);
+  validateRetirement(paths, retirement);
+  completeRetirement(paths, retirement);
+}
+
+function completeRetirement(paths, retirement) {
+  validateRetirement(paths, retirement);
+  if (existsSync(paths.active)) {
+    const active = readJson(paths.active);
+    if (!isOwnedMarker(active, { transactionId: retirement.id })) fail("retiring transaction does not own the active record");
+    unlinkDurable(paths.active);
+  }
+  const sourceStat = lstatMaybe(retirement.source);
+  const tombstoneStat = lstatMaybe(retirement.tombstone);
+  if (retirement.state === "prepared") {
+    if (sourceStat && tombstoneStat) fail("transaction source and retirement tombstone both exist");
+    if (sourceStat) {
+      if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) fail("transaction retirement source is unsafe");
+      const journal = readJson(path.join(retirement.source, "journal.json"));
+      if (!isOwnedMarker(journal, { id: retirement.id, prefix: paths.prefix })) fail("transaction retirement journal identity mismatch");
+      renameDurable(retirement.source, retirement.tombstone);
+    } else if (tombstoneStat) {
+      if (!tombstoneStat.isDirectory() || tombstoneStat.isSymbolicLink()) fail("transaction retirement tombstone is unsafe");
+      const journal = readJson(path.join(retirement.tombstone, "journal.json"));
+      if (!isOwnedMarker(journal, { id: retirement.id, prefix: paths.prefix })) fail("transaction retirement journal identity mismatch");
+    } else {
+      unlinkDurable(paths.retirement);
+      return;
+    }
+    retirement.identity = directoryIdentity(retirement.tombstone);
+    retirement.state = "renamed";
+    writeAtomic(paths.retirement, `${JSON.stringify(retirement)}\n`);
+  }
+  if (!lstatMaybe(retirement.tombstone)) {
+    unlinkDurable(paths.retirement);
+    return;
+  }
+  if (!sameDirectoryIdentity(retirement.tombstone, retirement.identity)) fail("transaction retirement tombstone changed concurrently; refusing deletion");
+  rmSync(retirement.tombstone, { recursive: true });
   fsyncDirectory(paths.transactions);
+  unlinkDurable(paths.retirement);
 }
 
 function removeEmptyFirstInstallPayload(paths) {
