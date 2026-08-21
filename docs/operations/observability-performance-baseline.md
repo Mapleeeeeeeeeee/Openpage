@@ -64,13 +64,15 @@ page audit list --outcome failed
 page audit list --limit 100 --json
 ```
 
+`--since`格式為正整數加`s`、`m`、`h`、`d`或`w`，例如`30m`、`24h`、`7d`；duration不能大於目前Unix時間。`--limit`預設100，合法範圍1到500。`--action`與`--outcome`只接受下方列出的固定值。Filters可組合；`--cursor`只能與`--limit`併用，不能再帶`--since`、`--action`、`--resource`或`--outcome`。
+
 回應若有`nextCursor`，以同一組filters取得下一頁：
 
 ```bash
 page audit list --resource <site-id> --limit 100 --cursor '<next-cursor>' --json
 ```
 
-Cursor snapshot固定10分鐘，不會滑動延長。到期後重新開始查詢。Cleanup pending期間新的首查會回503 `AUDIT_QUERY_TEMPORARILY_UNAVAILABLE`與`retryAfterMs`；CLI exit code是7。已建立的cursor可在期限內完成。
+Cursor snapshot固定10分鐘，不會滑動延長；恰好到期即失效。Cursor內容被修改、搭配不同limit或filters、或找不到對應lease時回400 `INVALID_INPUT`。Cleanup pending期間新的首查會回503 `AUDIT_QUERY_TEMPORARILY_UNAVAILABLE`與`retryAfterMs`；CLI exit code是7。已建立的cursor可在期限內完成。
 
 Audit actions：
 
@@ -88,6 +90,10 @@ system_demo.updated
 ```
 
 `site.deleted`是使用者manual delete；`site.purged`是retention grace period結束後的永久刪除。Site刪除後，Audit會依自己的保留期限繼續存在。
+
+Audit metadata依action使用固定欄位，UTF-8編碼後最多4096 bytes；4096可接受，4097會拒絕。Metadata不保存token、body、Artifact內容、URL、filename、name、label、完整error message、stack或未遮罩path。
+
+會改變資料的操作若因Audit insert失敗而fail closed，client收到500 `INTERNAL_ERROR`。若底層原因是SQLite busy／locked，operational event標示`warn`與`retryable=true`；其他未分類的insert failure標示`error`與`retryable=false`。已經被產品規則拒絕、且沒有改資料的request，Audit再失敗時仍保留原本的400／404／409／413／422／500 response。
 
 ## `/metrics`只在啟用後綁定127.0.0.1
 
@@ -139,6 +145,8 @@ pnpm perf:full:verify
 
 Full包含17個workloads、25 MiB HTML、25 MiB ZIP／100 MiB expanded、1,000 files、4 concurrent deploys、50 readers、10,000 Site retention與300秒soak。在目前開發機的實測約12分鐘；runner應預留至少一小時，避免環境較慢時被外部job timeout中止。
 
+`pnpm perf:full`只執行full-v1量測。`pnpm perf:full:verify`先執行同一profile，再驗證17個workloads、300秒soak、cleanup與三組hard suites；release與scheduled job使用後者。成功verify後，`latest.json`保存該次full結果，`full-verify.json`保存其SHA-256與hard-suite receipt。隨後執行baseline update會讀到同一份已驗證full結果。
+
 輸出位置：
 
 ```text
@@ -182,6 +190,10 @@ pnpm perf:full -- --baseline local-macbook
 
 Fingerprint不同、沒有baseline或欄位unavailable時只標示incomparable，不產生虛假的改善／退化百分比。不要提交未經人工確認的baseline。
 
+Baseline檔損壞、名稱不合法、schema或profile不符時，performance command非零退出且不使用該檔比較；已完成的current report仍留在`performance-results/`供診斷。
+
+Profile v1的固定minimum samples與warmup也會寫入`latest.json`。Quick有8個workloads：deploy每組warmup 1、至少5個完成操作；read每組warmup 20 requests、至少200 requests；retention每組warmup 1、3個sweeps。Full有17個workloads：deploy每組warmup 2、至少20個完成操作；read warmup 5秒後量測30秒且至少1,000 requests；retention warmup 1後量測5個sweeps；另有300秒c50 soak。Comparator resolution floors是latency／event-loop／queue 1 ms、CPU 100 µs/op、throughput 0.01 req/s或MiB/s、RSS 1 MiB。
+
 ## 常見故障先看固定訊號
 
 | 現象 | 檢查 |
@@ -193,5 +205,15 @@ Fingerprint不同、沒有baseline或欄位unavailable時只標示incomparable�
 | CPU ratio unavailable | 等待完整10秒／60秒window；確認metrics sampler仍啟用 |
 | Performance run拒絕啟動 | 確認沒有另一個run持有`.benchmark.lock`；不要手動刪除live owner lock |
 | Full report沒有百分比 | 沒有指定baseline、fingerprint不同或欄位低於resolution floor時屬正常 |
+
+Server收到SIGINT或SIGTERM時會停止三個listeners接收新連線、排空已接受操作、停止scheduler與sampler，最後關閉SQLite；正常shutdown exit code是0。Performance commands收到SIGINT／SIGTERM時分別使用130／143，並清除child、listeners、lock與owned temp root。
+
+Structured logger本身無法序列化或寫出log時，會直接向stderr嘗試寫一行固定fallback：
+
+```json
+{"level":"error","component":"http","event":"structured_logger.failed"}
+```
+
+Fallback不包含原error內容，也不會遞迴呼叫logger。
 
 Structured logs、Audit與metrics都不取代外部備份、主機存取控制或正式incident response制度。
