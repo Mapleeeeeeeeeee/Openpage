@@ -278,7 +278,15 @@ async function invokeFromStdin(args, environment) {
 }
 
 function spawnInvocation(args, environment) {
-  const child = spawn("/bin/sh", [installer, ...args], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("/bin/sh", [installer, ...args], {
+    detached: true,
+    env: {
+      ...environment,
+      OPENPAGE_PAUSE_READY_FD: "3",
+      OPENPAGE_PAUSE_RESUME_FD: "4",
+    },
+    stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"],
+  });
   const stdout = [];
   const stderr = [];
   child.stdout.on("data", (chunk) => stdout.push(chunk));
@@ -288,7 +296,44 @@ function spawnInvocation(args, environment) {
     stdout: Buffer.concat(stdout).toString("utf8"),
     stderr: Buffer.concat(stderr).toString("utf8"),
   }));
-  return { child, result };
+  const ready = new Promise((resolve, reject) => {
+    let bytes = "";
+    const stream = child.stdio[3];
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk) => {
+      bytes += chunk;
+      const newline = bytes.indexOf("\n");
+      if (newline !== -1) resolve(bytes.slice(0, newline));
+    });
+    stream.once("error", reject);
+    stream.once("end", () => reject(new Error("actor closed pause IPC before reaching its barrier")));
+  });
+  let resumed = false;
+  const resume = () => {
+    if (resumed) return;
+    resumed = true;
+    const stream = child.stdio[4];
+    if (!stream.destroyed) stream.end("r");
+  };
+  const terminate = async () => {
+    resume();
+    if (child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+    await withTimeout(result, 2_000, "actor process group did not exit after SIGKILL").finally(() => {
+      for (const stream of child.stdio) stream?.destroy?.();
+    });
+  };
+  return { child, result, ready, resume, terminate };
+}
+
+function withTimeout(promise, milliseconds, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), milliseconds);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 async function invokeInteractive(args, answers, environment) {
@@ -353,9 +398,12 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
   let writeFaultTriggered = false;
   const pauseAt = (stage, kind) => {
     if (process.env.OPENPAGE_PAUSE_STAGE !== stage || (process.env.OPENPAGE_PAUSE_KIND && process.env.OPENPAGE_PAUSE_KIND !== kind)) return;
-    fs.writeFileSync(process.env.OPENPAGE_PAUSE_READY, stage + "\\n");
-    const waiter = new Int32Array(new SharedArrayBuffer(4));
-    while (!fs.existsSync(process.env.OPENPAGE_PAUSE_RESUME)) Atomics.wait(waiter, 0, 0, 20);
+    const readyFd = Number(process.env.OPENPAGE_PAUSE_READY_FD);
+    const resumeFd = Number(process.env.OPENPAGE_PAUSE_RESUME_FD);
+    if (!Number.isInteger(readyFd) || !Number.isInteger(resumeFd)) throw new Error("pause IPC descriptors are missing");
+    fs.writeSync(readyFd, stage + "\\n");
+    const resume = Buffer.alloc(1);
+    if (fs.readSync(resumeFd, resume, 0, 1, null) !== 1) throw new Error("pause IPC closed before resume");
   };
   const writeFault = (stage, target) => {
     if (writeFaultTriggered || process.env.OPENPAGE_WRITE_FAULT_STAGE !== stage || !String(target).includes(process.env.OPENPAGE_WRITE_FAULT_MATCH || "__OPENPAGE_NO_WRITE_FAULT__")) return;
@@ -2063,13 +2111,17 @@ test("normal locks, stale locks, and empty control roots recover from owned reti
   }
 });
 
-test("a paused prepared retirement cannot rename or delete another actor's recreated formal directory", async () => {
+test("a paused prepared retirement cannot rename or delete another actor's recreated formal directory", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-retirement-aba-"));
   temporaryDirectories.push(root);
   const assets = path.join(root, "assets");
   const candidate = await buildReleaseAssets(assets, "0.1.0");
   const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
   const injector = await createFaultInjector(root);
+  const actors = new Set();
+  t.after(async () => {
+    await Promise.allSettled([...actors].map((actor) => actor.terminate()));
+  });
   for (const kind of ["lock", "control"]) {
     const scenario = path.join(root, kind);
     const prefix = path.join(scenario, "prefix");
@@ -2079,51 +2131,63 @@ test("a paused prepared retirement cannot rename or delete another actor's recre
       const installed = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
       assert.equal(installed.status, 0, installed.stderr);
     }
-    const aReady = path.join(scenario, "a-ready");
-    const aResume = path.join(scenario, "a-resume");
-    const actorA = spawnInvocation(
-      kind === "control" ? ["--uninstall", "--prefix", prefix, "--non-interactive"] : ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
-      {
+    let actorA;
+    let actorB;
+    try {
+      actorA = spawnInvocation(
+        kind === "control" ? ["--uninstall", "--prefix", prefix, "--non-interactive"] : ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+        {
+          ...environment,
+          NODE_OPTIONS: `--require=${injector}`,
+          OPENPAGE_PAUSE_STAGE: "owned-record-written",
+          OPENPAGE_PAUSE_KIND: kind,
+        },
+      );
+      actors.add(actorA);
+      const aStage = await withTimeout(
+        Promise.race([
+          actorA.ready,
+          actorA.result.then((result) => { throw new Error(`actor A exited before pause: ${result.stderr}`); }),
+        ]),
+        10_000,
+        `actor A did not reach the ${kind} retirement barrier`,
+      );
+      assert.equal(aStage, "owned-record-written");
+
+      actorB = spawnInvocation(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], {
         ...environment,
         NODE_OPTIONS: `--require=${injector}`,
-        OPENPAGE_PAUSE_STAGE: "owned-record-written",
-        OPENPAGE_PAUSE_KIND: kind,
-        OPENPAGE_PAUSE_READY: aReady,
-        OPENPAGE_PAUSE_RESUME: aResume,
-      },
-    );
-    await Promise.race([
-      waitForFile(aReady),
-      actorA.result.then((result) => { throw new Error(`actor A exited before pause: ${result.stderr}`); }),
-    ]);
-
-    const bReady = path.join(scenario, "b-ready");
-    const bResume = path.join(scenario, "b-resume");
-    const actorB = spawnInvocation(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], {
-      ...environment,
-      NODE_OPTIONS: `--require=${injector}`,
-      OPENPAGE_PAUSE_STAGE: "active-written",
-      OPENPAGE_PAUSE_KIND: "transaction",
-      OPENPAGE_PAUSE_READY: bReady,
-      OPENPAGE_PAUSE_RESUME: bResume,
-    });
-    await Promise.race([
-      waitForFile(bReady),
-      actorB.result.then((result) => { throw new Error(`actor B exited before pause: ${result.stderr}`); }),
-    ]);
-    const protectedMarker = kind === "lock"
-      ? path.join(prefix, "share", ".openpage-installer", "lock", "owner.json")
-      : path.join(prefix, "share", ".openpage-installer", "owner.json");
-    const before = await readFile(protectedMarker);
-    await writeFile(aResume, "resume\n");
-    const aResult = await actorA.result;
-    assert.notEqual(aResult.status, 0);
-    assert.match(aResult.stderr, /retirement source changed concurrently; refusing rename/u);
-    assert.deepEqual(await readFile(protectedMarker), before);
-    await writeFile(bResume, "resume\n");
-    const bResult = await actorB.result;
-    assert.equal(bResult.status, 0, bResult.stderr);
-    assert.equal((await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim(), "0.1.0");
+        OPENPAGE_PAUSE_STAGE: "active-written",
+        OPENPAGE_PAUSE_KIND: "transaction",
+      });
+      actors.add(actorB);
+      const bStage = await withTimeout(
+        Promise.race([
+          actorB.ready,
+          actorB.result.then((result) => { throw new Error(`actor B exited before pause: ${result.stderr}`); }),
+        ]),
+        10_000,
+        `actor B did not recreate the ${kind} formal directory`,
+      );
+      assert.equal(bStage, "active-written");
+      const protectedMarker = kind === "lock"
+        ? path.join(prefix, "share", ".openpage-installer", "lock", "owner.json")
+        : path.join(prefix, "share", ".openpage-installer", "owner.json");
+      const before = await readFile(protectedMarker);
+      actorA.resume();
+      const aResult = await withTimeout(actorA.result, 10_000, "actor A did not fail after resume");
+      assert.notEqual(aResult.status, 0);
+      assert.match(aResult.stderr, /retirement source changed concurrently; refusing rename/u);
+      assert.deepEqual(await readFile(protectedMarker), before);
+      actorB.resume();
+      const bResult = await withTimeout(actorB.result, 20_000, "actor B did not finish after resume");
+      assert.equal(bResult.status, 0, bResult.stderr);
+      assert.equal((await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], { env: environment })).stdout.trim(), "0.1.0");
+    } finally {
+      actorA?.resume();
+      actorB?.resume();
+      await Promise.allSettled([actorA, actorB].filter(Boolean).map((actor) => actor.terminate()));
+    }
   }
 });
 
