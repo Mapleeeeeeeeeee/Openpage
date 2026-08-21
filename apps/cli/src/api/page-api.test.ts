@@ -8,12 +8,121 @@ import {
   ARTIFACT_UPLOAD_TIMEOUT_MS,
   MANAGEMENT_REQUEST_TIMEOUT_MS,
 } from "./request-timeout.js";
-import { PageApiClient, type FetchTransport } from "./page-api.js";
+import {
+  PageApiClient,
+  type FetchTransport,
+  type PageApi,
+} from "./page-api.js";
 
 const SITE_ID = "550e8400-e29b-41d4-a716-446655440000";
 const FIRST_DEPLOYMENT_ID = "550e8400-e29b-41d4-a716-446655440001";
 const SECOND_DEPLOYMENT_ID = "550e8400-e29b-41d4-a716-446655440002";
 const API_URL = "https://api.example";
+
+type AbortPolicyCase = {
+  name: string;
+  policy: "return-on-abort" | "wait-for-operation";
+  request(client: PageApi): Promise<unknown>;
+};
+
+const abortPolicyCasesByOperation = {
+  listSites: [
+    {
+      name: "list Sites",
+      policy: "return-on-abort",
+      request: (client) => client.listSites(),
+    },
+  ],
+  listAuditEvents: [
+    {
+      name: "list Audit events",
+      policy: "return-on-abort",
+      request: (client) =>
+        client.listAuditEvents({
+          since: null,
+          action: null,
+          resourceId: null,
+          outcome: null,
+          limit: 100,
+          cursor: null,
+        }),
+    },
+  ],
+  createSite: [
+    {
+      name: "create a Site with an Artifact",
+      policy: "wait-for-operation",
+      request: (client) =>
+        client.createSite({ artifact: new File(["html"], "index.html") }),
+    },
+  ],
+  resolveSite: [
+    {
+      name: "get a Site by ID",
+      policy: "return-on-abort",
+      request: (client) =>
+        client.resolveSite({ kind: "site-id", siteId: SITE_ID }),
+    },
+    {
+      name: "get a Site by slug",
+      policy: "return-on-abort",
+      request: (client) =>
+        client.resolveSite(parseSiteTarget("https://pages.example/s/report/")),
+    },
+  ],
+  createDeployment: [
+    {
+      name: "create a Deployment with an Artifact",
+      policy: "wait-for-operation",
+      request: (client) =>
+        client.createDeployment(SITE_ID, {
+          artifact: new File(["html"], "index.html"),
+          expectedActiveDeploymentId: FIRST_DEPLOYMENT_ID,
+          force: false,
+        }),
+    },
+  ],
+  rollback: [
+    {
+      name: "roll back a Site",
+      policy: "return-on-abort",
+      request: (client) => client.rollback(SITE_ID, FIRST_DEPLOYMENT_ID),
+    },
+  ],
+  updateRetention: [
+    {
+      name: "update Site retention",
+      policy: "return-on-abort",
+      request: (client) =>
+        client.updateRetention(SITE_ID, { mode: "finite", days: 30 }),
+    },
+  ],
+  restore: [
+    {
+      name: "restore a Site",
+      policy: "return-on-abort",
+      request: (client) => client.restore(SITE_ID),
+    },
+  ],
+  deleteSite: [
+    {
+      name: "delete a Site",
+      policy: "return-on-abort",
+      request: (client) => client.deleteSite(SITE_ID),
+    },
+  ],
+} satisfies Record<
+  keyof PageApi,
+  readonly [AbortPolicyCase, ...AbortPolicyCase[]]
+>;
+
+const abortPolicyCases = Object.values(abortPolicyCasesByOperation).flat();
+const ordinaryRequestCases = abortPolicyCases.filter(
+  (testCase) => testCase.policy === "return-on-abort",
+);
+const uploadRequestCases = abortPolicyCases.filter(
+  (testCase) => testCase.policy === "wait-for-operation",
+);
 
 describe("PageApiClient", () => {
   afterEach(() => vi.useRealTimers());
@@ -562,74 +671,58 @@ describe("PageApiClient", () => {
     await assertion;
   });
 
-  it("returns an ordinary request timeout when the transport ignores abort", async () => {
-    vi.useFakeTimers();
-    let rejectTransport!: (error: unknown) => void;
-    const client = clientFor(
-      vi.fn<FetchTransport>(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectTransport = reject;
-          }),
-      ),
-    );
-
-    const request = client.listSites();
-    const assertion = expect(request).rejects.toMatchObject({
-      exitCode: 6,
-      code: "REQUEST_TIMEOUT",
-      details: { timeoutMs: MANAGEMENT_REQUEST_TIMEOUT_MS },
-    });
-    await vi.advanceTimersByTimeAsync(MANAGEMENT_REQUEST_TIMEOUT_MS);
-    await assertion;
-
-    rejectTransport(new TypeError("late transport failure"));
-    await vi.runAllTicks();
-  });
-
-  it("waits for an aborted upload transport to release its body", async () => {
-    vi.useFakeTimers();
-    let uploadSettled = false;
-    const fetchTransport = vi.fn<FetchTransport>(
-      (_input, init) =>
-        new Promise((_resolve, reject) => {
-          const signal = init?.signal;
-          if (signal === null || signal === undefined) {
-            throw new Error("Expected an upload abort signal");
-          }
-          signal.addEventListener(
-            "abort",
-            () => {
-              setTimeout(() => {
-                uploadSettled = true;
-                reject(signal.reason);
-              }, 5);
-            },
-            { once: true },
-          );
-        }),
-    );
-    const client = clientFor(fetchTransport);
-    let requestFinished = false;
-    const request = client
-      .createSite({ artifact: new File(["html"], "index.html") })
-      .finally(() => {
+  it.each(ordinaryRequestCases)(
+    "returns the $name timeout when its transport ignores abort",
+    async (testCase) => {
+      vi.useFakeTimers();
+      const transport = controlledTransport();
+      const client = clientFor(transport.fetch);
+      let requestFinished = false;
+      const request = testCase.request(client).finally(() => {
         requestFinished = true;
       });
-    const assertion = expect(request).rejects.toMatchObject({
-      exitCode: 6,
-      code: "REQUEST_TIMEOUT",
-      details: { timeoutMs: ARTIFACT_UPLOAD_TIMEOUT_MS },
-    });
+      const assertion = expect(request).rejects.toMatchObject({
+        exitCode: 6,
+        code: "REQUEST_TIMEOUT",
+        details: { timeoutMs: MANAGEMENT_REQUEST_TIMEOUT_MS },
+      });
 
-    await vi.advanceTimersByTimeAsync(ARTIFACT_UPLOAD_TIMEOUT_MS);
-    expect(requestFinished).toBe(false);
-    expect(uploadSettled).toBe(false);
-    await vi.advanceTimersByTimeAsync(5);
-    await assertion;
-    expect(requestFinished).toBe(true);
-    expect(uploadSettled).toBe(true);
-  });
+      await vi.advanceTimersByTimeAsync(MANAGEMENT_REQUEST_TIMEOUT_MS);
+      await assertion;
+      expect(requestFinished).toBe(true);
+      expect(transport.isSettled()).toBe(false);
+
+      transport.reject(new TypeError("late transport failure"));
+      await vi.runAllTicks();
+    },
+  );
+
+  it.each(uploadRequestCases)(
+    "waits for the $name transport to release its body after abort",
+    async (testCase) => {
+      vi.useFakeTimers();
+      const transport = controlledTransport();
+      const client = clientFor(transport.fetch);
+      let requestFinished = false;
+      const request = testCase.request(client).finally(() => {
+        requestFinished = true;
+      });
+      const assertion = expect(request).rejects.toMatchObject({
+        exitCode: 6,
+        code: "REQUEST_TIMEOUT",
+        details: { timeoutMs: ARTIFACT_UPLOAD_TIMEOUT_MS },
+      });
+
+      await vi.advanceTimersByTimeAsync(ARTIFACT_UPLOAD_TIMEOUT_MS);
+      expect(requestFinished).toBe(false);
+      expect(transport.isSettled()).toBe(false);
+
+      transport.reject(new TypeError("upload body released"));
+      await assertion;
+      expect(requestFinished).toBe(true);
+      expect(transport.isSettled()).toBe(true);
+    },
+  );
 });
 
 function clientFor(fetchTransport: FetchTransport): PageApiClient {
@@ -639,6 +732,26 @@ function clientFor(fetchTransport: FetchTransport): PageApiClient {
     signal: new AbortController().signal,
     fetchTransport,
   });
+}
+
+function controlledTransport(): {
+  fetch: FetchTransport;
+  reject(error: unknown): void;
+  isSettled(): boolean;
+} {
+  let rejectTransport!: (error: unknown) => void;
+  let settled = false;
+  const response = new Promise<Response>((_resolve, reject) => {
+    rejectTransport = reject;
+  });
+  return {
+    fetch: () => response,
+    reject(error) {
+      settled = true;
+      rejectTransport(error);
+    },
+    isSettled: () => settled,
+  };
 }
 
 function summary() {

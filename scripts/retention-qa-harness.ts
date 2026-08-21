@@ -8,7 +8,10 @@ import {
   type Application,
   type ApplicationPaths,
 } from "../apps/server/dist/app.js";
-import { ApplicationStartupCancelledError } from "../apps/server/dist/application-lifecycle-error.js";
+import {
+  ApplicationStartupCancelledError,
+  ApplicationStartupPhaseError,
+} from "../apps/server/dist/application-lifecycle-error.js";
 import { loadConfig, type AppConfig } from "../apps/server/dist/config.js";
 import type { ServiceClock } from "../apps/server/dist/domain/models.js";
 import type { SchedulerTimer } from "../apps/server/dist/services/retention-scheduler.js";
@@ -104,13 +107,14 @@ export function adaptApplicationForRetentionQaHarness(
         await application.start();
         hasStarted = true;
       } catch (error: unknown) {
+        const startupCause = unwrapStartupPhaseErrors(error);
         if (
           isCloseRequested &&
-          error instanceof ApplicationStartupCancelledError
+          startupCause instanceof ApplicationStartupCancelledError
         ) {
           throw new RetentionQaStartupCancelledError({ cause: error });
         }
-        throw error;
+        throw startupCause;
       }
     },
     async close() {
@@ -135,6 +139,18 @@ export function adaptApplicationForRetentionQaHarness(
       application.artifactServer.server.closeAllConnections();
     },
   };
+}
+
+function unwrapStartupPhaseErrors(error: unknown): unknown {
+  const original = error;
+  const seen = new Set<ApplicationStartupPhaseError>();
+  let current = error;
+  while (current instanceof ApplicationStartupPhaseError) {
+    if (seen.has(current)) return original;
+    seen.add(current);
+    current = current.cause;
+  }
+  return current;
 }
 
 export async function runRetentionQaHarness(
