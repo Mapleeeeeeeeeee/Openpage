@@ -261,6 +261,8 @@ test("Docker command boundary rejects spawn and execFile bypasses", async () => 
     `import { spawn } from "node:child_process";\n${smoke}\nspawn("docker", ["push", "unsafe"]);`,
     `import { execFile } from "node:child_process";\n${smoke}\nexecFile("docker", ["push", "unsafe"]);`,
     `import { execa } from "execa";\n${smoke}\nexeca("docker", ["push", "unsafe"]);`,
+    `${smoke}\nconst child = await import("node:child_process");\nchild.spawn("docker", ["push", "unsafe"]);`,
+    `${smoke}\nconst child = require("node:child_process");\nchild.execFile("docker", ["push", "unsafe"]);`,
     `${smoke}\nprocess.getBuiltinModule("node:child_process").spawn("docker", []);`,
   ]) {
     assert.throws(() => assertDockerCommandBoundary("smoke.mjs", mutation));
@@ -322,9 +324,9 @@ async function sourceFile(relativePath) {
 
 function assertDockerCommandBoundary(filename, source) {
   const launcherModule =
-    /(?:from\s+["'](?:node:)?child_process["']|require\(\s*["'](?:node:)?child_process["']\s*\)|from\s+["'](?:execa|shelljs|zx)["'])/u;
+    /(?:from\s+["'](?:node:)?child_process["']|(?:import|require)\(\s*["'](?:node:)?child_process["']\s*\)|from\s+["'](?:execa|shelljs|zx)["'])/u;
   const launcherCall =
-    /(?:\b(?:Bun\.spawn|Deno\.Command)|(?<![.\w])(?:exec|execFile|execFileSync|execSync|execa(?:Command)?|fork|spawn|spawnSync))\s*\(/u;
+    /(?:\b(?:Bun\.spawn|Deno\.Command)|\.\s*(?:execFile|execFileSync|execSync|fork|spawn|spawnSync)|(?<![.\w])(?:exec|execFile|execFileSync|execSync|execa(?:Command)?|fork|spawn|spawnSync))\s*\(/u;
   const hiddenBuiltin =
     /\bprocess\.(?:binding|getBuiltinModule)\s*\([^)]*(?:child_process|spawn_sync)/u;
 

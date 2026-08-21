@@ -183,6 +183,7 @@ function assertPublishRunIsolation(job) {
       /(?:^|[\s'"/])(?:apps|packages|scripts|skills)\//u,
       "publish run blocks must not execute or inspect repository code",
     );
+    assertPublishBuiltinArguments(block);
     for (const command of commandsInShellBlock(block)) {
       const normalizedPath = command.replaceAll("\\", "/");
       assert.doesNotMatch(
@@ -195,12 +196,62 @@ function assertPublishRunIsolation(job) {
         executable !== "" && executable !== "..",
         `publish executable cannot be normalized: ${command}`,
       );
+      assert.equal(
+        command,
+        executable,
+        `publish commands must not execute an explicit path: ${command}`,
+      );
       assert.ok(
         PUBLISH_COMMAND_ALLOWLIST.has(executable),
         `publish command is outside the allowlist: ${command}`,
       );
     }
   }
+}
+
+function assertPublishBuiltinArguments(block) {
+  const normalized = block.replace(/\\\r?\n/gu, " ");
+  const commandBoundary = String.raw`(?:^|\n|[;|()]|&&|\bthen\b|\bdo\b)\s*`;
+
+  for (const match of normalized.matchAll(
+    new RegExp(`${commandBoundary}\\.\\s+([^;\\n|&()]+)`, "gmu"),
+  )) {
+    assert.equal(
+      match[1].trim(),
+      "release-metadata/release.env",
+      "publish may source only verifier-produced release metadata",
+    );
+  }
+
+  for (const match of normalized.matchAll(
+    new RegExp(`${commandBoundary}find\\s+([^;\\n|&)]+)`, "gmu"),
+  )) {
+    assert.equal(
+      match[1].trim(),
+      "release-assets -maxdepth 1 -type f -print",
+      "publish find is limited to listing regular release assets",
+    );
+  }
+
+  for (const match of normalized.matchAll(
+    new RegExp(
+      `${commandBoundary}gh\\s+([^\\s;|&()]+)(?:\\s+([^\\s;|&()]+))?`,
+      "gmu",
+    ),
+  )) {
+    const [, group, action] = match;
+    assert.ok(
+      group === "api" ||
+        (group === "release" && ["upload", "view"].includes(action)),
+      `publish gh command is outside the fixed API/release surface: ${group}${action === undefined ? "" : ` ${action}`}`,
+    );
+  }
+
+  assert.doesNotMatch(
+    normalized,
+    /\bsort\b[^\n;|&()]*(?:--compress-program(?:=|\s)|--files0-from(?:=|\s))/u,
+    "publish sort must not invoke a helper program or consume an alternate file list",
+  );
 }
 
 function injectIntoFirstPublishRun(source, command) {
@@ -502,6 +553,25 @@ test("publish command parsing fails closed for paths and asset execution", async
     "          release-assets/tool\n",
     "          release-assets/gh release upload unexpected\n",
     '          "$RUNNER_TEMP/tool" --publish\n',
+  ]) {
+    assert.throws(() =>
+      assertReleasePolicy(injectIntoFirstPublishRun(source, dangerous)),
+    );
+  }
+});
+
+test("publish builtins cannot source assets or delegate execution through find", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  for (const dangerous of [
+    "          . release-assets/install-page.sh\n",
+    "          . release-metadata/release.env unexpected-argument\n",
+    "          find release-assets -type f -exec release-assets/tool {} \\;\n",
+    "          find release-assets -type f -execdir ./tool {} \\;\n",
+    "          gh extension exec unreviewed\n",
+    "          sort --compress-program=release-assets/tool assets.txt\n",
   ]) {
     assert.throws(() =>
       assertReleasePolicy(injectIntoFirstPublishRun(source, dangerous)),

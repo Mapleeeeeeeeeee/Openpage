@@ -273,7 +273,10 @@ jobs:
             exit 1
           fi
           (cd release-assets && sha256sum -c "$OPENPAGE_CHECKSUMS_ASSET")
-          find release-assets -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort > "$RUNNER_TEMP/actual-assets.txt"
+          find release-assets -maxdepth 1 -type f -print |
+            while IFS= read -r file; do
+              basename "$file"
+            done | LC_ALL=C sort > "$RUNNER_TEMP/actual-assets.txt"
           LC_ALL=C sort "$OPENPAGE_ASSET_NAMES_FILE" > "$RUNNER_TEMP/expected-assets.txt"
           cmp "$RUNNER_TEMP/expected-assets.txt" "$RUNNER_TEMP/actual-assets.txt"
           release_id=$(gh api --method POST "repos/$REPOSITORY/releases" \
