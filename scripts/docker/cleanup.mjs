@@ -1,7 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { run } from "./command.mjs";
+import { runDocker } from "./command.mjs";
 import { assertSmokeState, ownershipLabel } from "./smoke-state.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
@@ -27,13 +27,12 @@ try {
 
 assertSmokeState(state, { workspace });
 for (const container of state.extraContainers) {
-  await run("docker", ["rm", "--force", container], {
+  await runDocker(["rm", "--force", container], {
     allowFailure: true,
     echo: true,
   });
 }
-await run(
-  "docker",
+await runDocker(
   [
     "compose",
     "--file",
@@ -54,12 +53,12 @@ await run(
   },
 );
 for (const volume of state.extraVolumes) {
-  await run("docker", ["volume", "rm", volume], {
+  await runDocker(["volume", "rm", volume], {
     allowFailure: true,
     echo: true,
   });
 }
-await run("docker", ["image", "rm", "--force", state.image], {
+await runDocker(["image", "rm", "--force", state.image], {
   allowFailure: true,
   echo: true,
 });
@@ -75,7 +74,7 @@ async function assertNoOwnedResources(runId) {
     ["volume", ["volume", "ls", "--quiet", "--filter", `label=${label}`]],
   ];
   for (const [kind, args] of checks) {
-    const result = await run("docker", args);
+    const result = await runDocker(args);
     if (result.stdout.trim() !== "") {
       throw new Error(
         `Cleanup left an owned Docker ${kind}: ${result.stdout.trim()}`,

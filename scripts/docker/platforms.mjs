@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { run } from "./command.mjs";
+import { runDocker } from "./command.mjs";
 
 const EXPECTED_PLATFORMS = new Set(["linux/amd64", "linux/arm64"]);
 const INDEX_MEDIA_TYPES = new Set([
@@ -34,8 +34,7 @@ async function main() {
     explicitOutput ?? path.join(temporaryRoot, "oci"),
   );
   try {
-    await run(
-      "docker",
+    await runDocker(
       [
         "buildx",
         "build",

@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { ZodError } from "zod";
 
 import { createApplication, type ApplicationPaths } from "./app.js";
 import {
@@ -83,7 +84,7 @@ if (isEntryPoint) {
       bootstrapLogger,
       "startApplication",
       "application.start.failed",
-      "STARTUP_FAILED",
+      startupDiagnosticForError(error),
       error,
       true,
       startupComponentForError(error),
@@ -91,6 +92,29 @@ if (isEntryPoint) {
     bootstrapLogger.dispose?.();
     process.exitCode = 1;
   });
+}
+
+export function startupDiagnosticForError(error: unknown): SafeDiagnosticCode {
+  if (!(error instanceof ZodError)) return "STARTUP_FAILED";
+  if (
+    error.issues.some(
+      (issue) => issue.path.map(String).join(".") === "METRICS_HOST",
+    )
+  ) {
+    return "CONFIG_METRICS_HOST_INVALID";
+  }
+  if (
+    error.issues.some(
+      (issue) =>
+        issue.path.map(String).join(".") === "ARTIFACT_PUBLIC_BASE_URL" &&
+        /^Management and artifact public (?:origins|hosts) must be different$/u.test(
+          issue.message,
+        ),
+    )
+  ) {
+    return "CONFIG_PUBLIC_HOST_CONFLICT";
+  }
+  return "STARTUP_FAILED";
 }
 
 function writeLifecycleFailure(

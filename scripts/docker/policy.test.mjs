@@ -5,6 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { DOCKER_SMOKE_OWNERSHIP_LABEL } from "./smoke-state.mjs";
+import { assertLocalOnlyDockerCommand, run } from "./command.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -215,6 +216,67 @@ test("Build and smoke scripts cannot publish container images", async () => {
     `${platforms}\n${smoke}`,
     /"--push"|docker\s+login|ghcr\.io/iu,
   );
+});
+
+test("every Docker invocation passes through the structural no-publish policy", async () => {
+  for (const filename of ["platforms.mjs", "smoke.mjs", "cleanup.mjs"]) {
+    const source = await sourceFile(`scripts/docker/${filename}`);
+    assert.doesNotMatch(
+      source,
+      /\brun\(\s*["']docker["']/u,
+      `${filename} bypasses the Docker command policy`,
+    );
+    assert.match(source, /\brunDocker\(/u);
+  }
+});
+
+test("Docker command policy rejects every publishing command shape", () => {
+  const mutations = [
+    ["push", "openpage-server:test"],
+    ["login", "registry.example.test"],
+    ["imagetools", "create", "openpage-server:test"],
+    ["buildx", "imagetools", "create", "openpage-server:test"],
+    ["image", "push", "openpage-server:test"],
+    ["manifest", "push", "openpage-server:test"],
+    ["compose", "--file", "compose.yaml", "push"],
+    ["buildx", "build", "--push", "."],
+    ["buildx", "build", "--push=true", "."],
+    ["buildx", "build", "--output", "type=registry,ref=example.test/openpage"],
+    ["buildx", "build", "-o", "type=registry"],
+    ["build", "--output=type=registry,ref=example.test/openpage", "."],
+    ["build", "-o=type=registry", "."],
+    ["buildx", "build", "--output", "type=image,push=true", "."],
+  ];
+  for (const args of mutations) {
+    assert.throws(
+      () => assertLocalOnlyDockerCommand(args),
+      /Docker publishing command is forbidden/u,
+      args.join(" "),
+    );
+  }
+});
+
+test("generic command execution cannot bypass the Docker publishing policy", async () => {
+  await assert.rejects(
+    run("docker", ["push", "openpage-server:test"]),
+    /Docker publishing command is forbidden/u,
+  );
+});
+
+test("Docker command policy accepts local build, load, pull, and cleanup commands", () => {
+  for (const args of [
+    ["version"],
+    ["pull", "caddy:local"],
+    ["buildx", "build", "--load", "--platform", "linux/amd64", "."],
+    ["buildx", "build", "--output", "type=oci,dest=/tmp/layout", "."],
+    ["compose", "--file", "compose.yaml", "down", "--volumes"],
+    ["run", "--env", "EXAMPLE=--push", "openpage-server:test"],
+  ]) {
+    assert.doesNotThrow(
+      () => assertLocalOnlyDockerCommand(args),
+      args.join(" "),
+    );
+  }
 });
 
 async function sourceFile(relativePath) {

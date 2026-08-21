@@ -29,6 +29,10 @@ export class MetricsServer {
     this.#port = options.port;
   }
 
+  public address(): ReturnType<Server["address"]> {
+    return this.#server?.address() ?? null;
+  }
+
   public async start(): Promise<void> {
     if (this.#closed) throw new MetricsServerClosedError();
     if (this.#server?.listening === true) return;

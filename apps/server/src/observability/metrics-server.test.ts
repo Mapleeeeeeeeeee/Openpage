@@ -24,6 +24,11 @@ describe("MetricsServer", () => {
     });
     openServers.push(server);
     await server.start();
+    expect(server.address()).toMatchObject({
+      address: "127.0.0.1",
+      family: "IPv4",
+      port,
+    });
 
     const metrics = await request(port, "/metrics", "GET");
     expect(metrics.status).toBe(200);
@@ -142,10 +147,16 @@ describe("MetricsServer", () => {
     });
     await server.start();
     await server.start();
+    expect(server.address()).toMatchObject({
+      address: "0.0.0.0",
+      family: "IPv4",
+      port,
+    });
     expect((await request(port, "/metrics", "GET")).status).toBe(200);
 
     await server.close();
     await server.close();
+    expect(server.address()).toBeNull();
     const rebound = createServer();
     await new Promise<void>((resolve, reject) =>
       rebound.listen(port, "0.0.0.0", resolve).once("error", reject),

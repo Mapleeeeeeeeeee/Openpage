@@ -13,6 +13,7 @@ export class CommandError extends Error {
 }
 
 export async function run(command, args, options = {}) {
+  if (command === "docker") assertLocalOnlyDockerCommand(args);
   let result;
   try {
     result = await capture(command, args, options);
@@ -26,6 +27,87 @@ export async function run(command, args, options = {}) {
     throw new CommandError(command, args, result);
   }
   return result;
+}
+
+export async function runDocker(args, options = {}) {
+  return await run("docker", args, options);
+}
+
+export function assertLocalOnlyDockerCommand(args) {
+  if (!Array.isArray(args) || args.some((value) => typeof value !== "string")) {
+    throw new TypeError("Docker command arguments must be an array of strings");
+  }
+  const primary = args[0]?.toLowerCase();
+  const secondary = args[1]?.toLowerCase();
+  const publishCommand =
+    primary === "push" ||
+    primary === "login" ||
+    primary === "imagetools" ||
+    (primary === "buildx" && secondary === "imagetools") ||
+    (primary === "image" && secondary === "push") ||
+    (primary === "manifest" && secondary === "push") ||
+    (primary === "compose" && composeSubcommand(args) === "push");
+  const buildArguments =
+    primary === "build"
+      ? args.slice(1)
+      : primary === "buildx" && (secondary === "build" || secondary === "bake")
+        ? args.slice(2)
+        : null;
+  if (
+    publishCommand ||
+    (buildArguments !== null && containsPublishingBuildOption(buildArguments))
+  ) {
+    throw new Error("Docker publishing command is forbidden");
+  }
+}
+
+function containsPublishingBuildOption(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === "--push" || argument.startsWith("--push=")) return true;
+    if (argument === "--output" || argument === "-o") {
+      const output = args[index + 1];
+      if (output !== undefined && isRegistryExporter(output)) return true;
+      index += 1;
+      continue;
+    }
+    if (argument.startsWith("--output=") || argument.startsWith("-o=")) {
+      if (isRegistryExporter(argument.slice(argument.indexOf("=") + 1))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isRegistryExporter(value) {
+  const fields = value.split(",").map((field) => field.trim().toLowerCase());
+  return fields.includes("type=registry") || fields.includes("push=true");
+}
+
+function composeSubcommand(args) {
+  const optionsWithValues = new Set([
+    "--ansi",
+    "--env-file",
+    "--file",
+    "--parallel",
+    "--profile",
+    "--progress",
+    "--project-directory",
+    "--project-name",
+    "-f",
+    "-p",
+  ]);
+  for (let index = 1; index < args.length; index += 1) {
+    const argument = args[index];
+    if (optionsWithValues.has(argument)) {
+      index += 1;
+      continue;
+    }
+    if (argument.startsWith("-")) continue;
+    return argument.toLowerCase();
+  }
+  return undefined;
 }
 
 export async function capture(command, args, options = {}) {

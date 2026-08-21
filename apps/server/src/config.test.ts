@@ -103,12 +103,16 @@ describe("loadConfig", () => {
     ).toBe(false);
   });
 
-  it.each(["127.0.0.1", "0.0.0.0", "::1", "localhost", "metrics.internal"])(
-    "accepts METRICS_HOST=%j as a listener address",
-    (host) => {
-      expect(loadConfig({ METRICS_HOST: host }).metricsHost).toBe(host);
-    },
-  );
+  it.each([
+    "127.0.0.1",
+    "0.0.0.0",
+    "::1",
+    "::",
+    "localhost",
+    "metrics.internal",
+  ])("accepts METRICS_HOST=%j as a listener address", (host) => {
+    expect(loadConfig({ METRICS_HOST: host }).metricsHost).toBe(host);
+  });
 
   it.each([
     "",

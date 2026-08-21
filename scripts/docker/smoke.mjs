@@ -9,7 +9,7 @@ import {
   assertExactDeploymentHistory,
   assertSanitizedFatalRecords,
 } from "./assertions.mjs";
-import { run } from "./command.mjs";
+import { run, runDocker } from "./command.mjs";
 import {
   assertSmokeState,
   createSmokeState,
@@ -47,8 +47,7 @@ try {
   await persistState();
   await assertComposePolicy();
   const platform = await nativePlatform();
-  await run(
-    "docker",
+  await runDocker(
     [
       "buildx",
       "build",
@@ -83,14 +82,13 @@ try {
 }
 
 async function verifyPrerequisites() {
-  await run("docker", ["version"]);
-  await run("docker", ["buildx", "version"]);
-  await run("docker", ["compose", "version"]);
+  await runDocker(["version"]);
+  await runDocker(["buildx", "version"]);
+  await runDocker(["compose", "version"]);
 }
 
 async function assertComposePolicy() {
-  const productionResult = await run(
-    "docker",
+  const productionResult = await runDocker(
     ["compose", "--file", "compose.yaml", "config", "--format", "json"],
     { cwd: workspace, env: process.env },
   );
@@ -127,7 +125,7 @@ async function assertComposePolicy() {
 }
 
 async function nativePlatform() {
-  const result = await run("docker", ["info", "--format", "{{.Architecture}}"]);
+  const result = await runDocker(["info", "--format", "{{.Architecture}}"]);
   const architecture = result.stdout.trim();
   if (["amd64", "x86_64"].includes(architecture)) return "linux/amd64";
   if (["arm64", "aarch64"].includes(architecture)) return "linux/arm64";
@@ -167,7 +165,7 @@ async function assertRuntimeBoundary(container) {
     ),
     "/data is not a writable volume",
   );
-  const identity = await run("docker", [
+  const identity = await runDocker([
     "exec",
     container,
     "node",
@@ -175,8 +173,7 @@ async function assertRuntimeBoundary(container) {
     "process.stdout.write(String(process.getuid?.()))",
   ]);
   assert(identity.stdout.trim() !== "0", "Server process UID is root");
-  const rootWrite = await run(
-    "docker",
+  const rootWrite = await runDocker(
     [
       "exec",
       container,
@@ -190,14 +187,14 @@ async function assertRuntimeBoundary(container) {
     rootWrite.code !== 0,
     "Server could write to its read-only root filesystem",
   );
-  await run("docker", [
+  await runDocker([
     "exec",
     container,
     "node",
     "-e",
     "require('node:fs').writeFileSync('/data/.smoke-write','ok')",
   ]);
-  const forbiddenContent = await run("docker", [
+  const forbiddenContent = await runDocker([
     "exec",
     container,
     "node",
@@ -398,7 +395,7 @@ async function stopAndRestart(originalContainer, origins, journey) {
 }
 
 async function caddyJourney(origins, journey) {
-  await run("docker", ["pull", CADDY_IMAGE], {
+  await runDocker(["pull", CADDY_IMAGE], {
     echo: true,
     capture: false,
   });
@@ -407,7 +404,7 @@ async function caddyJourney(origins, journey) {
   state.extraContainers.push(hashContainer);
   await persistState();
   const passwordHash = (
-    await run("docker", [
+    await runDocker([
       "run",
       "--rm",
       "--name",
@@ -429,8 +426,7 @@ async function caddyJourney(origins, journey) {
   const name = ownedResourceName(runId, "caddy");
   state.extraContainers.push(name);
   await persistState();
-  await run(
-    "docker",
+  await runDocker(
     [
       "run",
       "--detach",
@@ -513,34 +509,35 @@ async function invalidStartupJourney() {
   await invalidContainerCase(
     "same-origin",
     {
-      APP_DATA_DIR: `/opt/openpage-private/${sameOriginMarker}`,
-      MANAGEMENT_PUBLIC_URL: "http://same.example.test",
-      ARTIFACT_PUBLIC_BASE_URL: "http://same.example.test",
+      MANAGEMENT_PUBLIC_URL: `http://${sameOriginMarker}.example.test`,
+      ARTIFACT_PUBLIC_BASE_URL: `http://${sameOriginMarker}.example.test`,
     },
-    [sameOriginMarker, `/opt/openpage-private/${sameOriginMarker}`],
+    [sameOriginMarker],
+    "CONFIG_PUBLIC_HOST_CONFLICT",
   );
   const metricsMarker = `metrics-host-${randomBytes(12).toString("hex")}`;
   await invalidContainerCase(
     "metrics-host",
     {
-      APP_DATA_DIR: `/var/lib/openpage-private/${metricsMarker}`,
       METRICS_HOST: `/opt/openpage-private/${metricsMarker}`,
     },
-    [
-      metricsMarker,
-      `/var/lib/openpage-private/${metricsMarker}`,
-      `/opt/openpage-private/${metricsMarker}`,
-    ],
+    [metricsMarker, `/opt/openpage-private/${metricsMarker}`],
+    "CONFIG_METRICS_HOST_INVALID",
   );
 }
 
-async function invalidContainerCase(caseName, overrides, sensitiveMarkers) {
+async function invalidContainerCase(
+  caseName,
+  overrides,
+  sensitiveMarkers,
+  expectedDiagnostic,
+) {
   const name = ownedResourceName(runId, caseName);
   const volume = ownedResourceName(runId, `${caseName}-data`);
   state.extraContainers.push(name);
   state.extraVolumes.push(volume);
   await persistState();
-  await run("docker", [
+  await runDocker([
     "volume",
     "create",
     "--label",
@@ -583,20 +580,33 @@ async function invalidContainerCase(caseName, overrides, sensitiveMarkers) {
   for (const [key, value] of Object.entries(environment))
     args.push("--env", `${key}=${value}`);
   args.push(image);
-  await run("docker", args);
-  const wait = await run("docker", ["wait", name]);
+  await runDocker(args);
+  const wait = await runDocker(["wait", name]);
   const exitCode = Number(wait.stdout.trim());
   assert(
     Number.isInteger(exitCode) && exitCode !== 0,
     `${caseName} invalid config exited successfully`,
   );
   const inspect = await inspectContainer(name);
+  assert(
+    inspect.Config.Env.includes("APP_DATA_DIR=/data"),
+    `${caseName} did not keep APP_DATA_DIR on the writable volume`,
+  );
+  assert(
+    inspect.Mounts.some(
+      (mount) => mount.Destination === "/data" && mount.RW === true,
+    ),
+    `${caseName} did not mount writable /data`,
+  );
   for (const port of ["3000/tcp", "3001/tcp", "9464/tcp"]) {
     const binding = inspect.NetworkSettings.Ports?.[port]?.[0];
-    if (binding?.HostPort !== undefined)
-      await assertUnreachable(`http://127.0.0.1:${binding.HostPort}`);
+    assert(
+      binding?.HostIp === "127.0.0.1" && binding.HostPort !== undefined,
+      `${caseName} did not publish ${port} exclusively to host loopback`,
+    );
+    await assertUnreachable(`http://127.0.0.1:${binding.HostPort}`);
   }
-  const logResult = await run("docker", ["logs", name]);
+  const logResult = await runDocker(["logs", name]);
   const logs = `${logResult.stdout}\n${logResult.stderr}`
     .trim()
     .split("\n")
@@ -613,8 +623,28 @@ async function invalidContainerCase(caseName, overrides, sensitiveMarkers) {
     temporaryRoot,
     workspace,
   ]);
-  await run("docker", ["rm", "--force", name]);
-  await run("docker", ["volume", "rm", volume]);
+  const fatal = records.find((record) => record.level === "fatal");
+  assert(
+    fatal?.component === "application" &&
+      fatal.event === "application.start.failed" &&
+      fatal.diagnostic === expectedDiagnostic &&
+      fatal.operation === "startApplication" &&
+      fatal.outcome === "failed" &&
+      fatal.errorCode === "INTERNAL_ERROR",
+    `${caseName} fatal record did not identify ${expectedDiagnostic}`,
+  );
+  await runDocker(["rm", "--force", name]);
+  await runDocker(["volume", "rm", volume]);
+  const containerResidue = await runDocker(["inspect", name], {
+    allowFailure: true,
+  });
+  const volumeResidue = await runDocker(["volume", "inspect", volume], {
+    allowFailure: true,
+  });
+  assert(
+    containerResidue.code !== 0 && volumeResidue.code !== 0,
+    `${caseName} left Docker resources behind`,
+  );
   state.extraContainers = state.extraContainers.filter(
     (value) => value !== name,
   );
@@ -699,7 +729,7 @@ async function containerPublishedOrigin(container, port) {
 }
 
 async function inspectContainer(container) {
-  const result = await run("docker", ["inspect", container]);
+  const result = await runDocker(["inspect", container]);
   const values = JSON.parse(result.stdout);
   assert(
     Array.isArray(values) && values.length === 1,
@@ -709,8 +739,7 @@ async function inspectContainer(container) {
 }
 
 async function compose(args, options = {}) {
-  return await run(
-    "docker",
+  return await runDocker(
     [
       "compose",
       "--file",
@@ -761,8 +790,7 @@ async function printDiagnostics() {
         })),
       })}\n`,
     );
-    const logs = await run(
-      "docker",
+    const logs = await runDocker(
       ["logs", "--tail", "200", container.stdout.trim()],
       { allowFailure: true },
     );
