@@ -112,7 +112,7 @@ export function metrics(): WorkloadResult["metrics"] {
     eventLoopDelayP95Ms: available(5),
     eventLoopDelayP99Ms: available(8),
     mutationWaitP95Ms: available(2),
-    tempDiskPeakBytes: available(200),
+    tempDiskPeakBytes: available(40),
     sqliteBytes: available(2_000),
     walBytes: available(500),
     openFileDescriptorsPeak: available(20),
@@ -124,6 +124,7 @@ export function metrics(): WorkloadResult["metrics"] {
         cpuSystemSeconds: 0.5,
         currentRssBytes: 90 * 1_048_576,
         peakRssBytes: 100 * 1_048_576,
+        nativePeakRssBytes: 95 * 1_048_576,
       },
       cli: { available: false, reason: "source-missing" },
     },
@@ -131,6 +132,13 @@ export function metrics(): WorkloadResult["metrics"] {
       before: disk(100),
       peak: disk(200),
       after: disk(150),
+      peakMeasurement: {
+        database: "sampled",
+        wal: "sampled",
+        shm: "sampled",
+        artifacts: "sampled",
+        temporary: "exact-storage-lifecycle",
+      },
     },
   };
 }

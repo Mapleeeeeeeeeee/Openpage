@@ -9,13 +9,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase } from "../repositories/database.js";
 import {
   AUDIT_SNAPSHOT_LEASE_MS,
+  NOOP_AUDIT_WRITE_OBSERVER,
   SqliteAuditRepository,
 } from "../repositories/audit-repository.js";
 import {
   AuditCleanupScheduler,
   type AuditCleanupTimer,
 } from "./audit-cleanup-scheduler.js";
-import { ApplicationMetrics } from "../observability/metrics.js";
+import { ApplicationMetrics, NOOP_METRICS } from "../observability/metrics.js";
 
 const NOW = Date.parse("2026-08-21T00:00:00.000Z");
 const SITE_ID = "11111111-1111-4111-8111-111111111111";
@@ -279,7 +280,14 @@ function createRepository() {
     migrationsDirectory,
   });
   resources.push({ database, directory });
-  return { database, repository: new SqliteAuditRepository(database) };
+  return {
+    database,
+    repository: new SqliteAuditRepository(
+      database,
+      NOOP_METRICS,
+      NOOP_AUDIT_WRITE_OBSERVER,
+    ),
+  };
 }
 
 function audit(occurredAt: number) {

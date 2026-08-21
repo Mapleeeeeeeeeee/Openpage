@@ -21,6 +21,10 @@ import {
 } from "../../src/observability/structured-logger.js";
 import { openDatabase } from "../../src/repositories/database.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
+import {
+  NOOP_AUDIT_WRITE_OBSERVER,
+  SqliteAuditRepository,
+} from "../../src/repositories/audit-repository.js";
 import { FilesystemDataMutationCoordinator } from "../../src/services/data-mutation-coordinator.js";
 import { PublishingService } from "../../src/services/publishing-service.js";
 import { SiteQueryService } from "../../src/services/site-query-service.js";
@@ -61,7 +65,11 @@ describe("observability journeys", () => {
       migrationClock: () => new Date("2026-08-20T00:00:00.000Z"),
     });
     const metrics = new ApplicationMetrics();
-    const repository = new SqliteSiteRepository(database, metrics);
+    const repository = new SqliteSiteRepository(
+      database,
+      metrics,
+      new SqliteAuditRepository(database, metrics, NOOP_AUDIT_WRITE_OBSERVER),
+    );
     const realStorage = new FilesystemArtifactStorage({
       dataDirectory,
       uploadPolicy: DEFAULT_UPLOAD_POLICY,

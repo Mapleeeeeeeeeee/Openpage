@@ -15,14 +15,10 @@ import {
   SqliteDeploymentRepository,
 } from "./deployment-repository.js";
 import {
-  SqliteAuditRepository,
-  type AuditWriteObserver,
+  type AuditSuccessWriter,
   type PreparedAuditSuccess,
 } from "./audit-repository.js";
-import {
-  NOOP_METRICS,
-  type MetricsObserver,
-} from "../observability/metrics.js";
+import { type MetricsObserver } from "../observability/metrics.js";
 import { runObservedImmediateTransaction } from "./observed-transaction.js";
 
 export type SiteSummary = {
@@ -275,7 +271,7 @@ const DEPLOYMENT_VERSION_CONSTRAINT =
 export class SqliteSiteRepository implements SiteRepository {
   readonly #database: Database.Database;
   readonly #deploymentRepository: SqliteDeploymentRepository;
-  readonly #auditRepository: SqliteAuditRepository;
+  readonly #auditRepository: AuditSuccessWriter;
   readonly #metrics: MetricsObserver;
   readonly #listSitesStatement: Database.Statement<[], SiteRow>;
   readonly #siteExistsStatement: Database.Statement<
@@ -356,17 +352,13 @@ export class SqliteSiteRepository implements SiteRepository {
 
   public constructor(
     database: Database.Database,
-    metrics: MetricsObserver = NOOP_METRICS,
-    auditWriteObserver?: AuditWriteObserver,
+    metrics: MetricsObserver,
+    auditRepository: AuditSuccessWriter,
   ) {
     this.#database = database;
     this.#metrics = metrics;
     this.#deploymentRepository = new SqliteDeploymentRepository(database);
-    this.#auditRepository = new SqliteAuditRepository(
-      database,
-      metrics,
-      auditWriteObserver,
-    );
+    this.#auditRepository = auditRepository;
     this.#listSitesStatement = database.prepare<[], SiteRow>(`
       SELECT ${SITE_COLUMNS}
       FROM sites

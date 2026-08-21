@@ -1,8 +1,9 @@
-import type {
-  AuditAttemptIntent,
-  AuditIdentity,
-  RetentionPolicy,
-  SiteDetailResponse,
+import {
+  createAuditAttemptInput,
+  type AuditAttemptIntent,
+  type AuditIdentity,
+  type RetentionPolicy,
+  type SiteDetailResponse,
 } from "@static-html-publishing/contracts";
 
 import {
@@ -24,7 +25,6 @@ import type { OperationContextStore } from "../observability/operation-context.j
 import {
   auditIdentityFromContext,
   auditOutcomeForError,
-  completeAuditAttempt,
   createAuditAttemptToken,
   type AuditAttemptRecorder,
 } from "./audit-attempt-observer.js";
@@ -346,7 +346,7 @@ export class SiteRetentionService {
   ): void {
     this.#auditAttemptObserver.recordOnce(
       token,
-      completeAuditAttempt(intent, auditOutcomeForError(error)),
+      createAuditAttemptInput(intent, auditOutcomeForError(error)),
     );
   }
 }

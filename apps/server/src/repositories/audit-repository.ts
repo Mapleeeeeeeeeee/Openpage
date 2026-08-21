@@ -14,10 +14,7 @@ import {
   type ErrorCode,
 } from "@static-html-publishing/contracts";
 import type Database from "better-sqlite3";
-import {
-  NOOP_METRICS,
-  type MetricsObserver,
-} from "../observability/metrics.js";
+import { type MetricsObserver } from "../observability/metrics.js";
 import { runObservedImmediateTransaction } from "./observed-transaction.js";
 
 export const AUDIT_SNAPSHOT_LEASE_MS = 10 * 60 * 1_000;
@@ -54,25 +51,21 @@ export interface AuditWriter {
   insertAttempt(input: AuditAttemptInput): void;
 }
 
+export interface AuditSuccessWriter {
+  prepareSuccess(input: AuditSuccessInput): PreparedAuditSuccess;
+  insertPreparedSuccess(
+    prepared: PreparedAuditSuccess,
+    metadataJson?: string,
+  ): void;
+}
+
 export interface AuditWriteObserver {
   auditWriteFailed(input: { audit: AuditInput; error: unknown }): void;
 }
 
-export class ObservedAuditWriteError extends Error {
-  public constructor(readonly originalError: unknown) {
-    super(
-      originalError instanceof Error
-        ? originalError.message
-        : "Audit persistence failed",
-      { cause: originalError },
-    );
-    this.name = "ObservedAuditWriteError";
-  }
-}
-
-const NOOP_AUDIT_WRITE_OBSERVER: AuditWriteObserver = {
+export const NOOP_AUDIT_WRITE_OBSERVER: AuditWriteObserver = Object.freeze({
   auditWriteFailed() {},
-};
+});
 
 type AuditRow = {
   id: string;
@@ -103,7 +96,7 @@ type LeaseRow = {
   filter_limit: number;
 };
 
-export class SqliteAuditRepository implements AuditWriter {
+export class SqliteAuditRepository implements AuditWriter, AuditSuccessWriter {
   readonly #database: Database.Database;
   readonly #insertStatement: Database.Statement;
   readonly #metrics: MetricsObserver;
@@ -113,8 +106,8 @@ export class SqliteAuditRepository implements AuditWriter {
 
   public constructor(
     database: Database.Database,
-    metrics: MetricsObserver = NOOP_METRICS,
-    writeObserver: AuditWriteObserver = NOOP_AUDIT_WRITE_OBSERVER,
+    metrics: MetricsObserver,
+    writeObserver: AuditWriteObserver,
   ) {
     this.#database = database;
     this.#metrics = metrics;
@@ -351,13 +344,19 @@ export class SqliteAuditRepository implements AuditWriter {
       );
       this.#metrics.auditWriteCompleted(input.action, input.outcome);
     } catch (error: unknown) {
-      this.#metrics.auditWriteCompleted(input.action, "failed");
-      this.#metrics.auditWriteFailed({
-        operation: input.action,
-        outcome: input.outcome === "rejected" ? "rejected" : "failed",
-      });
-      this.#writeObserver.auditWriteFailed({ audit: input, error });
-      throw new ObservedAuditWriteError(error);
+      try {
+        try {
+          this.#metrics.auditWriteCompleted(input.action, "failed");
+          this.#metrics.auditWriteFailed({
+            operation: input.action,
+            outcome: input.outcome === "rejected" ? "rejected" : "failed",
+          });
+        } finally {
+          this.#writeObserver.auditWriteFailed({ audit: input, error });
+        }
+      } finally {
+        throw error;
+      }
     }
   }
 

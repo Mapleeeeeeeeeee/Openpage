@@ -291,9 +291,7 @@ async function acquireRunLockDirectory(
   };
 }
 
-export function parseRunLockOwner(
-  contents: string,
-): { format: "typed"; pid: number } | null {
+function parseRunLockOwner(contents: string): { pid: number } | null {
   try {
     const parsed = JSON.parse(contents) as { kind?: unknown; pid?: unknown };
     if (
@@ -302,7 +300,7 @@ export function parseRunLockOwner(
       Number.isInteger(parsed.pid) &&
       parsed.pid > 0
     )
-      return { format: "typed", pid: parsed.pid };
+      return { pid: parsed.pid };
   } catch {
     return null;
   }

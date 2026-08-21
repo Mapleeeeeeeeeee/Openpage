@@ -13,6 +13,7 @@ import type {
   OperationalEventInput,
   StructuredLogger,
 } from "./structured-logger.js";
+import { ExpireDueSitesError } from "../repositories/site-repository.js";
 
 describe("request observer", () => {
   it("waits for pending output callbacks before counting body bytes once", () => {
@@ -179,6 +180,48 @@ describe("request observer", () => {
       errorCode: "INTERNAL_ERROR",
     });
     expect(events[1]?.correlationId).toBe(events[2]?.correlationId);
+    await app.close();
+  });
+
+  it("classifies a wrapped SQLite busy cause in the HTTP completion", async () => {
+    const events: OperationalEventInput[] = [];
+    const app = Fastify({ logger: false });
+    const observer = createRequestObserver({
+      logger: { write: (event) => events.push(event) },
+      contextStore: new AsyncOperationContextStore(),
+      operationForRequest: () => "updateSiteRetention",
+      roots: { appRoot: process.cwd() },
+    });
+    observer.register(app);
+    app.get("/busy", async (request, reply) => {
+      const busy = Object.assign(new Error("private SQLite message"), {
+        code: "SQLITE_BUSY",
+      });
+      observer.noteError(request, {
+        error: new ExpireDueSitesError([], busy),
+        errorCode: "INTERNAL_ERROR",
+        statusCode: 500,
+      });
+      return reply.code(500).send({ error: "hidden" });
+    });
+
+    expect((await app.inject({ method: "GET", url: "/busy" })).statusCode).toBe(
+      500,
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        event: "request.completed",
+        level: "warn",
+        component: "database",
+        diagnostic: "SQLITE_BUSY",
+        retryable: true,
+        outcome: "failed",
+        error: expect.objectContaining({
+          cause: expect.objectContaining({ systemCode: "SQLITE_BUSY" }),
+        }),
+      }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain("private SQLite message");
     await app.close();
   });
 

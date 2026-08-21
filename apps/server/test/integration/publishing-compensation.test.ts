@@ -10,6 +10,10 @@ import { createApplicationResources } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
 import type { ServiceClock } from "../../src/domain/models.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
+import {
+  NOOP_AUDIT_WRITE_OBSERVER,
+  SqliteAuditRepository,
+} from "../../src/repositories/audit-repository.js";
 import { openDatabase } from "../../src/repositories/database.js";
 import { ArtifactAccessService } from "../../src/services/artifact-access-service.js";
 import { PublishingService } from "../../src/services/publishing-service.js";
@@ -41,7 +45,15 @@ describe("publishing compensation", () => {
     });
 
     try {
-      const repository = new SqliteSiteRepository(database);
+      const repository = new SqliteSiteRepository(
+        database,
+        NOOP_METRICS,
+        new SqliteAuditRepository(
+          database,
+          NOOP_METRICS,
+          NOOP_AUDIT_WRITE_OBSERVER,
+        ),
+      );
       const storage = new ObservedArtifactStorage(
         new FilesystemArtifactStorage({ dataDirectory }),
         NOOP_METRICS,

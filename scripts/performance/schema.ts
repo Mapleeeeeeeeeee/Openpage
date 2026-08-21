@@ -182,6 +182,7 @@ const metricsSchema = z
             cpuSystemSeconds: finiteNonnegative,
             currentRssBytes: finiteNonnegative,
             peakRssBytes: finiteNonnegative,
+            nativePeakRssBytes: finiteNonnegative,
           })
           .strict(),
         cli: availabilitySchema(
@@ -201,6 +202,15 @@ const metricsSchema = z
         before: diskSnapshotSchema(),
         peak: diskSnapshotSchema(),
         after: diskSnapshotSchema(),
+        peakMeasurement: z
+          .object({
+            database: z.literal("sampled"),
+            wal: z.literal("sampled"),
+            shm: z.literal("sampled"),
+            artifacts: z.literal("sampled"),
+            temporary: z.literal("exact-storage-lifecycle"),
+          })
+          .strict(),
       })
       .strict(),
   })

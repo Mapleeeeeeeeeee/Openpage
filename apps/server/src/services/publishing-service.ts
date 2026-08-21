@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
 import {
+  createAuditAttemptInput,
   type AuditAttemptIntent,
   type AuditIdentity,
   DEFAULT_SITE_RETENTION_DAYS,
@@ -48,7 +49,6 @@ import type { OperationContextStore } from "../observability/operation-context.j
 import {
   auditIdentityFromContext,
   auditOutcomeForError,
-  completeAuditAttempt,
   createAuditAttemptToken,
   type AuditAttemptObserver,
 } from "./audit-attempt-observer.js";
@@ -614,7 +614,7 @@ export class PublishingService {
   ): void {
     this.#auditAttemptObserver.recordOnce(
       token,
-      completeAuditAttempt(intent, auditOutcomeForError(error)),
+      createAuditAttemptInput(intent, auditOutcomeForError(error)),
     );
   }
 

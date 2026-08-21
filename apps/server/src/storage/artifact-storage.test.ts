@@ -163,6 +163,59 @@ async function expectStorageError(
 }
 
 describe("FilesystemArtifactStorage", () => {
+  it("records an exact sub-second temporary peak through prepare, promote, and discard", async () => {
+    const dataDirectory = await makeDataDirectory();
+    let currentBytes = 0;
+    let peakBytes = 0;
+    const payload = Buffer.from("<!doctype html><title>exact peak</title>");
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+      resourceObserver: {
+        temporaryBytesChanged(deltaBytes) {
+          currentBytes += deltaBytes;
+          peakBytes = Math.max(peakBytes, currentBytes);
+        },
+      },
+    });
+
+    const prepared = await storage.prepareUpload({
+      filename: "index.html",
+      stream: Readable.from([payload]),
+    });
+    expect(currentBytes).toBe(payload.length * 2);
+    expect(peakBytes).toBe(payload.length * 2);
+
+    await storage.promote(prepared, SITE_ID, DEPLOYMENT_ID);
+    expect(currentBytes).toBe(payload.length);
+    await storage.discard(prepared.operationId);
+    expect(currentBytes).toBe(0);
+    expect(peakBytes).toBe(payload.length * 2);
+  });
+
+  it("keeps observer accounting at zero for absent and zero-byte temporary operations", async () => {
+    const dataDirectory = await makeDataDirectory();
+    const deltas: number[] = [];
+    const storage = new FilesystemArtifactStorage({
+      dataDirectory,
+      generateOperationId: () => OPERATION_ID,
+      resourceObserver: {
+        temporaryBytesChanged(deltaBytes) {
+          deltas.push(deltaBytes);
+        },
+      },
+    });
+
+    await storage.discard(OPERATION_ID);
+    const prepared = await storage.prepareUpload({
+      filename: "index.html",
+      stream: Readable.from([Buffer.alloc(0)]),
+    });
+    await storage.promote(prepared, SITE_ID, DEPLOYMENT_ID);
+    await storage.discard(prepared.operationId);
+    expect(deltas).toEqual([]);
+  });
+
   it("increments accepted upload bytes from the real streamed payload", async () => {
     const dataDirectory = await makeDataDirectory();
     const metrics = new ApplicationMetrics();
@@ -499,7 +552,7 @@ describe("FilesystemArtifactStorage", () => {
     await writeFile(blockedContentPath, "not a directory");
 
     await expect(
-      extractZip(archivePath, blockedContentPath, policy()),
+      extractZip(archivePath, blockedContentPath, policy(), () => undefined),
     ).rejects.toMatchObject({
       code: "EEXIST",
     });

@@ -54,20 +54,17 @@ describe("Audit journeys", () => {
       appRoot: process.cwd(),
       dataDirectory,
     });
-    const repository = new SqliteSiteRepository(
-      database,
-      undefined,
-      writeObserver,
-    );
     const auditRepository = new SqliteAuditRepository(
       database,
-      undefined,
+      NOOP_METRICS,
       writeObserver,
     );
-    const auditObserver = new AuditAttemptObserver(
+    const repository = new SqliteSiteRepository(
+      database,
+      NOOP_METRICS,
       auditRepository,
-      writeObserver,
     );
+    const auditObserver = new AuditAttemptObserver(auditRepository);
     const storage = new FilesystemArtifactStorage({
       dataDirectory,
       uploadPolicy: DEFAULT_UPLOAD_POLICY,

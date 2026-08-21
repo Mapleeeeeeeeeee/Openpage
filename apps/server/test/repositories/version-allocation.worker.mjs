@@ -53,11 +53,28 @@ try {
       `file://${join(compiledDirectory, "repositories/site-repository.js")}`,
     )
   );
+  const { SqliteAuditRepository, NOOP_AUDIT_WRITE_OBSERVER } = await import(
+    new URL(
+      `file://${join(compiledDirectory, "repositories/audit-repository.js")}`,
+    )
+  );
+  const { NOOP_METRICS } = await import(
+    new URL(`file://${join(compiledDirectory, "observability/metrics.js")}`)
+  );
   const database = openDatabase({
     databasePath: workerData.databasePath,
     migrationsDirectory: workerData.migrationsDirectory,
   });
-  const repository = new SqliteSiteRepository(database);
+  const auditRepository = new SqliteAuditRepository(
+    database,
+    NOOP_METRICS,
+    NOOP_AUDIT_WRITE_OBSERVER,
+  );
+  const repository = new SqliteSiteRepository(
+    database,
+    NOOP_METRICS,
+    auditRepository,
+  );
   const control = new Int32Array(workerData.control);
   const audit = () => ({
     occurredAt: Date.parse(workerData.deployment.createdAt),

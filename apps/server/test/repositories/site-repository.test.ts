@@ -21,6 +21,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openDatabase } from "../../src/repositories/database.js";
 import {
+  NOOP_AUDIT_WRITE_OBSERVER,
+  SqliteAuditRepository,
+} from "../../src/repositories/audit-repository.js";
+import { NOOP_METRICS } from "../../src/observability/metrics.js";
+import {
   DeploymentVersionConflictError,
   ExpireDueSitesError,
   SlugConflictError,
@@ -1696,7 +1701,15 @@ const TEST_CORRELATION_ID = "00000000-0000-4000-8000-00000000a001";
 function createAuditedRepository(
   database: Database.Database,
 ): SqliteSiteRepository {
-  const repository = new SqliteSiteRepository(database);
+  const repository = new SqliteSiteRepository(
+    database,
+    NOOP_METRICS,
+    new SqliteAuditRepository(
+      database,
+      NOOP_METRICS,
+      NOOP_AUDIT_WRITE_OBSERVER,
+    ),
+  );
   const identity = (occurredAt: string, system = false): AuditIdentity => ({
     occurredAt: Date.parse(occurredAt),
     requestId: null,

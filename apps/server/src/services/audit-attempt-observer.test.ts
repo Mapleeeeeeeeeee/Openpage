@@ -7,6 +7,7 @@ import {
   createAuditAttemptToken,
   StructuredAuditWriteObserver,
 } from "./audit-attempt-observer.js";
+import { ExpireDueSitesError } from "../repositories/site-repository.js";
 
 const ATTEMPT: AuditAttemptInput = {
   occurredAt: Date.parse("2026-08-21T00:00:00.000Z"),
@@ -37,7 +38,7 @@ describe("AuditAttemptObserver", () => {
     expect(insertAttempt).toHaveBeenCalledWith(ATTEMPT);
   });
 
-  it("keeps best-effort Audit failure out of the original error path and reports it once", () => {
+  it("keeps a retryable best-effort Audit failure out of the original error path", () => {
     const auditFailure = Object.assign(new Error("database unavailable"), {
       code: "SQLITE_BUSY",
     });
@@ -60,11 +61,45 @@ describe("AuditAttemptObserver", () => {
       expect.objectContaining({
         component: "audit",
         event: "audit.write.failed",
-        diagnostic: "AUDIT_WRITE_FAILED",
+        level: "warn",
+        diagnostic: "SQLITE_BUSY",
+        retryable: true,
         correlationId: ATTEMPT.correlationId,
         requestId: ATTEMPT.requestId,
         errorCode: ATTEMPT.errorCode,
       }),
     ]);
+  });
+
+  it("classifies a wrapped SQLite Audit failure without exposing its message", () => {
+    const sqliteBusy = Object.assign(new Error("private database message"), {
+      code: "SQLITE_LOCKED",
+    });
+    const events: OperationalEventInput[] = [];
+    const observer = new StructuredAuditWriteObserver(
+      { write: (event) => events.push(event) },
+      { appRoot: "/application" },
+    );
+
+    observer.auditWriteFailed({
+      audit: ATTEMPT,
+      error: new ExpireDueSitesError([], sqliteBusy),
+    });
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        level: "warn",
+        component: "audit",
+        event: "audit.write.failed",
+        diagnostic: "SQLITE_BUSY",
+        retryable: true,
+        error: expect.objectContaining({
+          className: "Error",
+          systemCode: null,
+          cause: expect.objectContaining({ systemCode: "SQLITE_LOCKED" }),
+        }),
+      }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain("private database message");
   });
 });

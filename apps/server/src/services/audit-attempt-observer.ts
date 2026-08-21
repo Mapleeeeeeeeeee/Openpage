@@ -1,9 +1,6 @@
 import {
   errorCodeSchema,
-  createAuditAttemptInput,
   type AuditAttemptInput,
-  type AuditAttemptIntent,
-  type AuditAttemptResult,
   type AuditIdentity,
   type AuditInput,
   type ErrorCode,
@@ -11,6 +8,7 @@ import {
 import { randomUUID } from "node:crypto";
 
 import type { OperationContextStore } from "../observability/operation-context.js";
+import { classifySystemError } from "../observability/error-classification.js";
 import {
   emptyMeasurements,
   sanitizeError,
@@ -19,7 +17,6 @@ import {
 import {
   type AuditWriteObserver,
   type AuditWriter,
-  ObservedAuditWriteError,
 } from "../repositories/audit-repository.js";
 
 export type AuditAttemptToken = object;
@@ -35,7 +32,6 @@ export class AuditAttemptObserver {
 
   public constructor(
     private readonly writer: Pick<AuditWriter, "insertAttempt">,
-    private readonly writeObserver?: AuditWriteObserver,
   ) {}
 
   public recordOnce(token: AuditAttemptToken, input: AuditAttemptInput): void {
@@ -43,12 +39,9 @@ export class AuditAttemptObserver {
     this.#recorded.add(token);
     try {
       this.writer.insertAttempt(input);
-    } catch (error: unknown) {
+    } catch {
       // Rejected and failed attempts are best effort. The writer owns the
       // failure metric and operational log for each physical insert failure.
-      if (!(error instanceof ObservedAuditWriteError)) {
-        this.writeObserver?.auditWriteFailed({ audit: input, error });
-      }
     }
   }
 }
@@ -60,12 +53,13 @@ export class StructuredAuditWriteObserver implements AuditWriteObserver {
   ) {}
 
   public auditWriteFailed(input: { audit: AuditInput; error: unknown }): void {
+    const systemClassification = classifySystemError(input.error);
     this.logger.write({
-      level: "error",
+      level: systemClassification?.level ?? "error",
       component: "audit",
       event: "audit.write.failed",
-      diagnostic: "AUDIT_WRITE_FAILED",
-      retryable: false,
+      diagnostic: systemClassification?.diagnostic ?? "AUDIT_WRITE_FAILED",
+      retryable: systemClassification?.retryable ?? false,
       operation: input.audit.action.replaceAll("_", "."),
       correlationId: input.audit.correlationId,
       requestId: input.audit.requestId,
@@ -83,13 +77,6 @@ export class StructuredAuditWriteObserver implements AuditWriteObserver {
       measurements: emptyMeasurements(),
     });
   }
-}
-
-export function completeAuditAttempt(
-  intent: AuditAttemptIntent,
-  result: AuditAttemptResult,
-): AuditAttemptInput {
-  return createAuditAttemptInput(intent, result);
 }
 
 export function createAuditAttemptToken(): AuditAttemptToken {

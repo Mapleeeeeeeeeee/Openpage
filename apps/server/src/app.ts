@@ -35,6 +35,10 @@ import {
 import { FilesystemArtifactReader } from "./storage/artifact-reader.js";
 import { FilesystemArtifactStorage } from "./storage/artifact-storage.js";
 import { ObservedArtifactStorage } from "./storage/observed-artifact-storage.js";
+import {
+  NOOP_STORAGE_RESOURCE_OBSERVER,
+  type StorageResourceObserver,
+} from "./storage/storage-resource-observer.js";
 import type { UploadPolicy } from "./storage/upload-policy.js";
 import type { AppConfig } from "./config.js";
 import {
@@ -124,6 +128,7 @@ export type ApplicationRuntimeAdapters = {
   auditCleanupIntervalMilliseconds?: number;
   metrics?: MetricsObserver;
   processSamplerAdapters?: ProcessSamplerAdapters;
+  storageResourceObserver?: StorageResourceObserver;
 };
 
 const systemClock: ServiceClock = { now: () => new Date() };
@@ -138,6 +143,7 @@ export async function createApplicationResources(
     | "structuredLogger"
     | "operationContextStore"
     | "metrics"
+    | "storageResourceObserver"
   > = {},
 ): Promise<ApplicationResources> {
   const clock = adapters.clock ?? systemClock;
@@ -167,24 +173,23 @@ export async function createApplicationResources(
       structuredLogger,
       roots,
     );
-    const repository = new SqliteSiteRepository(
-      database,
-      metrics,
-      auditWriteObserver,
-    );
     const auditRepository = new SqliteAuditRepository(
       database,
       metrics,
       auditWriteObserver,
     );
-    const auditAttemptObserver = new AuditAttemptObserver(
+    const repository = new SqliteSiteRepository(
+      database,
+      metrics,
       auditRepository,
-      auditWriteObserver,
     );
+    const auditAttemptObserver = new AuditAttemptObserver(auditRepository);
     const storage = new ObservedArtifactStorage(
       new FilesystemArtifactStorage({
         dataDirectory: config.dataDirectory,
         uploadPolicy: uploadPolicyFromConfig(config),
+        resourceObserver:
+          adapters.storageResourceObserver ?? NOOP_STORAGE_RESOURCE_OBSERVER,
       }),
       metrics,
     );
@@ -288,6 +293,9 @@ export async function createApplication(
       ? {}
       : { operationContextStore: adapters.operationContextStore }),
     metrics,
+    ...(adapters.storageResourceObserver === undefined
+      ? {}
+      : { storageResourceObserver: adapters.storageResourceObserver }),
   });
   const roots = {
     appRoot: path.resolve(paths.migrationsDirectory, ".."),

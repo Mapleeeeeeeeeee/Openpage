@@ -18,7 +18,11 @@ import {
   verifyDirectoryFixture,
   verifyZipFixture,
 } from "./fixture-verifier.ts";
-import { SampledRssHighWater, SingleFlightPoller } from "./resource-sampler.ts";
+import {
+  freshProcessPeakRssBytes,
+  SampledRssHighWater,
+  SingleFlightPoller,
+} from "./resource-sampler.ts";
 
 export async function runProfileWorkloads(
   harness: PerformanceProcessHarness,
@@ -32,9 +36,16 @@ export async function runProfileWorkloads(
   await mkdir(fixtureDirectory, { recursive: true });
   const oneMiBHtml = path.join(fixtureDirectory, "one-mib.html");
   await createSizedHtml(oneMiBHtml, 1_048_576);
-  const readArtifactUrl = await deployFixture(harness, oneMiBHtml);
   const results: WorkloadResult[] = [];
   for (const workload of profile.workloads) {
+    await harness.restartServer(false);
+    let readArtifactUrl = "";
+    if (workload.kind === "artifact-read" || workload.kind === "read-soak") {
+      const setupArtifactUrl = await deployFixture(harness, oneMiBHtml);
+      const artifactPath = new URL(setupArtifactUrl).pathname;
+      await harness.restartServer(true);
+      readArtifactUrl = new URL(artifactPath, harness.artifactUrl).href;
+    }
     observer.workloadStarted?.(workload.id);
     results.push(
       await runWorkload(harness, workload, fixtureDirectory, readArtifactUrl),
@@ -93,6 +104,7 @@ async function runDeploy(
       definition.parameters.concurrency,
     );
   }
+  await harness.restartServer(false);
   const cliResources: CliResourceUsage[] = [];
   const result = await measureWorkload(
     harness,
@@ -173,6 +185,13 @@ async function runReads(
 ): Promise<WorkloadResult> {
   const client = new PersistentReadClient(definition.parameters.concurrency);
   const warmupCompleted = await runReadWarmup(artifactUrl, definition, client);
+  await client.close();
+  const artifactPath = new URL(artifactUrl).pathname;
+  await harness.restartServer(true);
+  const measuredArtifactUrl = new URL(artifactPath, harness.artifactUrl).href;
+  const measuredClient = new PersistentReadClient(
+    definition.parameters.concurrency,
+  );
   return await measureWorkload(
     harness,
     definition,
@@ -182,16 +201,16 @@ async function runReads(
       try {
         return await readRequests(
           {
-            artifactUrl,
+            artifactUrl: measuredArtifactUrl,
             concurrency: definition.parameters.concurrency,
             minimum: definition.requiredSamples,
             durationMs:
               measuredSeconds === null ? null : measuredSeconds * 1_000,
           },
-          client,
+          measuredClient,
         );
       } finally {
-        await client.close();
+        await measuredClient.close();
       }
     },
     warmupCompleted,
@@ -206,6 +225,13 @@ async function runSoak(
 ): Promise<WorkloadResult> {
   const client = new PersistentReadClient(definition.parameters.concurrency);
   const warmupCompleted = await runReadWarmup(artifactUrl, definition, client);
+  await client.close();
+  const artifactPath = new URL(artifactUrl).pathname;
+  await harness.restartServer(true);
+  const measuredArtifactUrl = new URL(artifactPath, harness.artifactUrl).href;
+  const measuredClient = new PersistentReadClient(
+    definition.parameters.concurrency,
+  );
   return await measureWorkload(
     harness,
     definition,
@@ -214,15 +240,15 @@ async function runSoak(
       try {
         return await readRequests(
           {
-            artifactUrl,
+            artifactUrl: measuredArtifactUrl,
             concurrency: definition.parameters.concurrency,
             minimum: definition.requiredSamples,
             durationMs: definition.parameters.measuredSeconds * 1_000,
           },
-          client,
+          measuredClient,
         );
       } finally {
-        await client.close();
+        await measuredClient.close();
       }
     },
     warmupCompleted,
@@ -426,9 +452,13 @@ async function runRetention(
   const isolatedPeakRssBytes = Math.max(
     ...measured.map(({ peakRssBytes }) => peakRssBytes),
   );
-  const isolatedDiskPeak = measured.reduce(
+  let isolatedDiskPeak = measured.reduce(
     (peak, sample) => maxDiskSnapshot(peak, sample.diskPeak),
     measured[0]!.diskPeak,
+  );
+  isolatedDiskPeak = withExactTemporaryPeak(
+    isolatedDiskPeak,
+    Math.max(...measured.map((sample) => sample.storageTemporaryPeakBytes)),
   );
   for (const sample of measured)
     assertNoFdLeak(sample.fdBefore, sample.fdAfter, definition.id);
@@ -480,7 +510,7 @@ async function runRetention(
               ),
             ),
           ),
-      tempDiskPeakBytes: available(isolatedDiskPeak.total),
+      tempDiskPeakBytes: available(isolatedDiskPeak.temporary),
       sqliteBytes: available(isolatedDiskPeak.database),
       walBytes: available(isolatedDiskPeak.wal),
       processes: {
@@ -490,6 +520,9 @@ async function runRetention(
           cpuUserSeconds,
           cpuSystemSeconds,
           peakRssBytes: isolatedPeakRssBytes,
+          nativePeakRssBytes: Math.max(
+            ...measured.map(({ nativePeakRssBytes }) => nativePeakRssBytes),
+          ),
           currentRssBytes: measured.at(-1)?.rssBytes ?? 0,
         },
       },
@@ -505,6 +538,7 @@ async function runRetention(
         before: measured[0]?.diskBefore ?? result.metrics.diskBytes.before,
         peak: isolatedDiskPeak,
         after: measured.at(-1)?.diskAfter ?? result.metrics.diskBytes.after,
+        peakMeasurement: diskPeakMeasurement(),
       },
     },
   };
@@ -565,6 +599,10 @@ async function measureWorkload<K extends WorkloadDefinition>(
   const external = await harness.sampleExternalResources();
   if (external.rssBytes.available) peakRss.capture(external.rssBytes.value);
   peakRss.capture(after.rssBytes);
+  const attributablePeakRss = freshProcessPeakRssBytes(
+    peakRss.value(),
+    after.runPeakRssBytes,
+  );
   peakHeap = Math.max(peakHeap, after.heapUsedBytes);
   if (
     external.openFileDescriptors.available &&
@@ -573,6 +611,7 @@ async function measureWorkload<K extends WorkloadDefinition>(
     peakFd = external.openFileDescriptors;
   const diskAfter = await harness.diskSnapshot();
   diskPeak = maxDiskSnapshot(diskPeak, diskAfter);
+  diskPeak = withExactTemporaryPeak(diskPeak, after.storageTemporaryPeakBytes);
   const sizes = await harness.sqliteSizes();
   const operations = latencies.length;
   const cpuUserSeconds =
@@ -594,14 +633,14 @@ async function measureWorkload<K extends WorkloadDefinition>(
     cpuSecondsPerOperation: available(
       (cpuUserSeconds + cpuSystemSeconds) / Math.max(operations, 1),
     ),
-    peakRssBytes: available(peakRss.value()),
+    peakRssBytes: available(attributablePeakRss),
     peakHeapUsedBytes: available(peakHeap),
     eventLoopDelayMeanMs: available(after.eventLoopDelayMeanMs),
     eventLoopDelayP50Ms: available(after.eventLoopDelayP50Ms),
     eventLoopDelayP95Ms: available(after.eventLoopDelayP95Ms),
     eventLoopDelayP99Ms: available(after.eventLoopDelayP99Ms),
     mutationWaitP95Ms: mutationWaitP95(before, after),
-    tempDiskPeakBytes: available(diskPeak.total),
+    tempDiskPeakBytes: available(after.storageTemporaryPeakBytes),
     sqliteBytes: available(sizes.sqliteBytes),
     walBytes: available(sizes.walBytes),
     openFileDescriptorsPeak: peakFd,
@@ -612,11 +651,17 @@ async function measureWorkload<K extends WorkloadDefinition>(
         cpuUserSeconds,
         cpuSystemSeconds,
         currentRssBytes: after.rssBytes,
-        peakRssBytes: peakRss.value(),
+        peakRssBytes: attributablePeakRss,
+        nativePeakRssBytes: after.runPeakRssBytes,
       },
       cli: unavailable("source-missing"),
     },
-    diskBytes: { before: diskBefore, peak: diskPeak, after: diskAfter },
+    diskBytes: {
+      before: diskBefore,
+      peak: diskPeak,
+      after: diskAfter,
+      peakMeasurement: diskPeakMeasurement(),
+    },
   };
   assertNoFdLeak(
     initialExternal.openFileDescriptors,
@@ -887,6 +932,32 @@ function maxDiskSnapshot(
     ...peak,
     total:
       peak.database + peak.wal + peak.shm + peak.artifacts + peak.temporary,
+  };
+}
+
+function withExactTemporaryPeak(
+  snapshot: DiskSnapshot,
+  temporaryBytes: number,
+): DiskSnapshot {
+  const exact = { ...snapshot, temporary: temporaryBytes };
+  return {
+    ...exact,
+    total:
+      exact.database +
+      exact.wal +
+      exact.shm +
+      exact.artifacts +
+      exact.temporary,
+  };
+}
+
+function diskPeakMeasurement() {
+  return {
+    database: "sampled" as const,
+    wal: "sampled" as const,
+    shm: "sampled" as const,
+    artifacts: "sampled" as const,
+    temporary: "exact-storage-lifecycle" as const,
   };
 }
 

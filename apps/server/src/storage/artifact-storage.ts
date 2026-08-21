@@ -21,6 +21,10 @@ import {
   validateUploadPolicy,
 } from "./upload-policy.js";
 import { extractZip, ZipValidationError } from "./zip-extractor.js";
+import {
+  NOOP_STORAGE_RESOURCE_OBSERVER,
+  type StorageResourceObserver,
+} from "./storage-resource-observer.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -69,6 +73,7 @@ export type FilesystemArtifactStorageOptions = {
   dataDirectory: string;
   uploadPolicy?: UploadPolicy;
   generateOperationId?: () => string;
+  resourceObserver?: StorageResourceObserver;
 };
 
 function assertUuid(value: string, fieldName: string): void {
@@ -114,6 +119,7 @@ async function writeUpload(
   source: NodeJS.ReadableStream,
   destination: string,
   maxUploadBytes: number,
+  onBytesWritten: (deltaBytes: number) => void,
 ): Promise<number> {
   let byteCount = 0;
   const byteCounter = new Transform({
@@ -129,6 +135,7 @@ async function writeUpload(
         );
         return;
       }
+      onBytesWritten(chunk.length);
       callback(null, chunk);
     },
   });
@@ -156,6 +163,8 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
   readonly #trashDirectory: string;
   readonly #policy: UploadPolicy;
   readonly #generateOperationId: () => string;
+  readonly #resourceObserver: StorageResourceObserver;
+  readonly #operationTemporaryBytes = new Map<string, number>();
 
   constructor(options: FilesystemArtifactStorageOptions) {
     this.#artifactsDirectory = path.resolve(options.dataDirectory, "artifacts");
@@ -163,6 +172,8 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
     this.#trashDirectory = path.resolve(options.dataDirectory, "trash");
     this.#policy = options.uploadPolicy ?? DEFAULT_UPLOAD_POLICY;
     this.#generateOperationId = options.generateOperationId ?? randomUUID;
+    this.#resourceObserver =
+      options.resourceObserver ?? NOOP_STORAGE_RESOURCE_OBSERVER;
     validateUploadPolicy(this.#policy);
   }
 
@@ -176,11 +187,13 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
 
     await mkdir(this.#tmpDirectory, { recursive: true, mode: 0o700 });
     await mkdir(operationDirectory, { recursive: false, mode: 0o700 });
+    this.#operationTemporaryBytes.set(operationId, 0);
     try {
       const uploadBytes = await writeUpload(
         input.stream,
         uploadPath,
         this.#policy.maxUploadBytes,
+        (deltaBytes) => this.#trackTemporaryBytes(operationId, deltaBytes),
       );
       await mkdir(contentDirectory, { mode: 0o700 });
 
@@ -211,6 +224,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
           filesystemConstants.COPYFILE_EXCL,
         );
         await syncFile(indexPath);
+        this.#trackTemporaryBytes(operationId, uploadBytes);
         return {
           operationId,
           contentDirectory,
@@ -225,6 +239,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
         uploadPath,
         contentDirectory,
         this.#policy,
+        (deltaBytes) => this.#trackTemporaryBytes(operationId, deltaBytes),
       );
       return {
         operationId,
@@ -235,6 +250,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
       };
     } catch (error: unknown) {
       await rm(operationDirectory, { recursive: true, force: true });
+      this.#releaseOperationTemporaryBytes(operationId);
       if (error instanceof ArtifactStorageError) {
         throw error;
       }
@@ -279,6 +295,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
       }
     }
     await rename(expectedContentDirectory, deploymentDirectory);
+    this.#trackTemporaryBytes(prepared.operationId, -prepared.totalBytes);
   }
 
   async discard(operationId: string): Promise<void> {
@@ -287,6 +304,7 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
       recursive: true,
       force: true,
     });
+    this.#releaseOperationTemporaryBytes(operationId);
   }
 
   async removeDeployment(siteId: string, deploymentId: string): Promise<void> {
@@ -358,6 +376,27 @@ export class FilesystemArtifactStorage implements ArtifactStorage {
 
   #operationDirectory(operationId: string): string {
     return path.join(this.#tmpDirectory, operationId);
+  }
+
+  #trackTemporaryBytes(operationId: string, deltaBytes: number): void {
+    if (!Number.isSafeInteger(deltaBytes))
+      throw new TypeError("Temporary byte delta must be a safe integer");
+    const currentBytes = this.#operationTemporaryBytes.get(operationId);
+    if (currentBytes === undefined)
+      throw new Error("Temporary byte accounting operation is missing");
+    const nextBytes = currentBytes + deltaBytes;
+    if (!Number.isSafeInteger(nextBytes) || nextBytes < 0)
+      throw new Error("Temporary byte accounting became invalid");
+    this.#operationTemporaryBytes.set(operationId, nextBytes);
+    if (deltaBytes !== 0)
+      this.#resourceObserver.temporaryBytesChanged(deltaBytes);
+  }
+
+  #releaseOperationTemporaryBytes(operationId: string): void {
+    const bytes = this.#operationTemporaryBytes.get(operationId);
+    if (bytes === undefined) return;
+    this.#operationTemporaryBytes.delete(operationId);
+    if (bytes !== 0) this.#resourceObserver.temporaryBytesChanged(-bytes);
   }
 
   async #clearDirectory(directory: string): Promise<void> {

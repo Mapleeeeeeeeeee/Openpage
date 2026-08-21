@@ -17,6 +17,7 @@ import { openDatabase } from "../../src/repositories/database.js";
 import {
   AUDIT_SNAPSHOT_LEASE_MS,
   AuditQueryTemporarilyUnavailableError,
+  NOOP_AUDIT_WRITE_OBSERVER,
   SqliteAuditRepository,
   type AuditCursorV1,
 } from "../../src/repositories/audit-repository.js";
@@ -28,6 +29,7 @@ import {
 } from "../../src/services/audit-cleanup-scheduler.js";
 import { AuditQueryService } from "../../src/services/audit-query-service.js";
 import { InProcessDataMutationCoordinator } from "../../src/services/data-mutation-coordinator.js";
+import { NOOP_METRICS } from "../../src/observability/metrics.js";
 
 const NOW = Date.parse("2026-08-21T00:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -204,7 +206,7 @@ describe("Audit snapshot and cleanup integration", () => {
 
   it("blocks only new snapshots while an existing cursor, another SQLite writer, and the mutation coordinator keep progressing", async () => {
     const { database, directory, audit } = createDatabase();
-    const siteRepository = new SqliteSiteRepository(database);
+    const siteRepository = createSiteRepository(database);
     createSite(siteRepository);
     insertAudit(database, "70000000-0000-4000-8000-000000000000", NOW - 1);
     const first = audit.startSnapshot(emptyFilter(1), NOW);
@@ -215,7 +217,7 @@ describe("Audit snapshot and cleanup integration", () => {
     );
 
     const secondDatabase = openExisting(directory);
-    const secondSites = new SqliteSiteRepository(secondDatabase);
+    const secondSites = createSiteRepository(secondDatabase);
     expect(
       secondSites.recordArtifactAccess({
         siteId: SITE_ID,
@@ -259,7 +261,7 @@ describe("Audit snapshot and cleanup integration", () => {
     created.database.close();
 
     const reopened = openExisting(created.directory);
-    const audit = new SqliteAuditRepository(reopened);
+    const audit = createAuditRepository(reopened);
     const timer = new ControlledTimer(NOW);
     const scheduler = new AuditCleanupScheduler({
       repository: audit,
@@ -381,7 +383,27 @@ function createDatabase(): {
   const directory = mkdtempSync(join(tmpdir(), "audit-snapshot-cleanup-"));
   directories.add(directory);
   const database = openExisting(directory);
-  return { database, directory, audit: new SqliteAuditRepository(database) };
+  return { database, directory, audit: createAuditRepository(database) };
+}
+
+function createAuditRepository(
+  database: Database.Database,
+): SqliteAuditRepository {
+  return new SqliteAuditRepository(
+    database,
+    NOOP_METRICS,
+    NOOP_AUDIT_WRITE_OBSERVER,
+  );
+}
+
+function createSiteRepository(
+  database: Database.Database,
+): SqliteSiteRepository {
+  return new SqliteSiteRepository(
+    database,
+    NOOP_METRICS,
+    createAuditRepository(database),
+  );
 }
 
 function openExisting(directory: string): Database.Database {

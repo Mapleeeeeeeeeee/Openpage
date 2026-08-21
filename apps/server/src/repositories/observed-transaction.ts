@@ -1,11 +1,12 @@
 import { performance } from "node:perf_hooks";
 
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 
 import type {
   MetricsObserver,
   SqliteOperation,
 } from "../observability/metrics.js";
+import { systemCodeForError } from "../observability/error-classification.js";
 
 export function runObservedImmediateTransaction<T>(input: {
   database: Database.Database;
@@ -35,17 +36,6 @@ export function runObservedImmediateTransaction<T>(input: {
 }
 
 export function isSqliteBusyError(error: unknown): boolean {
-  return isSqliteBusyCause(error, new Set<object>());
-}
-
-function isSqliteBusyCause(error: unknown, seen: Set<object>): boolean {
-  if (typeof error !== "object" || error === null || seen.has(error)) {
-    return false;
-  }
-  seen.add(error);
-  return (
-    (error instanceof Database.SqliteError &&
-      (error.code === "SQLITE_BUSY" || error.code === "SQLITE_LOCKED")) ||
-    (error instanceof Error && isSqliteBusyCause(error.cause, seen))
-  );
+  const code = systemCodeForError(error);
+  return code === "SQLITE_BUSY" || code === "SQLITE_LOCKED";
 }

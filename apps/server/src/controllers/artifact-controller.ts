@@ -8,7 +8,10 @@ import fastify, {
   type FastifyServerOptions,
 } from "fastify";
 import type { ArtifactAccessService } from "../services/artifact-access-service.js";
-import type { RequestObserver } from "../observability/request-observer.js";
+import type {
+  HttpOperationRequest,
+  RequestObserver,
+} from "../observability/request-observer.js";
 import type { ArtifactHttpOperation } from "../observability/metrics.js";
 import type { ReadArtifact } from "../storage/artifact-reader.js";
 
@@ -67,7 +70,7 @@ export function registerArtifactRoutes(
 }
 
 export function artifactOperationForRequest(
-  request: FastifyRequest,
+  request: HttpOperationRequest,
 ): ArtifactHttpOperation {
   const route = request.routeOptions.url;
   if (route === "/robots.txt") return "getRobotsPolicy";

@@ -45,6 +45,14 @@ type RequestObservationState = {
   artifactResponseObserved: boolean;
 };
 
+export type HttpOperationRequest = {
+  method: string | undefined;
+  routeOptions: {
+    url: string | undefined;
+    config?: unknown;
+  };
+};
+
 export interface RequestObserver {
   register(server: FastifyInstance): void;
   noteError(
@@ -74,7 +82,7 @@ export interface RequestObserver {
 export function createRequestObserver(options: {
   logger: StructuredLogger;
   contextStore: OperationContextStore;
-  operationForRequest(request: FastifyRequest): MetricsHttpOperation;
+  operationForRequest(request: HttpOperationRequest): MetricsHttpOperation;
   roots: { appRoot: string; dataDirectory?: string };
   nowMilliseconds?: () => number;
   plane?: MetricsPlane;
@@ -245,7 +253,7 @@ export function createRequestObserver(options: {
       const operation = options.operationForRequest({
         method: request.method,
         routeOptions: { url: undefined },
-      } as FastifyRequest);
+      });
       const requestId = randomUUID();
       const context = createHttpOperationContext({ operation, requestId });
       const startedAt = nowMilliseconds();

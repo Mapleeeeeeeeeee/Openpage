@@ -75,7 +75,7 @@ export function renderResultMarkdown(result: PerformanceResultV1): string {
     `Git commit: ${result.gitCommit}`,
     `Warnings: ${warnings}`,
     "",
-    "| Workload | Samples | latency p50/p95/p99 ms | req/s | MiB/s | server CPU user/system s | server RSS current/peak | CLI CPU user/system s | CLI RSS current/peak | event loop mean/p50/p95/p99 ms | FD before/peak/after | disk before/peak/after (db,wal,shm,artifacts,tmp,total) | queue p95 ms |",
+    "| Workload | Samples | latency p50/p95/p99 ms | req/s | MiB/s | server CPU user/system s | server RSS current/peak/native | CLI CPU user/system s | CLI RSS current/peak | event loop mean/p50/p95/p99 ms | FD before/peak/after | disk before/peak/after (db/wal/shm/artifacts sampled; tmp exact; total component sum) | queue p95 ms |",
     "|---|---:|---|---:|---:|---|---|---|---|---|---|---|---:|",
     ...result.workloads.map((workload) => renderWorkload(workload)),
     "",
@@ -110,7 +110,7 @@ function renderBaselineMarkdown(baseline: PerformanceBaselineV1): string {
     "",
     "This Markdown is derived from the tracked JSON baseline. Tools read the JSON file only.",
     "",
-    "| Workload | Samples | latency p50/p95/p99 ms | req/s | MiB/s | server CPU user/system s | server RSS current/peak | CLI CPU user/system s | CLI RSS current/peak | event loop mean/p50/p95/p99 ms | FD before/peak/after | disk before/peak/after (db,wal,shm,artifacts,tmp,total) | queue p95 ms |",
+    "| Workload | Samples | latency p50/p95/p99 ms | req/s | MiB/s | server CPU user/system s | server RSS current/peak/native | CLI CPU user/system s | CLI RSS current/peak | event loop mean/p50/p95/p99 ms | FD before/peak/after | disk before/peak/after (db/wal/shm/artifacts sampled; tmp exact; total component sum) | queue p95 ms |",
     "|---|---:|---|---:|---:|---|---|---|---|---|---|---|---:|",
     ...baseline.workloads.map((workload) =>
       renderWorkload(workload as PerformanceResultV1["workloads"][number]),
@@ -145,5 +145,5 @@ function renderWorkload(
       value.temporary,
       value.total,
     ].join("/");
-  return `| ${workload.id} | ${workload.completedSamples} | ${metrics.latencyMs.p50.toFixed(3)}/${metrics.latencyMs.p95.toFixed(3)}/${metrics.latencyMs.p99.toFixed(3)} | ${metrics.throughputPerSecond.toFixed(3)} | ${formatAvailability(metrics.throughputMiBPerSecond)} | ${metrics.processes.server.cpuUserSeconds}/${metrics.processes.server.cpuSystemSeconds} | ${metrics.processes.server.currentRssBytes}/${metrics.processes.server.peakRssBytes} | ${cli === null ? "unavailable" : `${cli.cpuUserSeconds}/${cli.cpuSystemSeconds}`} | ${cli === null ? "unavailable" : `${cli.currentRssBytes}/${cli.peakRssBytes}`} | ${formatAvailability(metrics.eventLoopDelayMeanMs)}/${formatAvailability(metrics.eventLoopDelayP50Ms)}/${formatAvailability(metrics.eventLoopDelayP95Ms)}/${formatAvailability(metrics.eventLoopDelayP99Ms)} | ${formatAvailability(metrics.openFileDescriptorsBefore)}/${formatAvailability(metrics.openFileDescriptorsPeak)}/${formatAvailability(metrics.openFileDescriptorsAfter)} | ${disk(metrics.diskBytes.before)};${disk(metrics.diskBytes.peak)};${disk(metrics.diskBytes.after)} | ${formatAvailability(metrics.mutationWaitP95Ms)} |`;
+  return `| ${workload.id} | ${workload.completedSamples} | ${metrics.latencyMs.p50.toFixed(3)}/${metrics.latencyMs.p95.toFixed(3)}/${metrics.latencyMs.p99.toFixed(3)} | ${metrics.throughputPerSecond.toFixed(3)} | ${formatAvailability(metrics.throughputMiBPerSecond)} | ${metrics.processes.server.cpuUserSeconds}/${metrics.processes.server.cpuSystemSeconds} | ${metrics.processes.server.currentRssBytes}/${metrics.processes.server.peakRssBytes}/${metrics.processes.server.nativePeakRssBytes} | ${cli === null ? "unavailable" : `${cli.cpuUserSeconds}/${cli.cpuSystemSeconds}`} | ${cli === null ? "unavailable" : `${cli.currentRssBytes}/${cli.peakRssBytes}`} | ${formatAvailability(metrics.eventLoopDelayMeanMs)}/${formatAvailability(metrics.eventLoopDelayP50Ms)}/${formatAvailability(metrics.eventLoopDelayP95Ms)}/${formatAvailability(metrics.eventLoopDelayP99Ms)} | ${formatAvailability(metrics.openFileDescriptorsBefore)}/${formatAvailability(metrics.openFileDescriptorsPeak)}/${formatAvailability(metrics.openFileDescriptorsAfter)} | ${disk(metrics.diskBytes.before)};${disk(metrics.diskBytes.peak)};${disk(metrics.diskBytes.after)} | ${formatAvailability(metrics.mutationWaitP95Ms)} |`;
 }

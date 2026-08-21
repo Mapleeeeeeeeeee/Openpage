@@ -55,7 +55,7 @@ export function validateFullResult(value: unknown): PerformanceResultV1 {
         fixtureVerified !== true ||
         !validDisk(metrics.diskBytes) ||
         metrics.tempDiskPeakBytes.available !== true ||
-        metrics.tempDiskPeakBytes.value !== metrics.diskBytes.peak.total ||
+        metrics.tempDiskPeakBytes.value !== metrics.diskBytes.peak.temporary ||
         ((process.platform === "linux" || process.platform === "darwin") &&
           (!metrics.openFileDescriptorsBefore.available ||
             !metrics.openFileDescriptorsPeak.available ||
@@ -72,7 +72,9 @@ export function validateFullResult(value: unknown): PerformanceResultV1 {
             metrics.diskBytes.before.artifacts ||
             metrics.diskBytes.after.temporary !== 0)) ||
         metrics.processes.server.peakRssBytes <
-          metrics.processes.server.currentRssBytes,
+          metrics.processes.server.currentRssBytes ||
+        metrics.processes.server.peakRssBytes <
+          metrics.processes.server.nativePeakRssBytes,
     )
   ) {
     throw new Error("Full result failed resource, FD, disk, or CLI hard gates");

@@ -6,6 +6,7 @@ import type { Readable } from "node:stream";
 
 import multipart from "@fastify/multipart";
 import {
+  createAuditAttemptInput,
   createDeploymentRoute,
   createSiteRoute,
   deleteSiteRoute,
@@ -38,7 +39,10 @@ import {
 import { z } from "zod";
 
 import { DomainError } from "../domain/errors.js";
-import type { RequestObserver } from "../observability/request-observer.js";
+import type {
+  HttpOperationRequest,
+  RequestObserver,
+} from "../observability/request-observer.js";
 import {
   parseManagementHttpOperation,
   type ManagementHttpOperation,
@@ -49,7 +53,6 @@ import type { AuditQueryService } from "../services/audit-query-service.js";
 import type { SiteRetentionService } from "../services/site-retention-service.js";
 import {
   createAuditAttemptToken,
-  completeAuditAttempt,
   type AuditAttemptObserver,
 } from "../services/audit-attempt-observer.js";
 
@@ -121,9 +124,15 @@ export async function registerSiteController(
 }
 
 export function managementOperationForRequest(
-  request: FastifyRequest,
+  request: HttpOperationRequest,
 ): ManagementHttpOperation {
-  const operationId = request.routeOptions.config?.managementOperationId;
+  const config = request.routeOptions.config;
+  const operationId =
+    typeof config === "object" &&
+    config !== null &&
+    "managementOperationId" in config
+      ? config.managementOperationId
+      : undefined;
   return typeof operationId === "string"
     ? parseManagementHttpOperation(operationId)
     : "managementFrontend";
@@ -172,7 +181,7 @@ async function registerManagementApiRoutes(
         }
         options.auditAttemptObserver.recordOnce(
           state.token,
-          completeAuditAttempt(state.intent, {
+          createAuditAttemptInput(state.intent, {
             outcome: errorCode === "INTERNAL_ERROR" ? "failed" : "rejected",
             errorCode,
           }),

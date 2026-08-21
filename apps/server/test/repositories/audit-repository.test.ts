@@ -9,10 +9,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase } from "../../src/repositories/database.js";
 import {
   buildAuditUpperQuery,
+  NOOP_AUDIT_WRITE_OBSERVER,
   SqliteAuditRepository,
 } from "../../src/repositories/audit-repository.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
-import { ApplicationMetrics } from "../../src/observability/metrics.js";
+import {
+  ApplicationMetrics,
+  NOOP_METRICS,
+  type MetricsObserver,
+} from "../../src/observability/metrics.js";
 import {
   AuditAttemptObserver,
   createAuditAttemptToken,
@@ -38,7 +43,7 @@ afterEach(() => {
 describe("SqliteAuditRepository", () => {
   it("persists a validated success through the public writer contract", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
 
     repository.insertSuccess(createdAudit());
 
@@ -55,7 +60,7 @@ describe("SqliteAuditRepository", () => {
 
   it("persists a closed rejected event with its explicit operation identity", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
 
     repository.insertAttempt({
       ...identity(),
@@ -92,7 +97,7 @@ describe("SqliteAuditRepository", () => {
   it("rolls back site metadata and counts a failed success Audit insert once", async () => {
     const { database } = createDatabase();
     const metrics = new ApplicationMetrics();
-    const repository = new SqliteSiteRepository(database, metrics);
+    const repository = createSiteRepository(database, metrics);
     database.exec(`
       CREATE TRIGGER reject_site_created_audit
       BEFORE INSERT ON audit_events
@@ -104,7 +109,13 @@ describe("SqliteAuditRepository", () => {
 
     expect(() =>
       repository.createWithInitialDeployment(initialSite(), createdAudit()),
-    ).toThrow(/injected audit failure/);
+    ).toThrowError(
+      expect.objectContaining({
+        name: "SqliteError",
+        code: "SQLITE_CONSTRAINT_TRIGGER",
+        message: "injected audit failure",
+      }),
+    );
     expect(
       database.prepare("SELECT COUNT(*) AS count FROM sites").get(),
     ).toEqual({ count: 0 });
@@ -167,6 +178,31 @@ describe("SqliteAuditRepository", () => {
     ]);
   });
 
+  it("preserves the SQLite error when the write-failure observer also throws", () => {
+    const { database } = createDatabase();
+    const repository = new SqliteAuditRepository(database, NOOP_METRICS, {
+      auditWriteFailed() {
+        throw new Error("observer unavailable");
+      },
+    });
+    database.exec(`
+      CREATE TRIGGER reject_site_deleted_audit_with_observer_failure
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action = 'site.deleted'
+      BEGIN SELECT RAISE(ABORT, 'original SQLite failure'); END
+    `);
+
+    expect(() =>
+      repository.insertSuccess(deletedAudit(OCCURRED_AT, 1)),
+    ).toThrowError(
+      expect.objectContaining({
+        name: "SqliteError",
+        code: "SQLITE_CONSTRAINT_TRIGGER",
+        message: "original SQLite failure",
+      }),
+    );
+  });
+
   it("reports a rolled-back success insert once when the failed attempt insert succeeds", async () => {
     const { database, directory } = createDatabase();
     const metrics = new ApplicationMetrics();
@@ -175,15 +211,15 @@ describe("SqliteAuditRepository", () => {
       { write: (event) => events.push(event) },
       { appRoot: directory },
     );
-    const siteRepository = new SqliteSiteRepository(
-      database,
-      metrics,
-      writeObserver,
-    );
     const auditRepository = new SqliteAuditRepository(
       database,
       metrics,
       writeObserver,
+    );
+    const siteRepository = new SqliteSiteRepository(
+      database,
+      metrics,
+      auditRepository,
     );
     const attempts = new AuditAttemptObserver(auditRepository);
     database.exec(`
@@ -229,15 +265,17 @@ describe("SqliteAuditRepository", () => {
       { write: (event) => events.push(event) },
       { appRoot: directory },
     );
-    const siteRepository = new SqliteSiteRepository(
+    const auditRepository = new SqliteAuditRepository(
       database,
       metrics,
       writeObserver,
     );
-    const attempts = new AuditAttemptObserver(
-      new SqliteAuditRepository(database, metrics, writeObserver),
-      writeObserver,
+    const siteRepository = new SqliteSiteRepository(
+      database,
+      metrics,
+      auditRepository,
     );
+    const attempts = new AuditAttemptObserver(auditRepository);
     database.exec(`
       CREATE TRIGGER reject_all_site_created_audit
       BEFORE INSERT ON audit_events
@@ -276,7 +314,7 @@ describe("SqliteAuditRepository", () => {
     const competing = new Database(join(directory, "app.sqlite"));
     competing.pragma("busy_timeout = 1");
     const metrics = new ApplicationMetrics();
-    const repository = new SqliteAuditRepository(competing, metrics);
+    const repository = createAuditRepository(competing, metrics);
     database.exec("BEGIN IMMEDIATE");
     try {
       expect(() =>
@@ -306,7 +344,7 @@ describe("SqliteAuditRepository", () => {
 
   it("keeps Audit history after the audited site is deleted", () => {
     const { database } = createDatabase();
-    const repository = new SqliteSiteRepository(database);
+    const repository = createSiteRepository(database);
     repository.createWithInitialDeployment(initialSite(), createdAudit());
 
     expect(
@@ -354,7 +392,7 @@ describe("SqliteAuditRepository", () => {
 
   it("keeps a stable one-time snapshot across pages when a same-millisecond event is inserted", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
     for (let index = 0; index < 3; index += 1) {
       repository.insertSuccess(deletedAudit(OCCURRED_AT, index));
     }
@@ -400,7 +438,7 @@ describe("SqliteAuditRepository", () => {
 
   it("rejects a cursor whose continuation boundary was modified by the caller", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
     repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
     repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
     const first = repository.startSnapshot(
@@ -426,7 +464,7 @@ describe("SqliteAuditRepository", () => {
 
   it("continues a persisted snapshot from a separate SQLite connection", () => {
     const { database, directory } = createDatabase();
-    const firstRepository = new SqliteAuditRepository(database);
+    const firstRepository = createAuditRepository(database);
     firstRepository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
     firstRepository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
     const first = firstRepository.startSnapshot(
@@ -439,9 +477,11 @@ describe("SqliteAuditRepository", () => {
       migrationsDirectory,
     });
     databases.push({ database: secondDatabase, directory });
-    const continuation = new SqliteAuditRepository(
-      secondDatabase,
-    ).continueSnapshot(decodeCursor(first.nextCursor!), 1, OCCURRED_AT + 2);
+    const continuation = createAuditRepository(secondDatabase).continueSnapshot(
+      decodeCursor(first.nextCursor!),
+      1,
+      OCCURRED_AT + 2,
+    );
 
     expect(continuation).toMatchObject({
       kind: "page",
@@ -451,7 +491,7 @@ describe("SqliteAuditRepository", () => {
 
   it("deletes the exact cutoff boundary and never creates an Audit cleanup event", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
     repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 1));
     repository.insertSuccess(deletedAudit(OCCURRED_AT, 2));
     repository.insertSuccess(deletedAudit(OCCURRED_AT + 1, 3));
@@ -471,7 +511,7 @@ describe("SqliteAuditRepository", () => {
 
   it("returns an empty terminal page without leaving a lease", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
 
     expect(
       repository.startSnapshot(
@@ -495,7 +535,7 @@ describe("SqliteAuditRepository", () => {
 
   it("applies every persisted first-page filter", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
     repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
     repository.insertAttempt({
       ...identity(),
@@ -572,7 +612,7 @@ describe("SqliteAuditRepository", () => {
 
   it("blocks first pages while cleanup is pending and reports the longest active lease", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
     repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
     repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
     repository.startSnapshot(
@@ -609,7 +649,7 @@ describe("SqliteAuditRepository", () => {
 
   it("expires both persisted and unknown continuation leases without returning data", () => {
     const { database } = createDatabase();
-    const repository = new SqliteAuditRepository(database);
+    const repository = createAuditRepository(database);
     repository.insertSuccess(deletedAudit(OCCURRED_AT, 1));
     repository.insertSuccess(deletedAudit(OCCURRED_AT - 1, 2));
     const first = repository.startSnapshot(
@@ -648,6 +688,28 @@ function createDatabase(): { database: Database.Database; directory: string } {
   const entry = { database, directory };
   databases.push(entry);
   return entry;
+}
+
+function createAuditRepository(
+  database: Database.Database,
+  metrics: MetricsObserver = NOOP_METRICS,
+): SqliteAuditRepository {
+  return new SqliteAuditRepository(
+    database,
+    metrics,
+    NOOP_AUDIT_WRITE_OBSERVER,
+  );
+}
+
+function createSiteRepository(
+  database: Database.Database,
+  metrics: MetricsObserver = NOOP_METRICS,
+): SqliteSiteRepository {
+  return new SqliteSiteRepository(
+    database,
+    metrics,
+    createAuditRepository(database, metrics),
+  );
 }
 
 function identity() {

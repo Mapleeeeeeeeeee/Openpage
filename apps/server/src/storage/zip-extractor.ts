@@ -37,6 +37,7 @@ async function writeEntry(
   maxFileBytes: number,
   maxExtractedBytes: number,
   remainingTotalBytes: number,
+  onBytesWritten: (deltaBytes: number) => void,
 ): Promise<number> {
   let writtenBytes = 0;
   const byteCounter = new Transform({
@@ -62,6 +63,7 @@ async function writeEntry(
         );
         return;
       }
+      onBytesWritten(chunk.length);
       callback(null, chunk);
     },
   });
@@ -84,6 +86,7 @@ export async function extractZip(
   archivePath: string,
   contentDirectory: string,
   policy: UploadPolicy,
+  onBytesWritten: (deltaBytes: number) => void,
 ): Promise<ExtractedArtifact> {
   let zipFile;
   try {
@@ -149,6 +152,7 @@ export async function extractZip(
         policy.maxFileBytes,
         policy.maxExtractedBytes,
         policy.maxExtractedBytes - totalBytes,
+        onBytesWritten,
       );
       totalBytes += actualBytes;
       fileCount += 1;

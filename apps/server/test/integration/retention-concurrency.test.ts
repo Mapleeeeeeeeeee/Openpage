@@ -16,6 +16,10 @@ import {
 import type { IdGenerator, ServiceClock } from "../../src/domain/models.js";
 import { openDatabase } from "../../src/repositories/database.js";
 import { SqliteSiteRepository } from "../../src/repositories/site-repository.js";
+import {
+  NOOP_AUDIT_WRITE_OBSERVER,
+  SqliteAuditRepository,
+} from "../../src/repositories/audit-repository.js";
 import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
 import { NOOP_METRICS } from "../../src/observability/metrics.js";
 import { createRequestObserver } from "../../src/observability/request-observer.js";
@@ -570,7 +574,15 @@ async function createHarness(): Promise<Harness> {
     migrationsDirectory,
     migrationClock: () => new Date(initialActivityAt),
   });
-  const repository = new SqliteSiteRepository(database);
+  const repository = new SqliteSiteRepository(
+    database,
+    NOOP_METRICS,
+    new SqliteAuditRepository(
+      database,
+      NOOP_METRICS,
+      NOOP_AUDIT_WRITE_OBSERVER,
+    ),
+  );
   const storage = new ObservedArtifactStorage(
     new FilesystemArtifactStorage({ dataDirectory: directory }),
     NOOP_METRICS,

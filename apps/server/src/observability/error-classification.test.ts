@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { classifyOperationalError } from "./error-classification.js";
+import { ExpireDueSitesError } from "../repositories/site-repository.js";
 
 describe("operational error classification", () => {
   it("classifies cleanup-pending Audit queries as expected retryable information", () => {
@@ -104,4 +105,46 @@ describe("operational error classification", () => {
       });
     },
   );
+
+  it("classifies SQLite busy through an expiration wrapper cause", () => {
+    const sqliteBusy = Object.assign(new Error("private"), {
+      code: "SQLITE_BUSY",
+    });
+
+    expect(
+      classifyOperationalError({
+        statusCode: 500,
+        errorCode: "INTERNAL_ERROR",
+        error: new ExpireDueSitesError([], sqliteBusy),
+      }),
+    ).toEqual({
+      level: "warn",
+      component: "database",
+      diagnostic: "SQLITE_BUSY",
+      retryable: true,
+    });
+  });
+
+  it("classifies a timeout through a wrapper with an unrelated code", () => {
+    const timeout = Object.assign(new Error("private"), {
+      code: "ETIMEDOUT",
+    });
+    const wrapper = Object.assign(new Error("wrapper", { cause: timeout }), {
+      code: "WRAPPER_FAILURE",
+    });
+
+    expect(
+      classifyOperationalError({
+        statusCode: 500,
+        errorCode: "INTERNAL_ERROR",
+        error: wrapper,
+        component: "storage",
+      }),
+    ).toEqual({
+      level: "warn",
+      component: "storage",
+      diagnostic: "UNEXPECTED_FAILURE",
+      retryable: true,
+    });
+  });
 });

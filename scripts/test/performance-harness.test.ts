@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   lstat,
@@ -141,11 +142,29 @@ test(
           },
         ],
       };
-      const reducedResults = await runProfileWorkloads(harness, reducedProfile);
+      const workloadPids: number[] = [];
+      const reducedResults = await runProfileWorkloads(
+        harness,
+        reducedProfile,
+        {
+          workloadStarted() {
+            if (harness.child.pid === undefined)
+              throw new Error("Fresh workload child has no pid");
+            workloadPids.push(harness.child.pid);
+          },
+        },
+      );
       assert.deepEqual(
         reducedResults.map(({ id }) => id),
         ["quick.retention.100", "quick.read.c1"],
       );
+      assert.equal(new Set(workloadPids).size, workloadPids.length);
+      for (const workload of reducedResults) {
+        assert.ok(
+          workload.metrics.processes.server.peakRssBytes >=
+            workload.metrics.processes.server.nativePeakRssBytes,
+        );
+      }
       const retentionResult = reducedResults[0]!;
       assert.deepEqual(retentionResult.metrics.peakRssBytes, {
         available: true,
@@ -153,19 +172,12 @@ test(
       });
       assert.deepEqual(retentionResult.metrics.tempDiskPeakBytes, {
         available: true,
-        value: retentionResult.metrics.diskBytes.peak.total,
+        value: retentionResult.metrics.diskBytes.peak.temporary,
       });
       assert.deepEqual(retentionResult.metrics.mutationWaitP95Ms, {
         available: true,
         value: 1,
       });
-      const sentinelAfter = await fetch(document.data.site.artifactUrl);
-      assert.equal(sentinelAfter.status, 200);
-      let sentinelBytes = 0;
-      for await (const chunk of sentinelAfter.body ?? [])
-        sentinelBytes += chunk.byteLength;
-      assert.equal(sentinelBytes, 1_048_576);
-
       assert.throws(
         () =>
           assertNoFdLeak(
@@ -581,6 +593,51 @@ test("native max RSS is normalized to bytes while workload sampling may decrease
   assert.ok(laterWorkload.value() < firstWorkload.value());
   assert.ok(runWideNativePeak > laterWorkload.value());
 });
+
+test("fresh workload children capture a short native RSS spike and allow the next peak to decrease", async () => {
+  const first = await runFreshRssSpike(64 * 1_048_576);
+  const second = await runFreshRssSpike(1 * 1_048_576);
+  assert.ok(first.nativePeakRssBytes > first.sampledPeakRssBytes);
+  assert.equal(first.attributablePeakRssBytes, first.nativePeakRssBytes);
+  assert.ok(second.attributablePeakRssBytes < first.attributablePeakRssBytes);
+});
+
+async function runFreshRssSpike(spikeBytes: number): Promise<{
+  sampledPeakRssBytes: number;
+  nativePeakRssBytes: number;
+  attributablePeakRssBytes: number;
+  finalCurrentRssBytes: number;
+}> {
+  const child = fork(
+    path.join(workspaceRoot, "scripts/test/performance-rss-spike-child.ts"),
+    [],
+    {
+      cwd: workspaceRoot,
+      env: {
+        ...process.env,
+        PERF_TEST_RSS_SPIKE_BYTES: String(spikeBytes),
+      },
+      execArgv: ["--experimental-strip-types", "--expose-gc"],
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    },
+  );
+  return await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code !== 0) reject(new Error(`RSS spike child failed (${code})`));
+    });
+    child.once("message", (message: unknown) => {
+      resolve(
+        message as {
+          sampledPeakRssBytes: number;
+          nativePeakRssBytes: number;
+          attributablePeakRssBytes: number;
+          finalCurrentRssBytes: number;
+        },
+      );
+    });
+  });
+}
 
 async function waitForCondition(
   condition: () => boolean,

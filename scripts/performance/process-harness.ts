@@ -27,6 +27,8 @@ export type ChildTelemetry = {
   cpuSystemMicroseconds: number;
   rssBytes: number;
   runPeakRssBytes: number;
+  storageTemporaryCurrentBytes: number;
+  storageTemporaryPeakBytes: number;
   heapUsedBytes: number;
   eventLoopDelayMeanMs: number;
   eventLoopDelayP50Ms: number;
@@ -41,7 +43,10 @@ export type RetentionSweepTelemetry = {
   cpuSystemSeconds: number;
   rssBytes: number;
   peakRssBytes: number;
+  nativePeakRssBytes: number;
   heapUsedBytes: number;
+  storageTemporaryCurrentBytes: number;
+  storageTemporaryPeakBytes: number;
   eventLoopDelayMeanMs: number;
   eventLoopDelayP50Ms: number;
   eventLoopDelayP95Ms: number;
@@ -197,10 +202,10 @@ export class PerformanceProcessHarness {
   readonly workspaceRoot: string;
   readonly tempRoot: string;
   readonly dataDirectory: string;
-  readonly managementUrl: string;
-  readonly artifactUrl: string;
-  readonly metricsUrl: string;
-  readonly child: ChildProcess;
+  managementUrl: string;
+  artifactUrl: string;
+  metricsUrl: string;
+  child: ChildProcess;
   readonly installedCli: InstalledCli;
   readonly #rootIdentity: PerformanceRootIdentity;
   readonly #adapters: PerformanceHarnessAdapters;
@@ -218,6 +223,8 @@ export class PerformanceProcessHarness {
   #terminationPromises = new Map<ChildProcess, Promise<void>>();
   #sampleCleanupErrors: unknown[] = [];
   #closed = false;
+  #serverTransition: Promise<void> | null = null;
+  #currentServerClosedGracefully = false;
   #closePromise: Promise<HarnessCleanup> | null = null;
   #ownedPaths = new Set<string>();
 
@@ -251,10 +258,12 @@ export class PerformanceProcessHarness {
     for (const name of ["packs", "installed-cli", "npm-cache", "npmrc"]) {
       this.#ownedPaths.add(path.join(input.tempRoot, name));
     }
-    input.child.on("message", (message: ChildMessage) =>
-      this.#onMessage(message),
-    );
-    input.child.once("exit", () => {
+    this.#bindChild(input.child);
+  }
+
+  #bindChild(child: ChildProcess): void {
+    child.on("message", (message: ChildMessage) => this.#onMessage(message));
+    child.once("exit", () => {
       for (const pending of this.#pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(
@@ -291,16 +300,7 @@ export class PerformanceProcessHarness {
     const dataDirectory = path.join(tempRoot, "data");
     await mkdir(dataDirectory, { recursive: true });
     const installedCli = await installPackedCli(workspaceRoot, tempRoot);
-    const childPath = path.join(
-      workspaceRoot,
-      "scripts/performance/benchmark-child.ts",
-    );
-    const child = fork(childPath, [], {
-      cwd: workspaceRoot,
-      env: { ...process.env, PERF_DATA_DIR: dataDirectory },
-      execArgv: ["--experimental-strip-types"],
-      stdio: ["ignore", "ignore", "inherit", "ipc"],
-    });
+    const child = spawnBenchmarkChild(workspaceRoot, dataDirectory);
     try {
       const ready = await waitForReady(child, 30_000);
       return new PerformanceProcessHarness({
@@ -316,6 +316,45 @@ export class PerformanceProcessHarness {
     } catch (error: unknown) {
       await terminateAndReap(child);
       await rm(tempRoot, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  public async restartServer(preserveData: boolean): Promise<void> {
+    if (this.#serverTransition !== null)
+      throw new Error("Benchmark server transition is already active");
+    const transition = this.#restartServer(preserveData).finally(() => {
+      if (this.#serverTransition === transition) this.#serverTransition = null;
+    });
+    this.#serverTransition = transition;
+    await transition;
+  }
+
+  async #restartServer(preserveData: boolean): Promise<void> {
+    if (this.#closed) throw new Error("Performance harness is closing");
+    if (this.#pending.size !== 0)
+      throw new Error("Cannot restart benchmark server with pending IPC");
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      await this.#request("shutdown", {}, 10_000);
+      this.#currentServerClosedGracefully = true;
+      await this.#terminate(this.child);
+    }
+    if (this.#closed) throw new Error("Performance harness is closing");
+    if (!preserveData) {
+      await rm(this.dataDirectory, { recursive: true, force: true });
+      await mkdir(this.dataDirectory, { recursive: true });
+    }
+    const child = spawnBenchmarkChild(this.workspaceRoot, this.dataDirectory);
+    try {
+      const ready = await waitForReady(child, 30_000);
+      this.child = child;
+      this.#currentServerClosedGracefully = false;
+      this.managementUrl = ready.managementUrl;
+      this.artifactUrl = ready.artifactUrl;
+      this.metricsUrl = ready.metricsUrl;
+      this.#bindChild(child);
+    } catch (error: unknown) {
+      await this.#terminate(child);
       throw error;
     }
   }
@@ -340,36 +379,6 @@ export class PerformanceProcessHarness {
     const termination = terminateAndReap(child);
     this.#terminationPromises.set(child, termination);
     return termination;
-  }
-
-  public async runRetentionSweep(
-    siteCount: number,
-  ): Promise<RetentionSweepTelemetry> {
-    const result = (await this.#request("runRetentionSweep", {
-      siteCount,
-    })) as Partial<RetentionSweepTelemetry>;
-    for (const key of [
-      "durationMs",
-      "cpuUserSeconds",
-      "cpuSystemSeconds",
-      "rssBytes",
-      "heapUsedBytes",
-      "eventLoopDelayMeanMs",
-      "eventLoopDelayP50Ms",
-      "eventLoopDelayP95Ms",
-      "eventLoopDelayP99Ms",
-      "expiredSites",
-      "purgedSites",
-    ] as const) {
-      if (
-        typeof result[key] !== "number" ||
-        !Number.isFinite(result[key]) ||
-        result[key] < 0
-      ) {
-        throw new Error(`Retention child returned an invalid ${key}`);
-      }
-    }
-    return result as RetentionSweepTelemetry;
   }
 
   public async createRetentionTemplate(input: {
@@ -490,6 +499,8 @@ export class PerformanceProcessHarness {
       >(child, "runRetentionSweep", { siteCount: input.siteCount }, 120_000);
       await sampler.stop();
       sampler = null;
+      const diskPeak = await diskObserver.stop();
+      diskObserver = null;
       const [resourceAfter, diskAfter] = await Promise.all([
         readProcessResources(child.pid),
         diskSnapshotFor(sampleDirectory),
@@ -500,14 +511,13 @@ export class PerformanceProcessHarness {
         peakRssBytes,
         result.runPeakRssBytes,
       );
-      const diskPeak = await diskObserver.stop();
-      diskObserver = null;
       await requestChild(child, "shutdown", {}, 10_000).catch(() => undefined);
       await this.#terminate(child);
       const { runPeakRssBytes: _runPeakRssBytes, ...telemetry } = result;
       return {
         ...telemetry,
         peakRssBytes,
+        nativePeakRssBytes: result.runPeakRssBytes,
         fdBefore: resourceBefore.openFileDescriptors,
         fdPeak: maxAvailability(
           resourceBefore.openFileDescriptors,
@@ -678,6 +688,7 @@ export class PerformanceProcessHarness {
   async #close(): Promise<HarnessCleanup> {
     this.#closed = true;
     const errors: unknown[] = [];
+    await this.#serverTransition?.catch(() => undefined);
     await collectCleanupErrors(
       [...this.#sampleChildren].map((child) => this.#terminate(child)),
       errors,
@@ -690,11 +701,12 @@ export class PerformanceProcessHarness {
       }),
       errors,
     );
-    let graceful = false;
+    let graceful = this.#currentServerClosedGracefully;
     if (this.child.exitCode === null && this.child.signalCode === null) {
       try {
         await this.#request("shutdown", {}, 10_000);
         graceful = true;
+        this.#currentServerClosedGracefully = true;
       } catch {
         graceful = false;
       }
@@ -827,6 +839,22 @@ async function waitForReady(
     child.on("message", onMessage);
     child.once("exit", onExit);
   });
+}
+
+function spawnBenchmarkChild(
+  workspaceRoot: string,
+  dataDirectory: string,
+): ChildProcess {
+  return fork(
+    path.join(workspaceRoot, "scripts/performance/benchmark-child.ts"),
+    [],
+    {
+      cwd: workspaceRoot,
+      env: { ...process.env, PERF_DATA_DIR: dataDirectory },
+      execArgv: ["--experimental-strip-types"],
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    },
+  );
 }
 
 async function waitForTemplate(
