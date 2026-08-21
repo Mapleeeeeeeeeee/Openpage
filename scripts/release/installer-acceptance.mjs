@@ -336,6 +336,17 @@ function withTimeout(promise, milliseconds, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+const SAFE_ABA_REFUSALS = [
+  /owned directory retirement source changed concurrently; refusing rename/u,
+  /installer lock retirement ownership mismatch:/u,
+  /installer control retirement transactions are not empty:/u,
+];
+
+function assertSafeAbaRefusal(stderr) {
+  const matches = SAFE_ABA_REFUSALS.filter((pattern) => pattern.test(stderr));
+  assert.equal(matches.length, 1, `unexpected ABA refusal diagnostic: ${stderr}`);
+}
+
 async function invokeInteractive(args, answers, environment) {
   const quote = (value) => `'${value.replaceAll("'", `'"'"'`)}'`;
   const installerCommand = ["/bin/sh", installer, ...args];
@@ -388,6 +399,7 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
     process.exit(Number(process.env.OPENPAGE_RUNTIME_EXIT_CODE));
   }
   const originalRename = fs.renameSync;
+  const originalLstat = fs.lstatSync;
   const originalOpen = fs.openSync;
   const originalClose = fs.closeSync;
   const originalFsync = fs.fsyncSync;
@@ -396,6 +408,8 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
   const originalWriteFile = fs.writeFileSync;
   const descriptors = new Map();
   let writeFaultTriggered = false;
+  let pausedRetirement = null;
+  let pauseResumed = false;
   const pauseAt = (stage, kind) => {
     if (process.env.OPENPAGE_PAUSE_STAGE !== stage || (process.env.OPENPAGE_PAUSE_KIND && process.env.OPENPAGE_PAUSE_KIND !== kind)) return;
     const readyFd = Number(process.env.OPENPAGE_PAUSE_READY_FD);
@@ -404,6 +418,7 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
     fs.writeSync(readyFd, stage + "\\n");
     const resume = Buffer.alloc(1);
     if (fs.readSync(resumeFd, resume, 0, 1, null) !== 1) throw new Error("pause IPC closed before resume");
+    pauseResumed = true;
   };
   const writeFault = (stage, target) => {
     if (writeFaultTriggered || process.env.OPENPAGE_WRITE_FAULT_STAGE !== stage || !String(target).includes(process.env.OPENPAGE_WRITE_FAULT_MATCH || "__OPENPAGE_NO_WRITE_FAULT__")) return;
@@ -419,6 +434,19 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
     descriptors.set(descriptor, String(target));
     writeFault("open", target);
     return descriptor;
+  };
+  fs.lstatSync = function (target) {
+    const stat = originalLstat.apply(this, arguments);
+    const mode = process.env.OPENPAGE_ABA_IDENTITY_MODE;
+    if (!pauseResumed || !pausedRetirement || String(target) !== pausedRetirement.source || !["force-match", "force-mismatch"].includes(mode)) return stat;
+    const device = Number(pausedRetirement.identity.device);
+    const inode = mode === "force-match" ? Number(pausedRetirement.identity.inode) : Number(pausedRetirement.identity.inode) + 1;
+    return new Proxy(stat, { get(subject, property) {
+      if (property === "dev") return device;
+      if (property === "ino") return inode;
+      const value = Reflect.get(subject, property);
+      return typeof value === "function" ? value.bind(subject) : value;
+    } });
   };
   fs.writeFileSync = function (target) {
     const result = originalWriteFile.apply(this, arguments);
@@ -475,7 +503,11 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
       if ((retirement.state === "prepared" && process.env.OPENPAGE_KILL_RETIRE_STEP === "record-prepared") ||
           (retirement.state === "renamed" && process.env.OPENPAGE_KILL_RETIRE_STEP === "record-renamed")) killAfterRename = true;
     }
-    if (/\.(?:lock|openpage-installer)-retirement-[0-9a-f]{16}\.json$/.test(destinationText)) ownedRecordKind = JSON.parse(fs.readFileSync(source, "utf8")).kind;
+    if (/\.(?:lock|openpage-installer)-retirement-[0-9a-f]{16}\.json$/.test(destinationText)) {
+      const retirement = JSON.parse(fs.readFileSync(source, "utf8"));
+      ownedRecordKind = retirement.kind;
+      if (process.env.OPENPAGE_PAUSE_STAGE === "owned-record-written") pausedRetirement = retirement;
+    }
     if (destinationText.includes("/.retired-") && process.env.OPENPAGE_KILL_RETIRE_STEP === "tombstone-renamed") killAfterRename = true;
     const ownedRenameKind = destinationText.includes("/.lock-retired-") ? "lock" : destinationText.includes("/.openpage-installer-retired-") ? "control" : null;
     if (ownedRenameKind === process.env.OPENPAGE_OWNED_RETIRE_KIND && process.env.OPENPAGE_OWNED_RETIRE_STEP === "renamed") killAfterRename = true;
@@ -2111,6 +2143,19 @@ test("normal locks, stale locks, and empty control roots recover from owned reti
   }
 });
 
+test("ABA refusal oracle accepts only the explicit concurrency diagnostics", () => {
+  for (const diagnostic of [
+    "Openpage installer: owned directory retirement source changed concurrently; refusing rename\n",
+    "Openpage installer: installer lock retirement ownership mismatch: /owned/lock\n",
+    "Openpage installer: installer control retirement transactions are not empty: /owned/control\n",
+  ]) assert.doesNotThrow(() => assertSafeAbaRefusal(diagnostic));
+  for (const diagnostic of [
+    "Openpage installer: unexpected failure\n",
+    "Openpage installer: installer lock retirement source is unsafe\n",
+    "",
+  ]) assert.throws(() => assertSafeAbaRefusal(diagnostic), /unexpected ABA refusal diagnostic/u);
+});
+
 test("a paused prepared retirement cannot rename or delete another actor's recreated formal directory", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-retirement-aba-"));
   temporaryDirectories.push(root);
@@ -2122,8 +2167,16 @@ test("a paused prepared retirement cannot rename or delete another actor's recre
   t.after(async () => {
     await Promise.allSettled([...actors].map((actor) => actor.terminate()));
   });
-  for (const kind of ["lock", "control"]) {
-    const scenario = path.join(root, kind);
+  const cases = [
+    { name: "natural-lock", kind: "lock", identityMode: undefined, expected: undefined },
+    { name: "natural-control", kind: "control", identityMode: undefined, expected: undefined },
+    { name: "forced-source-identity", kind: "lock", identityMode: "force-mismatch", expected: /owned directory retirement source changed concurrently; refusing rename/u },
+    { name: "forced-lock-marker", kind: "lock", identityMode: "force-match", expected: /installer lock retirement ownership mismatch:/u },
+    { name: "forced-control-contents", kind: "control", identityMode: "force-match", expected: /installer control retirement transactions are not empty:/u },
+  ];
+  for (const scenarioCase of cases) {
+    const { kind } = scenarioCase;
+    const scenario = path.join(root, scenarioCase.name);
     const prefix = path.join(scenario, "prefix");
     const environment = { HOME: path.join(scenario, "home"), PATH: commandPath };
     await mkdir(environment.HOME, { recursive: true });
@@ -2141,6 +2194,7 @@ test("a paused prepared retirement cannot rename or delete another actor's recre
           NODE_OPTIONS: `--require=${injector}`,
           OPENPAGE_PAUSE_STAGE: "owned-record-written",
           OPENPAGE_PAUSE_KIND: kind,
+          ...(scenarioCase.identityMode ? { OPENPAGE_ABA_IDENTITY_MODE: scenarioCase.identityMode } : {}),
         },
       );
       actors.add(actorA);
@@ -2177,7 +2231,8 @@ test("a paused prepared retirement cannot rename or delete another actor's recre
       actorA.resume();
       const aResult = await withTimeout(actorA.result, 10_000, "actor A did not fail after resume");
       assert.notEqual(aResult.status, 0);
-      assert.match(aResult.stderr, /retirement source changed concurrently; refusing rename/u);
+      assertSafeAbaRefusal(aResult.stderr);
+      if (scenarioCase.expected) assert.match(aResult.stderr, scenarioCase.expected);
       assert.deepEqual(await readFile(protectedMarker), before);
       actorB.resume();
       const bResult = await withTimeout(actorB.result, 20_000, "actor B did not finish after resume");
