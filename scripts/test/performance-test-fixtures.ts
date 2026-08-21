@@ -1,13 +1,214 @@
-import { comparePerformance } from "../performance/comparator.ts";
-import type { PerformanceProfile } from "../performance/profiles.ts";
 import {
   calculateFingerprint,
+  type ComparisonDirection,
+  type ComparisonMetric,
+  type ComparisonUnit,
   type PerformanceResultV1,
   type WorkloadResult,
 } from "../performance/schema.ts";
 
+type TestPerformanceProfile = {
+  name: "quick" | "full";
+  version: 1;
+  identity: "quick-v1" | "full-v1";
+  overridden: false;
+  commandTimeoutMs: number;
+  workloads: readonly TestWorkloadDefinition[];
+};
+
+type TestWorkloadDefinition = {
+  id: WorkloadResult["id"];
+  kind: WorkloadResult["kind"];
+  parameters: WorkloadResult["parameters"];
+  warmup:
+    | { kind: "samples"; value: number }
+    | { kind: "duration"; milliseconds: 5_000 };
+  requiredSamples: number;
+};
+
+// This is a deliberately hand-maintained oracle copied from the approved PM/arch v1
+// contract. Do not derive it from profiles.ts: profile drift must make tests fail.
+export const TEST_QUICK_PROFILE: TestPerformanceProfile = {
+  name: "quick",
+  version: 1,
+  identity: "quick-v1",
+  overridden: false,
+  commandTimeoutMs: 1_200_000,
+  workloads: [
+    deploy("quick.deploy.html-1m.c1", "html", 1_048_576, 1_048_576, 1, 1, 1, 5),
+    deploy("quick.deploy.html-1m.c2", "html", 1_048_576, 1_048_576, 1, 2, 1, 5),
+    deploy("quick.deploy.html-1m.c4", "html", 1_048_576, 1_048_576, 1, 4, 1, 5),
+    read("quick.read.c1", 1, null, { kind: "samples", value: 20 }, 200),
+    read("quick.read.c10", 10, null, { kind: "samples", value: 20 }, 200),
+    read("quick.read.c50", 50, null, { kind: "samples", value: 20 }, 200),
+    retention("quick.retention.100", 100, 3),
+    retention("quick.retention.1000", 1_000, 3),
+  ],
+};
+
+export const TEST_FULL_PROFILE: TestPerformanceProfile = {
+  name: "full",
+  version: 1,
+  identity: "full-v1",
+  overridden: false,
+  commandTimeoutMs: 7_200_000,
+  workloads: [
+    deploy("full.deploy.html-1m.c1", "html", 1_048_576, 1_048_576, 1, 1, 2, 20),
+    deploy("full.deploy.html-1m.c2", "html", 1_048_576, 1_048_576, 1, 2, 2, 20),
+    deploy("full.deploy.html-1m.c4", "html", 1_048_576, 1_048_576, 1, 4, 2, 20),
+    deploy(
+      "full.deploy.html-25m.c1",
+      "html",
+      26_214_400,
+      26_214_400,
+      1,
+      1,
+      2,
+      20,
+    ),
+    deploy(
+      "full.deploy.zip-25m-expanded-100m.c1",
+      "zip",
+      26_214_400,
+      104_857_600,
+      100,
+      1,
+      2,
+      20,
+    ),
+    deploy("full.deploy.dir-10.c1", "directory", 10_240, 10_240, 10, 1, 2, 20),
+    deploy(
+      "full.deploy.dir-100.c1",
+      "directory",
+      102_400,
+      102_400,
+      100,
+      1,
+      2,
+      20,
+    ),
+    deploy(
+      "full.deploy.dir-100.c2",
+      "directory",
+      102_400,
+      102_400,
+      100,
+      2,
+      2,
+      20,
+    ),
+    deploy(
+      "full.deploy.dir-100.c4",
+      "directory",
+      102_400,
+      102_400,
+      100,
+      4,
+      2,
+      20,
+    ),
+    deploy(
+      "full.deploy.dir-1000.c1",
+      "directory",
+      1_024_000,
+      1_024_000,
+      1_000,
+      1,
+      2,
+      20,
+    ),
+    read(
+      "full.read.c1",
+      1,
+      30,
+      { kind: "duration", milliseconds: 5_000 },
+      1_000,
+    ),
+    read(
+      "full.read.c10",
+      10,
+      30,
+      { kind: "duration", milliseconds: 5_000 },
+      1_000,
+    ),
+    read(
+      "full.read.c50",
+      50,
+      30,
+      { kind: "duration", milliseconds: 5_000 },
+      1_000,
+    ),
+    retention("full.retention.100", 100, 5),
+    retention("full.retention.1000", 1_000, 5),
+    retention("full.retention.10000", 10_000, 5),
+    {
+      id: "full.soak.c50",
+      kind: "read-soak",
+      parameters: {
+        artifactBytes: 1_048_576,
+        concurrency: 50,
+        getPerBatch: 9,
+        headPerBatch: 1,
+        measuredSeconds: 300,
+      },
+      warmup: { kind: "duration", milliseconds: 5_000 },
+      requiredSamples: 1_000,
+    },
+  ],
+};
+
+export const TEST_COMPARISON_DEFINITIONS: ReadonlyArray<{
+  metric: ComparisonMetric;
+  unit: ComparisonUnit;
+  direction: ComparisonDirection;
+  floor: number;
+}> = [
+  {
+    metric: "latency_p95",
+    unit: "milliseconds",
+    direction: "increase_is_regression",
+    floor: 1,
+  },
+  {
+    metric: "cpu_per_operation",
+    unit: "seconds_per_operation",
+    direction: "increase_is_regression",
+    floor: 0.0001,
+  },
+  {
+    metric: "throughput",
+    unit: "requests_per_second",
+    direction: "decrease_is_regression",
+    floor: 0.01,
+  },
+  {
+    metric: "throughput_mib",
+    unit: "mibibytes_per_second",
+    direction: "decrease_is_regression",
+    floor: 0.01,
+  },
+  {
+    metric: "peak_rss",
+    unit: "bytes",
+    direction: "increase_is_regression",
+    floor: 1_048_576,
+  },
+  {
+    metric: "event_loop_p95",
+    unit: "milliseconds",
+    direction: "increase_is_regression",
+    floor: 1,
+  },
+  {
+    metric: "queue_wait_p95",
+    unit: "milliseconds",
+    direction: "increase_is_regression",
+    floor: 1,
+  },
+];
+
 export function completeResult(
-  profile: PerformanceProfile,
+  profile: TestPerformanceProfile,
 ): PerformanceResultV1 {
   const identity = {
     platform: "test",
@@ -86,13 +287,113 @@ export function completeResult(
       tempRootRemoved: true,
       residueBytes: 0,
     },
-    comparisons: comparePerformance(
-      workloads,
-      environment,
-      resultProfile,
-      null,
+    comparisons: workloads.flatMap((workload) =>
+      TEST_COMPARISON_DEFINITIONS.map((definition) => ({
+        workloadId: workload.id,
+        metric: definition.metric,
+        unit: definition.unit,
+        direction: definition.direction,
+        status: "incomparable" as const,
+        baseline: null,
+        current: testMetricValue(workload, definition.metric),
+        changePercent: null,
+        reason: "no_baseline" as const,
+      })),
     ),
     failure: null,
+  };
+}
+
+function testMetricValue(
+  workload: WorkloadResult,
+  metric: ComparisonMetric,
+): number | null {
+  switch (metric) {
+    case "latency_p95":
+      return workload.metrics.latencyMs.p95;
+    case "cpu_per_operation":
+      return available(workload.metrics.cpuSecondsPerOperation);
+    case "throughput":
+      return workload.metrics.throughputPerSecond;
+    case "throughput_mib":
+      return available(workload.metrics.throughputMiBPerSecond);
+    case "peak_rss":
+      return available(workload.metrics.peakRssBytes);
+    case "event_loop_p95":
+      return available(workload.metrics.eventLoopDelayP95Ms);
+    case "queue_wait_p95":
+      return available(workload.metrics.mutationWaitP95Ms);
+  }
+}
+
+function available(
+  value: { available: true; value: number } | { available: false },
+): number | null {
+  return value.available ? value.value : null;
+}
+
+function deploy(
+  id: WorkloadResult["id"],
+  kind: "html" | "zip" | "directory",
+  sourceBytes: 1_048_576 | 26_214_400 | 10_240 | 102_400 | 1_024_000,
+  expandedBytes:
+    1_048_576 | 26_214_400 | 104_857_600 | 10_240 | 102_400 | 1_024_000,
+  fileCount: 1 | 10 | 100 | 1_000,
+  concurrency: 1 | 2 | 4,
+  warmup: number,
+  requiredSamples: number,
+): TestWorkloadDefinition {
+  return {
+    id,
+    kind: "deploy",
+    parameters: {
+      artifact: { kind, sourceBytes, expandedBytes, fileCount },
+      concurrency,
+    } as WorkloadResult["parameters"],
+    warmup: { kind: "samples", value: warmup },
+    requiredSamples,
+  };
+}
+
+function read(
+  id: WorkloadResult["id"],
+  concurrency: 1 | 10 | 50,
+  measuredSeconds: 30 | null,
+  warmup: TestWorkloadDefinition["warmup"],
+  requiredSamples: number,
+): TestWorkloadDefinition {
+  return {
+    id,
+    kind: "artifact-read",
+    parameters: {
+      artifactBytes: 1_048_576,
+      concurrency,
+      getPerBatch: 9,
+      headPerBatch: 1,
+      measuredSeconds,
+    },
+    warmup,
+    requiredSamples,
+  };
+}
+
+function retention(
+  id: WorkloadResult["id"],
+  siteCount: 100 | 1_000 | 10_000,
+  requiredSamples: number,
+): TestWorkloadDefinition {
+  return {
+    id,
+    kind: "retention-sweep",
+    parameters: {
+      siteCount,
+      activeDueExpirePercent: 50,
+      expiredDuePurgePercent: 25,
+      activeNotDuePercent: 25,
+      cloneTemplatePerSample: true,
+    },
+    warmup: { kind: "samples", value: 1 },
+    requiredSamples,
   };
 }
 

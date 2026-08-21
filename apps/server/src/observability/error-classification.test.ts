@@ -20,89 +20,179 @@ describe("operational error classification", () => {
   });
 
   it.each([
-    [200, null, undefined, "info", false, null],
+    [
+      200,
+      null,
+      undefined,
+      undefined,
+      { level: "info", component: "http", retryable: false, diagnostic: null },
+    ],
     [
       400,
       "INVALID_INPUT",
       undefined,
-      "info",
-      false,
-      "EXPECTED_DOMAIN_REJECTION",
+      "publishing",
+      {
+        level: "info",
+        component: "publishing",
+        retryable: false,
+        diagnostic: "EXPECTED_DOMAIN_REJECTION",
+      },
     ],
     [
       404,
       "SITE_NOT_FOUND",
       undefined,
-      "info",
-      false,
-      "EXPECTED_DOMAIN_REJECTION",
+      undefined,
+      {
+        level: "info",
+        component: "http",
+        retryable: false,
+        diagnostic: "EXPECTED_DOMAIN_REJECTION",
+      },
     ],
     [
       409,
       "SITE_EXPIRED",
       undefined,
-      "info",
-      false,
-      "EXPECTED_DOMAIN_REJECTION",
+      undefined,
+      {
+        level: "info",
+        component: "http",
+        retryable: false,
+        diagnostic: "EXPECTED_DOMAIN_REJECTION",
+      },
     ],
     [
       413,
       "LIMIT_EXCEEDED",
       undefined,
-      "warn",
-      false,
-      "UPLOAD_POLICY_REJECTION",
+      "storage",
+      {
+        level: "warn",
+        component: "storage",
+        retryable: false,
+        diagnostic: "UPLOAD_POLICY_REJECTION",
+      },
     ],
     [
       422,
       "INVALID_ARTIFACT",
       undefined,
-      "warn",
-      false,
-      "UPLOAD_POLICY_REJECTION",
+      undefined,
+      {
+        level: "warn",
+        component: "http",
+        retryable: false,
+        diagnostic: "UPLOAD_POLICY_REJECTION",
+      },
     ],
-    [500, "INTERNAL_ERROR", undefined, "error", false, "UNEXPECTED_FAILURE"],
-    [503, "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE", undefined, "info", true, null],
-    [500, "INTERNAL_ERROR", "SQLITE_BUSY", "warn", true, "SQLITE_BUSY"],
-    [500, "INTERNAL_ERROR", "ETIMEDOUT", "warn", true, "UNEXPECTED_FAILURE"],
+    [
+      500,
+      "INTERNAL_ERROR",
+      undefined,
+      "publishing",
+      {
+        level: "error",
+        component: "publishing",
+        retryable: false,
+        diagnostic: "UNEXPECTED_FAILURE",
+      },
+    ],
+    [
+      503,
+      "AUDIT_QUERY_TEMPORARILY_UNAVAILABLE",
+      undefined,
+      "http",
+      { level: "info", component: "audit", retryable: true, diagnostic: null },
+    ],
+    [
+      500,
+      "INTERNAL_ERROR",
+      "SQLITE_BUSY",
+      "storage",
+      {
+        level: "warn",
+        component: "database",
+        retryable: true,
+        diagnostic: "SQLITE_BUSY",
+      },
+    ],
+    [
+      500,
+      "INTERNAL_ERROR",
+      "SQLITE_LOCKED",
+      "publishing",
+      {
+        level: "warn",
+        component: "database",
+        retryable: true,
+        diagnostic: "SQLITE_BUSY",
+      },
+    ],
+    [
+      500,
+      "INTERNAL_ERROR",
+      "ETIMEDOUT",
+      "storage",
+      {
+        level: "warn",
+        component: "storage",
+        retryable: true,
+        diagnostic: "UNEXPECTED_FAILURE",
+      },
+    ],
     [
       500,
       "INTERNAL_ERROR",
       "UND_ERR_CONNECT_TIMEOUT",
-      "warn",
-      true,
-      "UNEXPECTED_FAILURE",
+      "publishing",
+      {
+        level: "warn",
+        component: "publishing",
+        retryable: true,
+        diagnostic: "UNEXPECTED_FAILURE",
+      },
     ],
     [
       500,
       "INTERNAL_ERROR",
       "UND_ERR_HEADERS_TIMEOUT",
-      "warn",
-      true,
-      "UNEXPECTED_FAILURE",
+      undefined,
+      {
+        level: "warn",
+        component: "http",
+        retryable: true,
+        diagnostic: "UNEXPECTED_FAILURE",
+      },
     ],
     [
       500,
       "INTERNAL_ERROR",
       "UND_ERR_BODY_TIMEOUT",
-      "warn",
-      true,
-      "UNEXPECTED_FAILURE",
+      "storage",
+      {
+        level: "warn",
+        component: "storage",
+        retryable: true,
+        diagnostic: "UNEXPECTED_FAILURE",
+      },
     ],
   ] as const)(
     "classifies HTTP %i",
-    (statusCode, errorCode, systemCode, level, retryable, diagnostic) => {
+    (statusCode, errorCode, systemCode, component, expected) => {
       const error =
         systemCode === undefined
           ? null
           : Object.assign(new Error("private"), { code: systemCode });
       expect(
-        classifyOperationalError({ statusCode, errorCode, error }),
-      ).toMatchObject({
-        level,
-        retryable,
-        diagnostic,
-      });
+        classifyOperationalError({
+          statusCode,
+          errorCode,
+          error,
+          ...(component === undefined ? {} : { component }),
+        }),
+      ).toEqual(expected);
     },
   );
 

@@ -13,7 +13,7 @@ import {
 } from "../../src/controllers/site-controller.js";
 import { AsyncOperationContextStore } from "../../src/observability/operation-context.js";
 import { createRequestObserver } from "../../src/observability/request-observer.js";
-import { NOOP_METRICS } from "../../src/observability/metrics.js";
+import { ApplicationMetrics } from "../../src/observability/metrics.js";
 import { createStructuredLogger } from "../../src/observability/structured-logger.js";
 import { SqliteAuditRepository } from "../../src/repositories/audit-repository.js";
 import { openDatabase } from "../../src/repositories/database.js";
@@ -54,14 +54,15 @@ describe("Audit journeys", () => {
       appRoot: process.cwd(),
       dataDirectory,
     });
+    const metrics = new ApplicationMetrics();
     const auditRepository = new SqliteAuditRepository(
       database,
-      NOOP_METRICS,
+      metrics,
       writeObserver,
     );
     const repository = new SqliteSiteRepository(
       database,
-      NOOP_METRICS,
+      metrics,
       auditRepository,
     );
     const auditObserver = new AuditAttemptObserver(auditRepository);
@@ -83,7 +84,7 @@ describe("Audit journeys", () => {
       mutationCoordinator,
       operationContextStore: contextStore,
       auditAttemptObserver: auditObserver,
-      metrics: NOOP_METRICS,
+      metrics,
     });
     const retentionService = new SiteRetentionService({
       repository,
@@ -92,7 +93,7 @@ describe("Audit journeys", () => {
       mutationCoordinator,
       operationContextStore: contextStore,
       auditAttemptObserver: auditObserver,
-      metrics: NOOP_METRICS,
+      metrics,
     });
     const server = Fastify({
       logger: false,
@@ -300,6 +301,17 @@ describe("Audit journeys", () => {
           SELECT RAISE(ABORT, 'forced best-effort failure');
         END
       `);
+      const metricsBeforeAuditFailure = await metrics.registry.metrics();
+      expect(
+        metricValue(
+          metricsBeforeAuditFailure,
+          "page_audit_write_failures_total",
+          {
+            operation: "deployment.rolled_back",
+            outcome: "rejected",
+          },
+        ),
+      ).toBe(0);
       const responseWithAuditFailure = await fetch(
         `${origin}/api/sites/${systemSite.id}/rollback`,
         {
@@ -342,6 +354,17 @@ describe("Audit journeys", () => {
       expect(
         database.prepare("SELECT COUNT(*) AS count FROM audit_events").get(),
       ).toEqual({ count: 0 });
+      const metricsAfterAuditFailure = await metrics.registry.metrics();
+      expect(
+        metricValue(
+          metricsAfterAuditFailure,
+          "page_audit_write_failures_total",
+          {
+            operation: "deployment.rolled_back",
+            outcome: "rejected",
+          },
+        ),
+      ).toBe(1);
     } finally {
       await server.close();
       database.close();
@@ -349,3 +372,18 @@ describe("Audit journeys", () => {
     }
   });
 });
+
+function metricValue(
+  exposition: string,
+  name: string,
+  labels: Readonly<Record<string, string>>,
+): number {
+  const serializedLabels = Object.entries(labels)
+    .map(([key, value]) => `${key}="${value}"`)
+    .join(",");
+  const match = new RegExp(
+    `^${name}\\{${serializedLabels}\\} ([0-9]+(?:\\.[0-9]+)?)$`,
+    "mu",
+  ).exec(exposition);
+  return match === null ? 0 : Number(match[1]);
+}

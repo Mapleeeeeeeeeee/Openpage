@@ -29,6 +29,12 @@ import {
 } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
 import type { ServiceClock } from "../../src/domain/models.js";
+import { ApplicationMetrics } from "../../src/observability/metrics.js";
+import {
+  createStructuredLogger,
+  type OperationalEvent,
+} from "../../src/observability/structured-logger.js";
+import { ExpireDueSitesError } from "../../src/repositories/site-repository.js";
 import type { SchedulerTimer } from "../../src/services/retention-scheduler.js";
 
 type ZipEntry = {
@@ -449,6 +455,195 @@ describe("site retention lifecycle journeys", () => {
     ).toBe('{"version":2}');
   });
 
+  it("preserves the automatic expiration failure when its best-effort Audit write also fails", async () => {
+    const metrics = new ApplicationMetrics();
+    const logLines: string[] = [];
+    const harness = await startHarness({
+      metrics,
+      structuredLogger: createStructuredLogger({
+        stdout: { write: (line) => logLines.push(line) },
+        stderr: { write: (line) => logLines.push(line) },
+        clock: { now: () => new Date("2026-08-17T00:00:00.000Z") },
+      }),
+    });
+    const created = await createHtmlSite(
+      harness,
+      "retention-failure-causality",
+      "artifact-must-survive",
+    );
+    const due = await patchRetention(harness, created.id, {
+      mode: "finite",
+      days: 1,
+    });
+    harness.clock.set("2026-08-17T00:00:00.000Z");
+    harness.application.database.exec(`
+      CREATE TRIGGER force_expiration_mutation_failure
+      BEFORE UPDATE OF lifecycle_status ON site_retention
+      WHEN NEW.lifecycle_status = 'expired'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced product expiration failure');
+      END;
+      CREATE TRIGGER force_expiration_audit_failure
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action = 'site.expired' AND NEW.outcome = 'failed'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced expiration Audit failure');
+      END;
+    `);
+
+    let sweepError: unknown;
+    try {
+      await harness.application.retentionService.sweep();
+    } catch (error: unknown) {
+      sweepError = error;
+    }
+    expect(sweepError).toBeInstanceOf(ExpireDueSitesError);
+    expect((sweepError as ExpireDueSitesError).originalError).toMatchObject({
+      message: "forced product expiration failure",
+    });
+    expect(String(sweepError)).not.toContain("forced expiration Audit failure");
+
+    const persisted = await getSite(harness, created.id);
+    expect(persisted.lifecycle).toEqual(due.lifecycle);
+    const artifactResponse = await fetch(
+      artifactRequestUrl(harness, created.artifactUrl),
+    );
+    expect(artifactResponse.status).toBe(200);
+    expect(await artifactResponse.text()).toBe(
+      "<!doctype html><p>artifact-must-survive</p>",
+    );
+    expect(
+      harness.application.database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM audit_events WHERE action = 'site.expired'",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
+    const exposition = await metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_retention_site_transitions_total{operation="expired",outcome="failed"} 1',
+    );
+    expect(exposition).toContain(
+      'page_audit_write_failures_total{operation="site.expired",outcome="failed"} 1',
+    );
+    const auditFailures = logLines
+      .map((line) => JSON.parse(line) as OperationalEvent)
+      .filter((event) => event.event === "audit.write.failed");
+    expect(auditFailures).toEqual([
+      expect.objectContaining({
+        component: "audit",
+        event: "audit.write.failed",
+        operation: "site.expired",
+        requestId: null,
+        outcome: "failed",
+        siteId: created.id,
+      }),
+    ]);
+  });
+
+  it("preserves the automatic purge failure when its best-effort Audit write also fails", async () => {
+    const metrics = new ApplicationMetrics();
+    const logLines: string[] = [];
+    const harness = await startHarness({
+      metrics,
+      structuredLogger: createStructuredLogger({
+        stdout: { write: (line) => logLines.push(line) },
+        stderr: { write: (line) => logLines.push(line) },
+        clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
+      }),
+    });
+    const created = await createHtmlSite(
+      harness,
+      "purge-failure-causality",
+      "purge-artifact-must-survive",
+    );
+    await patchRetention(harness, created.id, { mode: "finite", days: 1 });
+    harness.clock.set("2026-08-17T00:00:00.000Z");
+    await expect(harness.application.retentionService.sweep()).resolves.toEqual(
+      {
+        expiredSites: 1,
+        purgedSites: 0,
+        artifactCleanupFailures: 0,
+      },
+    );
+    const expired = await getSite(harness, created.id);
+    if (expired.lifecycle.status !== "expired") {
+      throw new Error("Expected expired lifecycle fixture");
+    }
+    harness.clock.set(expired.lifecycle.purgeAfter);
+    harness.application.database.exec(`
+      CREATE TRIGGER force_purge_mutation_failure
+      BEFORE DELETE ON sites
+      WHEN OLD.id = '${created.id}'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced product purge failure');
+      END;
+      CREATE TRIGGER force_purge_audit_failure
+      BEFORE INSERT ON audit_events
+      WHEN NEW.action = 'site.purged' AND NEW.outcome = 'failed'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced purge Audit failure');
+      END;
+    `);
+
+    let sweepError: unknown;
+    try {
+      await harness.application.retentionService.sweep();
+    } catch (error: unknown) {
+      sweepError = error;
+    }
+    expect(sweepError).toMatchObject({
+      message: "forced product purge failure",
+    });
+    expect(String(sweepError)).not.toContain("forced purge Audit failure");
+    expect((await getSite(harness, created.id)).lifecycle).toEqual(
+      expired.lifecycle,
+    );
+    const artifactResponse = await fetch(
+      artifactRequestUrl(harness, created.artifactUrl),
+    );
+    expect(artifactResponse.status).toBe(404);
+    expect(
+      (
+        await stat(
+          path.join(
+            harness.dataDirectory,
+            "artifacts",
+            created.id,
+            created.activeDeploymentId,
+            "index.html",
+          ),
+        )
+      ).isFile(),
+    ).toBe(true);
+    expect(
+      harness.application.database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM audit_events WHERE action = 'site.purged'",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
+    const exposition = await metrics.registry.metrics();
+    expect(exposition).toContain(
+      'page_retention_site_transitions_total{operation="purged",outcome="failed"} 1',
+    );
+    expect(exposition).toContain(
+      'page_audit_write_failures_total{operation="site.purged",outcome="failed"} 1',
+    );
+    const auditFailures = logLines
+      .map((line) => JSON.parse(line) as OperationalEvent)
+      .filter((event) => event.event === "audit.write.failed");
+    expect(auditFailures).toEqual([
+      expect.objectContaining({
+        component: "audit",
+        operation: "site.purged",
+        requestId: null,
+        outcome: "failed",
+        siteId: created.id,
+      }),
+    ]);
+  });
+
   it("Journey 4 restores before the deadline but rejects equality and elapsed deadlines until sweep purges", async () => {
     const harness = await startHarness();
     const restorable = await createHtmlSite(
@@ -684,7 +879,12 @@ describe("site retention lifecycle journeys", () => {
   });
 });
 
-async function startHarness(): Promise<RetentionHarness> {
+async function startHarness(
+  options: {
+    metrics?: ApplicationMetrics;
+    structuredLogger?: ReturnType<typeof createStructuredLogger>;
+  } = {},
+): Promise<RetentionHarness> {
   const rootDirectory = await mkdtemp(
     path.join(tmpdir(), "retention-journeys-"),
   );
@@ -725,6 +925,10 @@ async function startHarness(): Promise<RetentionHarness> {
     clock,
     retentionTimer: new InertSchedulerTimer(),
     retentionLogger: new SilentRetentionLogger(),
+    ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
+    ...(options.structuredLogger === undefined
+      ? {}
+      : { structuredLogger: options.structuredLogger }),
   });
   await application.start();
   const managementBaseUrl = listenerOrigin(

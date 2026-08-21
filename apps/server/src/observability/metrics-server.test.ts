@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ApplicationMetrics } from "./metrics.js";
 import { MetricsServer } from "./metrics-server.js";
+import {
+  ProcessSampler,
+  type ProcessSamplerAdapters,
+} from "./process-sampler.js";
 
 const openServers: MetricsServer[] = [];
 afterEach(async () =>
@@ -46,7 +50,92 @@ describe("MetricsServer", () => {
       ),
     );
   });
+
+  it("publishes complete 10 and 60 second sampler windows through the loopback registry", async () => {
+    const metrics = new ApplicationMetrics();
+    const port = await unusedPort();
+    const server = new MetricsServer(metrics.registry, port);
+    openServers.push(server);
+    await server.start();
+
+    let monotonic = 0;
+    let cpu = { user: 0, system: 0 };
+    let tick: (() => void) | null = null;
+    const adapters: ProcessSamplerAdapters = {
+      monotonicMicroseconds: () => monotonic,
+      cpuUsage: (previous) =>
+        previous === undefined
+          ? { ...cpu }
+          : {
+              user: cpu.user - previous.user,
+              system: cpu.system - previous.system,
+            },
+      memoryUsage: () => ({ rss: 4_096, heapUsed: 2_048 }),
+      uptime: () => monotonic / 1_000_000,
+      timer: {
+        setInterval(callback) {
+          tick = callback;
+          return Symbol("sampler");
+        },
+        clearInterval() {
+          tick = null;
+        },
+      },
+      eventLoopDelay: {
+        enable() {},
+        disable() {},
+        reset() {},
+        mean: 1_000_000,
+        percentile: () => 3_000_000,
+      },
+    };
+    const sampler = new ProcessSampler(metrics, { adapters });
+    sampler.start();
+    const before = await request(port, "/metrics", "GET");
+    expect(
+      metric(before.body, "page_process_cpu_utilization_10s_available"),
+    ).toBe(0);
+    expect(
+      metric(before.body, "page_process_cpu_utilization_60s_available"),
+    ).toBe(0);
+
+    for (let second = 1; second <= 60; second += 1) {
+      monotonic = second * 1_000_000;
+      cpu = { user: second * 500_000, system: second * 250_000 };
+      if (tick === null) throw new Error("Expected sampler callback");
+      tick();
+    }
+
+    const after = await request(port, "/metrics", "GET");
+    expect(metric(after.body, "page_process_cpu_utilization_10s_ratio")).toBe(
+      0.75,
+    );
+    expect(
+      metric(after.body, "page_process_cpu_utilization_10s_available"),
+    ).toBe(1);
+    expect(metric(after.body, "page_process_cpu_utilization_60s_ratio")).toBe(
+      0.75,
+    );
+    expect(
+      metric(after.body, "page_process_cpu_utilization_60s_available"),
+    ).toBe(1);
+    expect(metric(after.body, "page_nodejs_event_loop_lag_seconds")).toBe(
+      0.001,
+    );
+    expect(metric(after.body, "page_nodejs_event_loop_lag_p95_seconds")).toBe(
+      0.003,
+    );
+    sampler.stop();
+  });
 });
+
+function metric(exposition: string, name: string): number {
+  const match = new RegExp(`^${name} ([0-9]+(?:\\.[0-9]+)?)$`, "mu").exec(
+    exposition,
+  );
+  if (match?.[1] === undefined) throw new Error(`Missing metric ${name}`);
+  return Number(match[1]);
+}
 
 async function unusedPort(): Promise<number> {
   const server = createServer();

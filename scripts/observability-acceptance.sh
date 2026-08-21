@@ -83,6 +83,42 @@ start_server() {
   server_pid=$!
 }
 
+startup_stdout="$temporary_directory/startup-failure.stdout"
+startup_stderr="$temporary_directory/startup-failure.stderr"
+if NODE_ENV=production MANAGEMENT_PORT=not-a-port \
+  APP_DATA_DIR="$temporary_directory/private-startup-path" \
+  PAGE_API_TOKEN=private-startup-token \
+  node "$workspace_directory/apps/server/dist/main.js" \
+  >"$startup_stdout" 2>"$startup_stderr"; then
+  fail "invalid startup configuration exited successfully"
+fi
+[[ ! -s "$startup_stdout" ]] || fail "startup failure wrote to stdout"
+node --input-type=module - "$startup_stderr" "$temporary_directory" <<'NODE' || fail "startup failure JSON was invalid"
+import { readFileSync } from "node:fs";
+const [, , stderrPath, privateRoot] = process.argv;
+const raw = readFileSync(stderrPath, "utf8");
+const lines = raw.trimEnd().split("\n");
+if (lines.length !== 1) throw new Error(`expected one stderr line, received ${lines.length}`);
+const event = JSON.parse(lines[0]);
+const expected = {
+  level: "fatal",
+  component: "scheduler",
+  event: "application.start.failed",
+  diagnostic: "STARTUP_FAILED",
+  retryable: false,
+  operation: "startApplication",
+  requestId: null,
+  outcome: "failed",
+  errorCode: "INTERNAL_ERROR",
+};
+for (const [key, value] of Object.entries(expected)) {
+  if (event[key] !== value) throw new Error(`${key} was ${JSON.stringify(event[key])}`);
+}
+if (event.error === null || !Array.isArray(event.error.frames) || event.error.frames.length === 0) throw new Error("sanitized error stack was absent");
+if (raw.includes(privateRoot) || raw.includes("private-startup-token")) throw new Error("startup log exposed private input");
+NODE
+[[ ! -e "$temporary_directory/private-startup-path/db/app.sqlite" ]] || fail "config failure created database resources"
+
 disabled_management_port="$(free_port)"
 disabled_artifact_port="$(free_port)"
 disabled_metrics_port="$(free_port)"
@@ -194,4 +230,4 @@ wait_for_health "http://127.0.0.1:$collision_management_port" || fail "data dire
 terminate_process_bounded "$server_pid" 50 0.1
 server_pid=""
 
-echo "Observability acceptance passed: disabled parity, loopback isolation, metrics labels, lifecycle cleanup"
+echo "Observability acceptance passed: startup fatal, disabled parity, loopback isolation, metrics labels, lifecycle cleanup"

@@ -14,7 +14,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { comparePerformance } from "../performance/comparator.ts";
-import { QUICK_PROFILE } from "../performance/profiles.ts";
+import { FULL_PROFILE, QUICK_PROFILE } from "../performance/profiles.ts";
 import {
   calculateFingerprint,
   comparisonDefinitions,
@@ -34,7 +34,12 @@ import {
   verifyDirectoryFixture,
   verifyZipFixture,
 } from "../performance/fixture-verifier.ts";
-import { completeResult } from "./performance-test-fixtures.ts";
+import {
+  completeResult,
+  TEST_COMPARISON_DEFINITIONS,
+  TEST_FULL_PROFILE,
+  TEST_QUICK_PROFILE,
+} from "./performance-test-fixtures.ts";
 import {
   type PollerTimerAdapter,
   recursiveSize,
@@ -44,8 +49,17 @@ import { combineRunFailures } from "../performance/run.ts";
 
 const workspaceRoot = fileURLToPath(new URL("../../", import.meta.url));
 
+test("quick-v1 and full-v1 profiles exactly match the independent PM/arch oracle", () => {
+  assert.deepEqual(QUICK_PROFILE, TEST_QUICK_PROFILE);
+  assert.deepEqual(FULL_PROFILE, TEST_FULL_PROFILE);
+});
+
+test("comparison metric order, units, directions, and floors match the independent PM/arch oracle", () => {
+  assert.deepEqual(comparisonDefinitions, TEST_COMPARISON_DEFINITIONS);
+});
+
 test("strict result rejects unknown, non-finite, negative, insufficient, and incomplete profile data", () => {
-  const valid = completeResult(QUICK_PROFILE);
+  const valid = completeResult(TEST_QUICK_PROFILE);
   assert.equal(performanceResultSchema.parse(valid).status, "complete");
   assert.throws(() =>
     performanceResultSchema.parse({ ...valid, surprise: true }),
@@ -62,6 +76,24 @@ test("strict result rejects unknown, non-finite, negative, insufficient, and inc
       workloads: valid.workloads.map((item, index) =>
         index === 0 ? { ...item, wallDurationMs: Number.NaN } : item,
       ),
+    }),
+  );
+  assert.throws(() =>
+    performanceResultSchema.parse({
+      ...valid,
+      comparisons: valid.comparisons.map((item, index) =>
+        index === 0 ? { ...item, direction: "decrease_is_regression" } : item,
+      ),
+    }),
+  );
+  assert.throws(() =>
+    performanceResultSchema.parse({
+      ...valid,
+      comparisons: [
+        valid.comparisons[1],
+        valid.comparisons[0],
+        ...valid.comparisons.slice(2),
+      ],
     }),
   );
   assert.throws(() =>
@@ -116,7 +148,7 @@ test("strict result rejects unknown, non-finite, negative, insufficient, and inc
 });
 
 test("fingerprint uses the canonical stable fields only", () => {
-  const result = completeResult(QUICK_PROFILE);
+  const result = completeResult(TEST_QUICK_PROFILE);
   const identity = result.environment;
   assert.equal(calculateFingerprint(identity), result.environment.fingerprint);
   assert.equal(
@@ -133,7 +165,7 @@ test("fingerprint uses the canonical stable fields only", () => {
 });
 
 test("comparator applies hand-calculated direction, exact threshold, floors and ordering", () => {
-  const baselineResult = completeResult(QUICK_PROFILE);
+  const baselineResult = completeResult(TEST_QUICK_PROFILE);
   const baseline = {
     schemaVersion: 1 as const,
     name: "same-machine",
@@ -214,7 +246,7 @@ test("read rounds preserve exact 9:1 GET/HEAD mix while reaching declared concur
 });
 
 test("Markdown exposes machine metadata and every workload resource/comparison dimension", () => {
-  const result = completeResult(QUICK_PROFILE);
+  const result = completeResult(TEST_QUICK_PROFILE);
   const markdown = renderResultMarkdown(result);
   for (const text of [
     "CPU model: test cpu",
@@ -239,7 +271,7 @@ test("Markdown exposes machine metadata and every workload resource/comparison d
 });
 
 test("comparator emits each closed incomparable reason without inventing a percentage", () => {
-  const currentResult = completeResult(QUICK_PROFILE);
+  const currentResult = completeResult(TEST_QUICK_PROFILE);
   const baseline = {
     schemaVersion: 1 as const,
     name: "test",
@@ -373,9 +405,9 @@ test("comparator emits each closed incomparable reason without inventing a perce
 });
 
 test("all seven comparison metrics apply floors, directions, exact 20%, over-20%, and signed improvement", () => {
-  const source = completeResult(QUICK_PROFILE);
-  for (const definition of comparisonDefinitions) {
-    const baseValue = definition.floor * 10;
+  const source = completeResult(TEST_QUICK_PROFILE);
+  for (const definition of TEST_COMPARISON_DEFINITIONS) {
+    const baseValue = definition.floor * 100;
     const baselineWorkloads = source.workloads.map((workload, index) =>
       index === 0
         ? setMetric(workload, definition.metric, baseValue)
@@ -396,12 +428,20 @@ test("all seven comparison metrics apply floors, directions, exact 20%, over-20%
           ? setMetric(workload, definition.metric, baseValue * factor)
           : workload,
       );
-    const exactFactor =
-      definition.direction === "increase_is_regression" ? 1.2 : 0.8;
-    const warningFactor =
-      definition.direction === "increase_is_regression" ? 1.201 : 0.799;
-    const improvementFactor =
-      definition.direction === "increase_is_regression" ? 0.9 : 1.1;
+    const expected =
+      definition.direction === "increase_is_regression"
+        ? {
+            exactCurrent: baseValue * 1.2,
+            warningCurrent: baseValue * 1.201,
+            improvementCurrent: baseValue * 0.9,
+            improvementPercent: -10,
+          }
+        : {
+            exactCurrent: baseValue * 0.8,
+            warningCurrent: baseValue * 0.799,
+            improvementCurrent: baseValue * 1.1,
+            improvementPercent: -10,
+          };
     const pick = (workloads: WorkloadResult[]) =>
       comparePerformance(
         workloads,
@@ -413,11 +453,44 @@ test("all seven comparison metrics apply floors, directions, exact 20%, over-20%
           workloadId === source.workloads[0]!.id &&
           metric === definition.metric,
       )!;
-    assert.equal(pick(currentFor(exactFactor)).status, "ok");
-    assert.equal(pick(currentFor(warningFactor)).status, "warning");
-    const improvement = pick(currentFor(improvementFactor));
+    const exact = pick(
+      source.workloads.map((workload, index) =>
+        index === 0
+          ? setMetric(workload, definition.metric, expected.exactCurrent)
+          : workload,
+      ),
+    );
+    assert.equal(exact.status, "ok");
+    assert.equal(exact.baseline, baseValue);
+    assert.equal(exact.current, expected.exactCurrent);
+    assert.ok(Math.abs((exact.changePercent ?? 0) - 20) < 1e-9);
+
+    const warning = pick(
+      source.workloads.map((workload, index) =>
+        index === 0
+          ? setMetric(workload, definition.metric, expected.warningCurrent)
+          : workload,
+      ),
+    );
+    assert.equal(warning.status, "warning");
+    assert.equal(warning.baseline, baseValue);
+    assert.equal(warning.current, expected.warningCurrent);
+    assert.ok(Math.abs((warning.changePercent ?? 0) - 20.1) < 1e-9);
+
+    const improvement = pick(
+      source.workloads.map((workload, index) =>
+        index === 0
+          ? setMetric(workload, definition.metric, expected.improvementCurrent)
+          : workload,
+      ),
+    );
     assert.equal(improvement.status, "ok");
-    assert.ok((improvement.changePercent ?? 0) < 0);
+    assert.equal(improvement.baseline, baseValue);
+    assert.equal(improvement.current, expected.improvementCurrent);
+    assert.ok(
+      Math.abs((improvement.changePercent ?? 0) - expected.improvementPercent) <
+        1e-9,
+    );
     const belowFloorBaseline = {
       ...baseline,
       workloads: baseline.workloads.map((workload, index) =>
@@ -439,7 +512,7 @@ test("all seven comparison metrics apply floors, directions, exact 20%, over-20%
 });
 
 test("retention comparator current values come from the legacy isolated-sample fields", () => {
-  const result = completeResult(QUICK_PROFILE);
+  const result = completeResult(TEST_QUICK_PROFILE);
   const retention = result.workloads.find(
     ({ id }) => id === "quick.retention.100",
   )!;
@@ -475,7 +548,7 @@ test("retention comparator current values come from the legacy isolated-sample f
 test("baseline update validates latest JSON and atomically writes JSON plus derived Markdown", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "page-baseline-test-"));
   try {
-    const result = completeResult(QUICK_PROFILE);
+    const result = completeResult(TEST_QUICK_PROFILE);
     await mkdir(path.join(root, "performance-results"));
     await writeFile(
       path.join(root, "performance-results/latest.json"),

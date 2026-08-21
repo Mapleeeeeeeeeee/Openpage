@@ -326,6 +326,8 @@ async function exerciseBuiltCli() {
 }
 
 async function exerciseAudit(siteId) {
+  await exerciseInstalledCliAuditLifecycle();
+
   const first = auditJson(
     await runBuilt([
       "audit",
@@ -419,6 +421,169 @@ async function exerciseAudit(siteId) {
     SET pending = 0, requested_at = NULL, cutoff_at = NULL
     WHERE singleton_id = 1
   `);
+}
+
+async function exerciseInstalledCliAuditLifecycle() {
+  const journeyPath = path.join(fixtureDirectory, "audit-lifecycle.html");
+  await writeFile(journeyPath, "<!doctype html><p>audit-v1</p>");
+  const operationalStart = operationalEvents.length;
+  const created = successfulJson(
+    await runBuilt([
+      "deploy",
+      journeyPath,
+      "--name",
+      "Audit lifecycle",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  ).data.site;
+  clock.advanceMilliseconds(1_000);
+  await writeFile(journeyPath, "<!doctype html><p>audit-v2</p>");
+  const published = successfulJson(
+    await runBuilt([
+      "deploy",
+      journeyPath,
+      "--to",
+      created.id,
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  ).data.site;
+  clock.advanceMilliseconds(1_000);
+  successfulJson(
+    await runBuilt([
+      "rollback",
+      created.id,
+      "1",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  );
+
+  const beforeDelete = auditJson(
+    await runBuilt([
+      "audit",
+      "list",
+      "--resource",
+      created.id,
+      "--limit",
+      "10",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  );
+  assert.deepEqual(
+    beforeDelete.events.map(({ action, outcome }) => ({ action, outcome })),
+    [
+      { action: "deployment.rolled_back", outcome: "succeeded" },
+      { action: "deployment.published", outcome: "succeeded" },
+      { action: "site.created", outcome: "succeeded" },
+    ],
+  );
+  assert.equal(published.deployments.length, 2);
+  assertAuditRequestIdsMatchHttpCompletions(
+    beforeDelete.events,
+    operationalEvents.slice(operationalStart),
+    ["rollbackSite", "createDeployment", "createSite"],
+  );
+
+  clock.advanceMilliseconds(1_000);
+  successfulJson(
+    await runBuilt([
+      "delete",
+      created.id,
+      "--yes",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  );
+  assert.equal(application.repository.findDetailById(created.id), null);
+  const afterDelete = auditJson(
+    await runBuilt([
+      "audit",
+      "list",
+      "--resource",
+      created.id,
+      "--limit",
+      "10",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  );
+  assert.deepEqual(
+    afterDelete.events.map(({ action, outcome }) => ({ action, outcome })),
+    [
+      { action: "site.deleted", outcome: "succeeded" },
+      { action: "deployment.rolled_back", outcome: "succeeded" },
+      { action: "deployment.published", outcome: "succeeded" },
+      { action: "site.created", outcome: "succeeded" },
+    ],
+  );
+  assertAuditRequestIdsMatchHttpCompletions(
+    afterDelete.events,
+    operationalEvents.slice(operationalStart),
+    ["deleteSite", "rollbackSite", "createDeployment", "createSite"],
+  );
+
+  const now = clock.now().getTime();
+  const cutoff = now - 90 * 24 * 60 * 60 * 1_000;
+  application.database
+    .prepare("UPDATE audit_events SET occurred_at = ? WHERE resource_id = ?")
+    .run(cutoff, created.id);
+  assert.deepEqual(application.auditRepository.requestCleanup(cutoff, now), {
+    kind: "ready",
+  });
+  assert.deepEqual(application.auditRepository.completeCleanup(now), {
+    kind: "completed",
+    deletedCount: 4,
+    cutoff,
+  });
+  const afterCleanup = auditJson(
+    await runBuilt([
+      "audit",
+      "list",
+      "--resource",
+      created.id,
+      "--limit",
+      "10",
+      "--json",
+      "--api-url",
+      managementOrigin,
+    ]),
+  );
+  assert.deepEqual(afterCleanup, { events: [], nextCursor: null });
+}
+
+function assertAuditRequestIdsMatchHttpCompletions(
+  auditEvents,
+  operationalSlice,
+  expectedOperations,
+) {
+  const completions = operationalSlice.filter(
+    (event) =>
+      event.event === "request.completed" &&
+      expectedOperations.includes(event.operation),
+  );
+  assert.deepEqual(
+    completions.map(({ operation }) => operation).sort(),
+    [...expectedOperations].sort(),
+  );
+  const requestIdByOperation = new Map(
+    completions.map((event) => [event.operation, event.requestId]),
+  );
+  assert.deepEqual(
+    auditEvents.map(({ requestId }) => requestId),
+    expectedOperations.map((operation) => requestIdByOperation.get(operation)),
+  );
+  assert.ok(
+    auditEvents.every(({ requestId }) => /^req-[0-9a-z]+$/u.test(requestId)),
+  );
 }
 
 async function installCliPackage() {
