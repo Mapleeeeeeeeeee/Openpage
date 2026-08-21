@@ -262,7 +262,7 @@ Smoke 使用官方Caddy image的固定version與digest，先執行 `caddy hash-p
 
 1. **Metrics listener configuration（additive）**：新增 `METRICS_HOST`、typed config 與 Metrics Server options；補 UT，確認不設定時仍只綁 loopback。
 2. **Production deploy shape（additive）**：限制 Server package files，新增 Dockerfile 與 `.dockerignore`；在本機 build image，inspect filesystem、user 與 entrypoint。
-3. **Compose deployment（additive）**：新增三 listeners、named volume、loopback host ports、healthcheck、hardening 與 graceful stop 設定。
+3. **Compose deployment（additive）**：新增三 listeners、named volume、loopback host ports、hardening與graceful stop，並沿用Dockerfile定義的healthcheck。
 4. **Cross-platform build gate（additive）**：新增 Buildx OCI exporter與manifest validator，要求amd64/arm64都build成功且不push。
 5. **Real container integration（additive）**：新增 `scripts/docker/smoke.mjs`、共享state contract與cleanup，透過Compose `--wait`沿用image healthcheck，完成publish/history、Artifact、Metrics isolation、invalid config、SIGTERM、fresh-container persistence、Caddy routing與owned cleanup journeys。
 6. **CI gate（additive）**：將platform build與native smoke放進獨立唯讀job。Job不登入或寫入任何registry。

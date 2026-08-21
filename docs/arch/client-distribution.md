@@ -58,7 +58,9 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 | `scripts/release/fixtures/bootstrap-v0.0.0/`           | 由 source 建立未曾公開的 schema-v1舊版資產，讓第一個 Release 仍能驗證 upgrade transaction。                                                                |
 | `scripts/release/workflow-policy.test.mjs`             | 驗證 workflow triggers、job permissions、publish job 不 checkout／不執行 repository code。                                                                 |
 | `scripts/release/archive-policy.test.mjs`              | 驗證 traversal、absolute path、duplicate、hard link、escaping symlink、manifest mismatch 與 checksum failure。                                             |
+| `scripts/release/archive-memory-probe.mjs`             | 在受限Node heap下建立接近上限的archive，驗證streaming policy不因整檔buffer而超出RSS gate。                                                                 |
 | `scripts/release/installer-options.test.mjs`           | 驗證 TTY／pipe／flags 的決策表與參數衝突。                                                                                                                 |
+| `scripts/release/workflow-bootstrap-upgrade-smoke.sh`  | 串接首版bootstrap到exact candidate的workflow journey；版本與asset輸入仍委派canonical JS validator。                                                        |
 | `skills/openpage-publish/SKILL.md`                     | 供 Agent 發布、更新、查看頁面；只使用 `page --json`。                                                                                                      |
 | `skills/openpage-admin/SKILL.md`                       | 供 Agent rollback、retention、restore、delete 與 Audit 查詢；只使用 `page --json`。                                                                        |
 | `scripts/release/skills-policy.test.mjs`               | 驗證兩個 Skills 的 manifest、名稱、禁止能力與 CLI JSON contract。                                                                                          |
