@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readFile,
   readlink,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -208,6 +209,7 @@ async function createIsolatedPath(root, releases) {
     ["awk", "/usr/bin/awk"],
     ["mktemp", "/usr/bin/mktemp"],
     ["rm", "/bin/rm"],
+    ["cat", "/bin/cat"],
     ["tar", "/usr/bin/tar"],
   ])
     await symlink(source, path.join(bin, name));
@@ -247,6 +249,24 @@ async function invoke(args, environment) {
       stderr: error.stderr ?? "",
     };
   }
+}
+
+async function invokeFromStdin(args, environment) {
+  const child = spawn("/bin/sh", ["-s", "--", ...args], {
+    env: environment,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const stdout = [];
+  const stderr = [];
+  child.stdout.on("data", (chunk) => stdout.push(chunk));
+  child.stderr.on("data", (chunk) => stderr.push(chunk));
+  child.stdin.end(await readFile(installer));
+  const [status, signal] = await once(child, "exit");
+  return {
+    status: status ?? signal,
+    stdout: Buffer.concat(stdout).toString("utf8"),
+    stderr: Buffer.concat(stderr).toString("utf8"),
+  };
 }
 
 async function invokeInteractive(args, answers, environment) {
@@ -1589,6 +1609,138 @@ test("dangling Skill symlinks are foreign and leave the CLI and symlink untouche
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /foreign Skill target/);
     assert.equal(await readlink(dangling), "missing-openpage-admin");
+    assert.equal(
+      (
+        await execFileAsync(launcher, ["--version"], { env: environment })
+      ).stdout.trim(),
+      "0.0.0",
+    );
+  }
+});
+
+test("installer piped on stdin accepts flags and installs CLI, API URL, and Skills", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-stdin-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+  });
+  const prefix = path.join(root, "prefix with spaces");
+  const codexHome = path.join(root, "codex home");
+  const environment = {
+    HOME: path.join(root, "home"),
+    CODEX_HOME: codexHome,
+    PATH: commandPath,
+  };
+  await mkdir(environment.HOME, { recursive: true });
+  const result = await invokeFromStdin(
+    [
+      "--version",
+      "0.1.0",
+      "--prefix",
+      prefix,
+      "--api-url",
+      "https://publisher.example",
+      "--skills",
+      "codex",
+      "--non-interactive",
+    ],
+    environment,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const launcher = path.join(prefix, "bin", "page");
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.1.0",
+  );
+  const config = JSON.parse(
+    (
+      await execFileAsync(launcher, ["config", "get", "api-url", "--json"], {
+        env: environment,
+      })
+    ).stdout,
+  );
+  assert.equal(config.data.value, "https://publisher.example");
+  await readFile(
+    path.join(codexHome, "skills", "openpage-admin", "SKILL.md"),
+    "utf8",
+  );
+});
+
+test("symlinked payload, versions, or state are rejected without external writes or CLI loss", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-managed-symlinks-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const prefix = path.join(root, "prefix");
+  const environment = {
+    HOME: path.join(root, "home"),
+    CODEX_HOME: path.join(root, "codex"),
+    PATH: commandPath,
+  };
+  await mkdir(environment.HOME, { recursive: true });
+  const initial = await invoke(
+    ["--version", "0.0.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.equal(initial.status, 0, initial.stderr);
+  const payload = path.join(prefix, "share", "openpage");
+  const launcher = path.join(prefix, "bin", "page");
+  const attacks = [
+    { name: "payload", target: payload, externalKind: "directory" },
+    {
+      name: "versions",
+      target: path.join(payload, "versions"),
+      externalKind: "directory",
+    },
+    {
+      name: "state",
+      target: path.join(payload, "install-state.json"),
+      externalKind: "file",
+    },
+  ];
+
+  for (const attack of attacks) {
+    const original = `${attack.target}.owned`;
+    const external = path.join(root, `external-${attack.name}`);
+    const sentinel =
+      attack.externalKind === "directory"
+        ? path.join(external, "sentinel.txt")
+        : external;
+    if (attack.externalKind === "directory") await mkdir(external);
+    await writeFile(sentinel, `preserve-${attack.name}\n`);
+    await rename(attack.target, original);
+    await symlink(external, attack.target);
+
+    for (const args of [
+      ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+      ["--uninstall", "--prefix", prefix, "--non-interactive"],
+    ]) {
+      const result = await invoke(args, environment);
+      assert.notEqual(
+        result.status,
+        0,
+        `${attack.name} unexpectedly succeeded`,
+      );
+      assert.equal(
+        await readFile(sentinel, "utf8"),
+        `preserve-${attack.name}\n`,
+      );
+      assert.equal(await readlink(attack.target), external);
+    }
+
+    await rm(attack.target);
+    await rename(original, attack.target);
     assert.equal(
       (
         await execFileAsync(launcher, ["--version"], { env: environment })

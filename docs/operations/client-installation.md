@@ -40,11 +40,12 @@ sh install-page.sh
 
 當 stdin 與 stdout 都連到終端機，且沒有指定互動模式時，installer 會依序詢問：
 
-1. 安裝版本，預設為 latest stable Release。
-2. 安裝 prefix，預設為 `$HOME/.local`。
-3. Management API URL；留空會保留既有設定。
-4. Skills target：none、Codex、Claude Code 或兩者。
-5. 顯示變更摘要並等待確認。
+1. 安裝 prefix，預設為 `$HOME/.local`。
+2. Management API URL；留空會保留既有設定。
+3. Skills target：none、Codex、Claude Code 或兩者。
+4. 顯示版本（預設為 latest stable Release）與變更摘要，然後等待確認。
+
+需要指定版本時，使用 `--version X.Y.Z`；版本不是互動問題。
 
 需要保留互動問題但略過最後確認時，加上 `--yes`。需要完整自動化時，使用 `--non-interactive`。
 

@@ -65,10 +65,8 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 | File                         | Change                                                                                                                |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `package.json`               | 加入 `ci`、`docs:check`、`release:package`、`release:verify`、`release:test` 與 installer acceptance scripts。        |
-| `scripts/cli-pack-check.mjs` | 保留 npm package allowlist，另共用 CLI dist contract，避免 pack 與 release bundle 對 executable／version 的判斷分歧。 |
-| `scripts/cli-acceptance.mjs` | 將既有 installed-shape journey 保留為應用行為驗收；release acceptance 另驗證實際 bundle 與 installer。                |
 | `.gitignore`                 | 忽略本機 release staging／output，不忽略 tracked installer。                                                          |
-| `README.md`                  | 加入下載後檢閱再安裝、`curl                                                                                           | sh`、non-interactive 與 Server 分離部署的入口。 |
+| `README.md`                  | 加入下載後檢閱再安裝、`curl \| sh`、non-interactive 與 Server 分離部署的入口。                                         |
 
 ## `vX.Y.Z` 與七份 package manifest 必須完全一致
 
@@ -234,15 +232,11 @@ Installer 只在使用者選擇後下載 `openpage-skills.tar.gz`。正式 perso
 
 Triggers 是 `pull_request` 與 `push` 到 `main`。Workflow-level permissions 只有 `contents: read`，並以 ref 為 concurrency key；新 commit 取消舊的同 ref run。所有 third-party／GitHub actions 使用完整 commit SHA pin，旁邊註明 upstream version。
 
-單一 Node.js 24 + pnpm 11.19 job 依序執行：
+CI使用三個可平行的jobs；branch protection要求三者全部成功：
 
-1. Checkout，不保留 credentials。
-2. 啟用 package manager並執行 `pnpm install --frozen-lockfile`。
-3. 執行 `pnpm build` 與 `pnpm typecheck`。
-4. 執行 `pnpm test` 與 `pnpm coverage`。
-5. 執行 `pnpm acceptance`。
-6. 執行 `pnpm release:test`，包含 version consistency、deterministic packaging、archive／installer／Skills policy與 local installer acceptance。
-7. 執行 `pnpm docs:check` 與 `node scripts/release/render-installer.mjs --check`。
+1. `quality`：frozen install後執行build、typecheck、test、coverage、acceptance、docs與release tests。
+2. `package`：獨立frozen install，建立兩份candidate assets，從verifier metadata取得完整asset allowlist並逐一比較bytes。
+3. `docker`：使用pinned Buildx/QEMU完成雙平台build，再執行native Compose/Caddy smoke與always-run owned cleanup。
 
 不在 PR job 使用 secrets、不執行 `pull_request_target`、不授予 `contents: write`。效能 full soak 沿用既有 release／scheduled政策，不因 client distribution 重複接進每次 PR；installer acceptance 只做 bounded resource smoke。
 
@@ -252,7 +246,8 @@ Trigger 只接受 `push.tags: ["v*"]`。Workflow-level仍是 `contents: read`：
 
 1. `verify-and-package` 在 Ubuntu x64 重新跑一般 CI全部 gates，驗證 tag後打包兩次並比較 SHA-256，輸出固定四個 assets作為 workflow artifact。
 2. `install-smoke` matrix 下載同一個 unpublished workflow artifact，在 `ubuntu-latest` 與 `macos-14` 使用 Node.js 24 執行 candidate `install-page.sh` 的 non-interactive install、upgrade、Skills與uninstall black-box journey。Gate 另掃描 bundle沒有 native binaries；這使同一份受測 JavaScript asset可用於 x64與arm64，不假裝 GitHub hosted runner 已覆蓋所有 CPU架構。
-3. `publish` 需要前兩個 jobs成功，environment 可選擇綁定 maintainer approval；此 job才設定 `contents: write`。它不 checkout、不執行 asset中的 installer或 JavaScript，只下載已驗證 workflow artifact，以固定 shell／`gh` 命令核對 tag、asset allowlist與 checksums。
+3. `upgrade-smoke` 依版本歷史選擇tracked bootstrap或前一個stable Release，驗證相同prefix從舊版升級到exact candidate。
+4. `publish` 需要前三個 jobs成功，environment 可選擇綁定 maintainer approval；此 job才設定 `contents: write`。它不 checkout、不執行 asset中的 installer或 JavaScript，只下載已驗證 workflow artifact與metadata，以固定 shell／`gh` 命令核對 tag、asset allowlist與 checksums。
 
 Publish job 若同 tag 已存在任何 release，直接失敗，不更新、不 clobber。它先建立新的 draft、逐一 upload 固定 assets、重新列出 asset names與 sizes；全部符合才 publish。Upload／驗證失敗時只刪除本次記錄 ID 的 draft，既有 release不受影響。Workflow取消與 timeout 的 cleanup step也執行相同 ID-scoped刪除。第一個公開 Release 前仍需 repository owner 決定 LICENSE；workflow 不自行推測授權。
 

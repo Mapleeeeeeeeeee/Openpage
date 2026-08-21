@@ -38,8 +38,10 @@ Runtime `WORKDIR` 是 `/opt/openpage`，啟動命令固定為 exec-form `node ap
 | `compose.yaml`                                | 定義單一 Server service、三個 listener、host-loopback port publishing、named volume、read-only root filesystem、tmpfs、healthcheck 與 shutdown grace period。      |
 | `.env.docker.example`                         | 提供兩個不同 public hostnames、host bind address 與 host port 的設定範例，不放 token 或 credentials。                                                              |
 | `deploy/Caddyfile.example`                    | 提供可執行的 Host-based routing 與 Management Basic Auth 範例；只處理內部 HTTP proxy，TLS certificate 由 operator 管理。                                           |
-| `scripts/docker-platforms.mjs`                | 以 Buildx 建置不推送的 linux/amd64 與 linux/arm64 OCI layout，解析 index/manifests 並驗證兩個 platform 都存在。                                                    |
-| `scripts/docker-smoke.mjs`                    | 使用真實 `docker compose` build/run 驗證 image、發布、Artifact、Metrics、SIGTERM、重啟持久性與精確清理。                                                           |
+| `scripts/docker/platforms.mjs`                | 以 Buildx 建置不推送的 linux/amd64 與 linux/arm64 OCI layout，解析 index/manifests 並驗證兩個 platform 都存在。                                                    |
+| `scripts/docker/smoke.mjs`                    | 使用真實 `docker compose` build/run 驗證 image、發布、Artifact、Metrics、SIGTERM與重啟持久性。                                                                     |
+| `scripts/docker/smoke-state.mjs`              | 定義 smoke resource名稱、ownership label、state schema與驗證規則。                                                                                                |
+| `scripts/docker/cleanup.mjs`                  | 只依通過identity驗證的state清理由同一次smoke建立的container、network、volume與image。                                                                              |
 | `docs/operations/server-docker-deployment.md` | 說明首次啟動、reverse proxy、health、metrics、backup/restore、升級與限制。                                                                                         |
 
 ### 修改
@@ -65,8 +67,10 @@ Runtime `WORKDIR` 是 `/opt/openpage`，啟動命令固定為 exec-form `node ap
 | `loadConfig`                      | 將 `METRICS_HOST` 驗證並轉成 typed config。                                                                                     | 判斷是否正在 container 內、偷偷改變非 Docker 預設。                             |
 | `MetricsServer`                   | 在指定 host/port 提供獨立 Prometheus listener，並等待 active connection 關閉。                                                  | 將 `/metrics` 掛進 Management 或 Artifact server、實作網路 ACL。                |
 | `main.ts` / `Application.close()` | 接收 SIGTERM 並依既有順序 drain listeners、停止 background work、關閉 SQLite。                                                  | Docker-specific branching、強制 `process.exit()`。                              |
-| `scripts/docker-platforms.mjs`    | 建立雙平台 OCI layout，遞迴驗證 descriptor、digest、media type 與 platform。                                                    | Push image、登入 registry、把 cross-build 宣稱成 cross-platform runtime smoke。 |
-| `scripts/docker-smoke.mjs`        | 建立唯一 Compose project，走真實 Server 與 Caddy container journey，失敗時保留必要 diagnostics，最後只清理由該 run 建立的資源。 | Mock Docker API、`docker system prune`、使用固定 shared resource name。         |
+| `scripts/docker/platforms.mjs`    | 建立雙平台 OCI layout，遞迴驗證 descriptor、digest、media type 與 platform。                                                    | Push image、登入 registry、把 cross-build 宣稱成 cross-platform runtime smoke。 |
+| `scripts/docker/smoke.mjs`        | 建立唯一 Compose project，走真實 Server 與 Caddy container journey，並持久化run-owned state。                                  | Mock Docker API、`docker system prune`、使用固定 shared resource name。         |
+| `scripts/docker/smoke-state.mjs`  | 集中state schema、resource命名與ownership label。                                                                               | 執行Docker命令或接受foreign workspace/state。                                   |
+| `scripts/docker/cleanup.mjs`      | 驗證state identity後精確清理該run資源。                                                                                         | 無state刪除、跨run刪除或廣域prune。                                              |
 | CI Docker job                     | 在乾淨 runner 建置與執行 smoke，提供合併 gate。                                                                                 | 發布 GHCR、使用 release credentials、重複執行整套 pnpm quality job。            |
 
 ## Interface Design
@@ -140,7 +144,7 @@ Runtime stage 使用相同的 `node:24-bookworm-slim` family，避免 glibc/ABI 
 
 Build 支援 Docker 能原生執行的 x64 或 arm64 Linux host。這不等於本輪發布 multi-architecture image；CI會cross-build兩個architecture，但完整runtime journey只在GitHub-hosted runner的native architecture執行。README需分開陳述兩種coverage。
 
-CI 另以 Buildx 和 QEMU 完成 `linux/amd64,linux/arm64` cross-build，輸出 `type=oci,tar=false` 的本機 OCI layout，不使用 `--push`。`scripts/docker-platforms.mjs` 從 `index.json` 開始解析 referenced blobs，驗證每個 descriptor 的 SHA-256、media type與檔案存在，最後要求 image manifests 的 platform set 精確等於 `linux/amd64`、`linux/arm64`。Buildx provenance descriptors若保留，validator會將其與 runnable image manifest分開，不把attestation誤算成第三個platform。
+CI 另以 Buildx 和 QEMU 完成 `linux/amd64,linux/arm64` cross-build，輸出 `type=oci,tar=false` 的本機 OCI layout，不使用 `--push`。`scripts/docker/platforms.mjs` 從 `index.json` 開始解析 referenced blobs，驗證每個 descriptor 的 SHA-256、media type與檔案存在，最後要求 image manifests 的 platform set 精確等於 `linux/amd64`、`linux/arm64`。Buildx provenance descriptors若保留，validator會將其與 runnable image manifest分開，不把attestation誤算成第三個platform。
 
 Runtime smoke 另以 Docker daemon回報的native architecture執行 `docker buildx build --load --platform linux/<native>`，只接受amd64或arm64。Cross-build證明兩個target能完成native dependency與image build；native smoke證明目前runner architecture的image可執行。兩項證據分開呈現。
 
@@ -260,7 +264,7 @@ Smoke 使用官方Caddy image的固定version與digest，先執行 `caddy hash-p
 2. **Production deploy shape（additive）**：限制 Server package files，新增 Dockerfile 與 `.dockerignore`；在本機 build image，inspect filesystem、user 與 entrypoint。
 3. **Compose deployment（additive）**：新增三 listeners、named volume、loopback host ports、healthcheck、hardening 與 graceful stop 設定。
 4. **Cross-platform build gate（additive）**：新增 Buildx OCI exporter與manifest validator，要求amd64/arm64都build成功且不push。
-5. **Real container integration（additive）**：新增 `scripts/docker-smoke.mjs`，完成publish/history、Artifact、Metrics isolation、invalid config、SIGTERM、fresh-container persistence、Caddy routing與owned cleanup journeys。
+5. **Real container integration（additive）**：新增 `scripts/docker/smoke.mjs`、共享state contract與cleanup，完成publish/history、Artifact、Metrics isolation、invalid config、SIGTERM、fresh-container persistence、Caddy routing與owned cleanup journeys。
 6. **CI gate（additive）**：將platform build與native smoke放進獨立唯讀job。Job不登入或寫入任何registry。
 7. **Operations handoff（additive）**：補 Caddy example、README 與 operations 文件，明確寫出 reverse proxy access control、TLS ownership、single replica 與 stopped-volume backup 限制。
 
@@ -326,8 +330,8 @@ History assertion不只比較array長度。Smoke保存v1/v2的deployment ID、ve
 1. Checkout repository，且 `persist-credentials: false`。
 2. Setup Node 24，供 OCI validator與smoke orchestrator使用；不需要host pnpm install。
 3. 以固定commit SHA的QEMU與Buildx Actions建立builder，印出Docker Engine、Buildx、Compose versions與daemon native architecture。
-4. 執行 `node scripts/docker-platforms.mjs`：Buildx建置`linux/amd64,linux/arm64`本機OCI layout，禁止push，解析manifests確認兩個platform。
-5. 執行 `node scripts/docker-smoke.mjs`：另build/load native platform image，再跑Server、invalid config、restart與Caddy journeys。
+4. 執行 `node scripts/docker/platforms.mjs`：Buildx建置`linux/amd64,linux/arm64`本機OCI layout，禁止push，解析manifests確認兩個platform。
+5. 執行 `node scripts/docker/smoke.mjs`：另build/load native platform image，再跑Server、invalid config、restart與Caddy journeys；`scripts/docker/cleanup.mjs`在success/failure都驗證state後清理。
 6. Job timeout 25分鐘；`always()`執行相同run identity的精確cleanup safeguard。
 
 Workflow 保持 `permissions: contents: read`。沒有 `docker login`、Buildx push、GHCR package permission、image artifact upload或tag release trigger。雙平台OCI layout只存在runner temp目錄；native image只存在runner Docker daemon。是否發布image留待另一次設計處理signing、SBOM、provenance與retention。

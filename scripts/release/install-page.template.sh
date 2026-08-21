@@ -6,7 +6,7 @@ fail() {
   exit 1
 }
 
-for command_name in node curl tar; do
+for command_name in node curl tar cat; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 
@@ -19,15 +19,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-awk '/^__OPENPAGE_RUNTIME_BEGIN__$/{emit=1;next}/^__OPENPAGE_RUNTIME_END__$/{emit=0}emit' "$0" > "$installer_tmp/runtime.mjs"
-awk '/^__OPENPAGE_ARCHIVE_POLICY_BEGIN__$/{emit=1;next}/^__OPENPAGE_ARCHIVE_POLICY_END__$/{emit=0}emit' "$0" > "$installer_tmp/archive-policy.mjs"
-awk '/^__OPENPAGE_DISTRIBUTION_CONTRACT_BEGIN__$/{emit=1;next}/^__OPENPAGE_DISTRIBUTION_CONTRACT_END__$/{emit=0}emit' "$0" > "$installer_tmp/distribution-contract.mjs"
-
-OPENPAGE_INSTALLER_TEMP="$installer_tmp" exec node "$installer_tmp/runtime.mjs" "$@"
-exit 1
-
-: <<'__OPENPAGE_EMBEDDED_SOURCES__'
-__OPENPAGE_RUNTIME_BEGIN__
+cat > "$installer_tmp/runtime.mjs" <<'__OPENPAGE_RUNTIME_END__'
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -668,6 +660,12 @@ function assertLauncher(paths) {
 }
 
 function assertManagedInstall(paths, validateLauncher = true) {
+  const payloadStat = lstatMaybe(paths.payload);
+  const versionsStat = lstatMaybe(paths.versions);
+  const stateStat = lstatMaybe(paths.state);
+  if (!payloadStat?.isDirectory() || payloadStat.isSymbolicLink() || (payloadStat.mode & 0o777) !== 0o755) fail(`managed payload directory is missing or altered: ${paths.payload}`);
+  if (!versionsStat?.isDirectory() || versionsStat.isSymbolicLink() || (versionsStat.mode & 0o777) !== 0o755) fail(`managed versions directory is missing or altered: ${paths.versions}`);
+  if (!stateStat?.isFile() || stateStat.isSymbolicLink() || (stateStat.mode & 0o777) !== 0o600) fail(`managed state file is missing or altered: ${paths.state}`);
   const state = readJson(paths.state);
   if (!hasExactKeys(state, ["schemaVersion", "owner", "canonicalPrefix", "currentVersion", "cliAssetSha256", "installerVersion"]) || !isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
   const payloadEntries = readdirSync(paths.payload).sort();
@@ -681,7 +679,7 @@ function assertManagedInstall(paths, validateLauncher = true) {
     if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(installedVersion)) fail(`managed versions directory contains an unowned path: ${installedVersion}`);
     assertVersionTree(path.join(paths.versions, installedVersion), installedVersion, installedVersion === state.currentVersion ? state.cliAssetSha256 : undefined);
   }
-  if (validateLauncher) assertLauncher(paths);
+  if (validateLauncher && !assertLauncher(paths)) fail(`managed page launcher is missing: ${paths.launcher}`);
   return state;
 }
 
@@ -898,10 +896,12 @@ main().catch((error) => {
   process.exitCode = 1;
 });
 __OPENPAGE_RUNTIME_END__
-__OPENPAGE_DISTRIBUTION_CONTRACT_BEGIN__
+cat > "$installer_tmp/distribution-contract.mjs" <<'__OPENPAGE_DISTRIBUTION_CONTRACT_END__'
 @OPENPAGE_DISTRIBUTION_CONTRACT_SOURCE@
 __OPENPAGE_DISTRIBUTION_CONTRACT_END__
-__OPENPAGE_ARCHIVE_POLICY_BEGIN__
+cat > "$installer_tmp/archive-policy.mjs" <<'__OPENPAGE_ARCHIVE_POLICY_END__'
 @OPENPAGE_ARCHIVE_POLICY_SOURCE@
 __OPENPAGE_ARCHIVE_POLICY_END__
-__OPENPAGE_EMBEDDED_SOURCES__
+
+OPENPAGE_INSTALLER_TEMP="$installer_tmp" exec node "$installer_tmp/runtime.mjs" "$@"
+exit 1

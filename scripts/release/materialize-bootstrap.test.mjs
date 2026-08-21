@@ -88,6 +88,7 @@ test("exact candidate installer and assets upgrade the tracked bootstrap from 0.
       ["awk", "/usr/bin/awk"],
       ["mktemp", "/usr/bin/mktemp"],
       ["rm", "/bin/rm"],
+      ["cat", "/bin/cat"],
       ["tar", "/usr/bin/tar"],
     ]) {
       await symlink(target, path.join(commands, name));
