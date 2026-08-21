@@ -32,6 +32,17 @@ RUN pnpm --filter @static-html-publishing/server... \
       --filter @static-html-publishing/web... build \
     && pnpm --config.inject-workspace-packages=true \
       --filter @static-html-publishing/server deploy --prod /runtime/apps/server \
+    && rm -f /runtime/apps/server/pnpm-lock.yaml \
+      /runtime/apps/server/pnpm-workspace.yaml \
+      /runtime/apps/server/node_modules/.modules.yaml \
+      /runtime/apps/server/node_modules/.package-map.json \
+      /runtime/apps/server/node_modules/.pnpm/lock.yaml \
+      /runtime/apps/server/node_modules/.pnpm-workspace-state-v1.json \
+    && find /runtime/apps/server/dist -type f \
+      \( -name '*.d.ts' -o -name '*.d.ts.map' -o -name '*.js.map' \) -delete \
+    && find /runtime/apps/server/node_modules -depth -type d \
+      \( -name test -o -name tests -o -name __tests__ \) \
+      -exec rm -rf -- {} + \
     && mkdir -p /runtime/apps/web /runtime/migrations \
     && cp -R apps/web/dist /runtime/apps/web/dist \
     && cp migrations/*.sql /runtime/migrations/ \

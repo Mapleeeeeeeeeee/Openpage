@@ -938,13 +938,13 @@ __OPENPAGE_DISTRIBUTION_CONTRACT_END__
 __OPENPAGE_ARCHIVE_POLICY_BEGIN__
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+import { createReadStream } from "node:fs";
+import { createGunzip } from "node:zlib";
 import {
   chmod,
   lstat,
   mkdir,
   open,
-  readFile,
   readdir,
   readlink,
   realpath,
@@ -963,6 +963,8 @@ const LIMITS = Object.freeze({
 });
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const SHA256 = /^[a-f0-9]{64}$/u;
+const MAX_PAX_BYTES = 16 * 1024;
+const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 
 function fail(message) {
   throw new Error(`Invalid Openpage archive: ${message}`);
@@ -1084,6 +1086,234 @@ function headerPath(header) {
   const name = decode(trimNul(header.subarray(0, 100)), "tar path");
   const prefix = decode(trimNul(header.subarray(345, 500)), "tar prefix");
   return prefix ? `${prefix}/${name}` : name;
+}
+
+class ExactStreamReader {
+  #iterator;
+  #chunk = Buffer.alloc(0);
+  #offset = 0;
+  #total = 0;
+
+  constructor(stream) {
+    this.#iterator = stream[Symbol.asyncIterator]();
+  }
+
+  async read(size, consume, allowEof = false) {
+    let remaining = size;
+    let consumed = false;
+    while (remaining > 0) {
+      if (this.#offset === this.#chunk.length) {
+        const next = await this.#iterator.next();
+        if (next.done) {
+          if (allowEof && !consumed) return false;
+          fail("truncated tar entry");
+        }
+        this.#chunk = Buffer.from(next.value);
+        this.#offset = 0;
+      }
+      const length = Math.min(remaining, this.#chunk.length - this.#offset);
+      const slice = this.#chunk.subarray(this.#offset, this.#offset + length);
+      this.#offset += length;
+      remaining -= length;
+      consumed = true;
+      this.#total += length;
+      if (this.#total > LIMITS.uncompressedBytes)
+        fail("uncompressed size limit exceeded");
+      await consume(slice);
+    }
+    return true;
+  }
+
+  async drainZeros() {
+    while (true) {
+      let foundNonZero = false;
+      const present = await this.read(
+        1,
+        (chunk) => {
+          foundNonZero = chunk[0] !== 0;
+        },
+        true,
+      );
+      if (!present) return;
+      if (foundNonZero) fail("archive has trailing non-zero data");
+    }
+  }
+}
+
+async function scanTarGzip(archivePath, { visitor, manifestPath } = {}) {
+  const gunzip = createGunzip();
+  const input = createReadStream(archivePath, { highWaterMark: 64 * 1024 });
+  input.pipe(gunzip);
+  const reader = new ExactStreamReader(gunzip);
+  const entries = [];
+  const paths = new Set();
+  let pendingPax;
+  let zeroBlocks = 0;
+  let archiveMtime;
+  try {
+    while (true) {
+      const header = Buffer.allocUnsafe(512);
+      let headerOffset = 0;
+      const present = await reader.read(
+        512,
+        (chunk) => {
+          chunk.copy(header, headerOffset);
+          headerOffset += chunk.length;
+        },
+        true,
+      );
+      if (!present) break;
+      if (header.every((byte) => byte === 0)) {
+        zeroBlocks += 1;
+        if (zeroBlocks === 2) break;
+        continue;
+      }
+      if (zeroBlocks !== 0)
+        fail("non-zero header after archive terminator began");
+      const storedChecksum = parseOctal(
+        header.subarray(148, 156),
+        "tar checksum",
+      );
+      if (storedChecksum !== tarChecksum(header))
+        fail("tar header checksum mismatch");
+      if (
+        parseOctal(header.subarray(108, 116), "tar uid") !== 0 ||
+        parseOctal(header.subarray(116, 124), "tar gid") !== 0
+      )
+        fail("tar uid and gid must be zero");
+      if (
+        !header.subarray(257, 263).equals(Buffer.from("ustar\0")) ||
+        !header.subarray(263, 265).equals(Buffer.from("00"))
+      )
+        fail("tar header must use POSIX ustar format");
+      if (
+        trimNul(header.subarray(265, 297)).length !== 0 ||
+        trimNul(header.subarray(297, 329)).length !== 0
+      )
+        fail("tar owner and group names must be empty");
+      const typeFlag = String.fromCharCode(header[156] || 0x30);
+      if (!["0", "\0", "5", "2", "x"].includes(typeFlag))
+        fail(`unsupported tar entry type: ${JSON.stringify(typeFlag)}`);
+      const headerSize = parseOctal(header.subarray(124, 136), "tar size");
+      let entrySize = headerSize;
+      if (typeFlag !== "x" && pendingPax?.size !== undefined) {
+        if (!/^(0|[1-9][0-9]*)$/u.test(pendingPax.size))
+          fail("PAX size is invalid");
+        entrySize = Number(pendingPax.size);
+      }
+      if (!Number.isSafeInteger(entrySize) || entrySize > LIMITS.fileBytes)
+        fail("single entry size limit exceeded");
+      if (typeFlag === "x" && entrySize > MAX_PAX_BYTES)
+        fail("PAX header size limit exceeded");
+
+      if (typeFlag === "x") {
+        if (pendingPax !== undefined)
+          fail("consecutive PAX headers are not supported");
+        const chunks = [];
+        await reader.read(entrySize, (chunk) =>
+          chunks.push(Buffer.from(chunk)),
+        );
+        const padding = (512 - (entrySize % 512)) % 512;
+        await reader.read(padding, (chunk) => {
+          if (!chunk.every((byte) => byte === 0)) fail("non-zero tar padding");
+        });
+        pendingPax = parsePax(Buffer.concat(chunks));
+        continue;
+      }
+      const pax = pendingPax ?? Object.create(null);
+      pendingPax = undefined;
+      if (
+        pax.mtime !== undefined &&
+        !/^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/u.test(pax.mtime)
+      )
+        fail("PAX mtime is invalid");
+      const effectiveMtime =
+        pax.mtime ?? String(parseOctal(header.subarray(136, 148), "tar mtime"));
+      if (archiveMtime === undefined) archiveMtime = effectiveMtime;
+      else if (effectiveMtime !== archiveMtime)
+        fail("tar entries do not share one deterministic mtime");
+      let entryPath = pax.path ?? headerPath(header);
+      if (typeFlag === "5" && entryPath.endsWith("/"))
+        entryPath = entryPath.slice(0, -1);
+      validatePath(entryPath);
+      if (paths.has(entryPath)) fail(`duplicate path: ${entryPath}`);
+      paths.add(entryPath);
+      const mode = parseOctal(header.subarray(100, 108), "tar mode") & 0o777;
+      const target =
+        pax.linkpath ??
+        decode(trimNul(header.subarray(157, 257)), "link target");
+      if (typeFlag === "2")
+        validateLinkTarget(target, `symlink target for ${entryPath}`);
+      if (typeFlag !== "0" && typeFlag !== "\0" && entrySize !== 0)
+        fail(`non-file entry has content: ${entryPath}`);
+      const type =
+        typeFlag === "5" ? "directory" : typeFlag === "2" ? "symlink" : "file";
+      const baseEntry = {
+        path: entryPath,
+        type,
+        mode,
+        ...(type === "symlink" ? { target } : {}),
+        ...(type === "file" ? { size: entrySize } : {}),
+      };
+      if (entryPath === manifestPath && entrySize > MAX_MANIFEST_BYTES)
+        fail("manifest.json size limit exceeded");
+      const sink = await visitor?.start?.(baseEntry, entries.length);
+      const digest = type === "file" ? createHash("sha256") : undefined;
+      const magic = Buffer.alloc(4);
+      let magicLength = 0;
+      const manifestChunks = entryPath === manifestPath ? [] : undefined;
+      let sinkCompleted = false;
+      try {
+        await reader.read(entrySize, async (chunk) => {
+          digest?.update(chunk);
+          if (magicLength < 4) {
+            const count = Math.min(4 - magicLength, chunk.length);
+            chunk.copy(magic, magicLength, 0, count);
+            magicLength += count;
+          }
+          manifestChunks?.push(Buffer.from(chunk));
+          await sink?.write?.(chunk);
+        });
+        const padding = (512 - (entrySize % 512)) % 512;
+        await reader.read(padding, (chunk) => {
+          if (!chunk.every((byte) => byte === 0)) fail("non-zero tar padding");
+        });
+        await sink?.end?.();
+        sinkCompleted = true;
+      } finally {
+        if (!sinkCompleted) await sink?.abort?.();
+      }
+      entries.push({
+        ...baseEntry,
+        ...(type === "file"
+          ? {
+              sha256: digest.digest("hex"),
+              magic: magic.subarray(0, magicLength).toString("hex"),
+              ...(manifestChunks === undefined
+                ? {}
+                : { content: Buffer.concat(manifestChunks) }),
+            }
+          : {}),
+      });
+      if (entries.length > LIMITS.entries) fail("entry count limit exceeded");
+    }
+    if (pendingPax !== undefined) fail("PAX header has no following entry");
+    if (zeroBlocks !== 2) fail("archive is missing two zero terminator blocks");
+    await reader.drainZeros();
+    return entries;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Invalid Openpage archive:")
+    )
+      throw error;
+    fail(
+      `gzip decompression failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    input.destroy();
+    gunzip.destroy();
+  }
 }
 
 export function parseTarBuffer(tarBuffer) {
@@ -1285,6 +1515,7 @@ function validateProductPath(product, entry) {
         ".modules.yaml",
         ".package-map.json",
         ".pnpm-workspace-state-v1.json",
+        "lock.yaml",
       ].includes(segment)
     ) {
       fail(`CLI entry contains removed workspace metadata: ${entry.path}`);
@@ -1303,6 +1534,17 @@ function validateProductPath(product, entry) {
   if (entry.mode !== expectedMode) fail(`non-canonical mode for ${entry.path}`);
   if (entry.type === "file" && entry.path.endsWith(".node"))
     fail(`native addon is forbidden: ${entry.path}`);
+  if (
+    entry.type === "file" &&
+    (/\.d\.(?:c|m)?ts$/u.test(entry.path) || entry.path.endsWith(".map"))
+  )
+    fail(`development-only file is forbidden: ${entry.path}`);
+  if (
+    entry.path
+      .split("/")
+      .some((segment) => ["test", "tests", "__tests__"].includes(segment))
+  )
+    fail(`test-only tree is forbidden: ${entry.path}`);
 }
 
 function resolveSymlink(entry, entriesByPath, visiting) {
@@ -1406,10 +1648,13 @@ export function validateParsedArchive(entries, product) {
     )
       fail(`manifest mismatch: ${expected.path}`);
     if (expected.type === "file") {
-      const digest = createHash("sha256").update(actual.content).digest("hex");
+      const digest =
+        actual.sha256 ??
+        createHash("sha256").update(actual.content).digest("hex");
       if (actual.size !== expected.size || digest !== expected.sha256)
         fail(`file identity mismatch: ${expected.path}`);
-      const magic = actual.content.subarray(0, 4).toString("hex");
+      const magic =
+        actual.magic ?? actual.content.subarray(0, 4).toString("hex");
       if (
         magic === "7f454c46" ||
         ["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe"].includes(
@@ -1463,18 +1708,21 @@ export async function readAndValidateArchive(archivePath, product) {
     fail("archive input must be a regular file");
   if (archiveStats.size > LIMITS.compressedBytes)
     fail("compressed size limit exceeded");
-  const compressed = await readFile(archivePath);
-  let tar;
-  try {
-    tar = gunzipSync(compressed, { maxOutputLength: LIMITS.uncompressedBytes });
-  } catch (error) {
-    fail(
-      `gzip decompression failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  const entries = parseTarBuffer(tar);
+  const entries = await scanTarGzip(archivePath, {
+    manifestPath: `${ARCHIVE_ROOTS[product]}/manifest.json`,
+  });
   const identity = validateParsedArchive(entries, product);
-  return { ...identity, entries };
+  return {
+    ...identity,
+    entries,
+    archivePath,
+    archiveIdentity: {
+      dev: archiveStats.dev,
+      ino: archiveStats.ino,
+      size: archiveStats.size,
+      mtimeMs: archiveStats.mtimeMs,
+    },
+  };
 }
 
 async function assertEmptyExtractionTarget(extractTo) {
@@ -1489,31 +1737,71 @@ async function assertEmptyExtractionTarget(extractTo) {
 
 export async function extractValidatedArchive(validated, extractTo) {
   await assertEmptyExtractionTarget(extractTo);
-  for (const entry of validated.entries.filter(
-    (item) => item.type === "directory",
-  )) {
-    const destination = path.join(extractTo, ...entry.path.split("/"));
-    await mkdir(destination, { mode: entry.mode });
-    await chmod(destination, entry.mode);
-  }
-  for (const entry of validated.entries.filter(
-    (item) => item.type === "file",
-  )) {
-    const destination = path.join(extractTo, ...entry.path.split("/"));
-    const handle = await open(destination, "wx", entry.mode);
-    try {
-      await handle.writeFile(entry.content);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await chmod(destination, entry.mode);
-  }
-  for (const entry of validated.entries.filter(
-    (item) => item.type === "symlink",
-  )) {
-    await symlink(entry.target, path.join(extractTo, ...entry.path.split("/")));
-  }
+  if (validated.archivePath === undefined)
+    fail("streaming extraction requires an archive path");
+  const before = await lstat(validated.archivePath);
+  const expectedIdentity = validated.archiveIdentity;
+  if (
+    before.dev !== expectedIdentity.dev ||
+    before.ino !== expectedIdentity.ino ||
+    before.size !== expectedIdentity.size ||
+    before.mtimeMs !== expectedIdentity.mtimeMs
+  )
+    fail("archive changed after preflight validation");
+  const extractedEntries = await scanTarGzip(validated.archivePath, {
+    manifestPath: `${validated.root}/manifest.json`,
+    visitor: {
+      async start(entry, index) {
+        const expected = validated.entries[index];
+        if (
+          expected === undefined ||
+          expected.path !== entry.path ||
+          expected.type !== entry.type ||
+          expected.mode !== entry.mode ||
+          expected.size !== entry.size ||
+          expected.target !== entry.target
+        )
+          fail("archive changed after preflight validation");
+        const destination = path.join(extractTo, ...entry.path.split("/"));
+        if (entry.type === "directory") {
+          await mkdir(destination, { mode: entry.mode });
+          await chmod(destination, entry.mode);
+          return undefined;
+        }
+        if (entry.type === "symlink") {
+          await symlink(entry.target, destination);
+          return undefined;
+        }
+        const handle = await open(destination, "wx", entry.mode);
+        return {
+          write: (chunk) => handle.writeFile(chunk),
+          async end() {
+            await handle.sync();
+            await handle.close();
+            await chmod(destination, entry.mode);
+          },
+          async abort() {
+            await handle.close().catch(() => undefined);
+          },
+        };
+      },
+    },
+  });
+  if (
+    extractedEntries.length !== validated.entries.length ||
+    extractedEntries.some(
+      (entry, index) => entry.sha256 !== validated.entries[index].sha256,
+    )
+  )
+    fail("archive changed after preflight validation");
+  const after = await lstat(validated.archivePath);
+  if (
+    after.dev !== expectedIdentity.dev ||
+    after.ino !== expectedIdentity.ino ||
+    after.size !== expectedIdentity.size ||
+    after.mtimeMs !== expectedIdentity.mtimeMs
+  )
+    fail("archive changed during extraction");
   await validateExtractedArchive({
     extractTo,
     product: validated.manifest.product,
@@ -1569,11 +1857,10 @@ export async function validateExtractedArchive({
     )
       fail(`extracted identity mismatch: ${relative}`);
     if (item.type === "file") {
-      const bytes = await readFile(item.absolutePath);
+      const identity = await digestFile(item.absolutePath);
       if (
-        bytes.length !== expectedEntry.size ||
-        createHash("sha256").update(bytes).digest("hex") !==
-          expectedEntry.sha256
+        identity.size !== expectedEntry.size ||
+        identity.sha256 !== expectedEntry.sha256
       )
         fail(`extracted file mismatch: ${relative}`);
     }
@@ -1588,6 +1875,18 @@ export async function validateExtractedArchive({
         fail(`extracted symlink escapes root: ${relative}`);
     }
   }
+}
+
+async function digestFile(filePath) {
+  const digest = createHash("sha256");
+  let size = 0;
+  for await (const chunk of createReadStream(filePath, {
+    highWaterMark: 64 * 1024,
+  })) {
+    digest.update(chunk);
+    size += chunk.length;
+  }
+  return { size, sha256: digest.digest("hex") };
 }
 
 export async function verifyArchive({ archivePath, product, extractTo }) {

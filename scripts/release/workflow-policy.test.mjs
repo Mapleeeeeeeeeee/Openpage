@@ -42,7 +42,19 @@ export function assertCiPolicy(source) {
   );
   assert.match(source, /^permissions:\n  contents: read$/m);
   assert.doesNotMatch(source, /contents:\s+write/);
-  assert.match(jobSource(source, "package"), /needs: quality/);
+  const packageJob = jobSource(source, "package");
+  assert.match(
+    packageJob,
+    /release:verify --assets release-assets > release-metadata\/distribution\.json/,
+  );
+  assert.match(packageJob, /\.distribution\.assetNames\[\]/);
+  assert.match(packageJob, /done < release-metadata\/release-assets\.txt/);
+  for (const asset of ASSET_NAMES)
+    assert.doesNotMatch(
+      packageJob,
+      new RegExp(asset.replaceAll(".", "\\.")),
+      `CI must consume verifier metadata instead of spelling ${asset}`,
+    );
   assert.match(source, /pnpm run ci/);
   assert.match(source, /pnpm release:package/);
   assert.match(source, /pnpm release:verify/);

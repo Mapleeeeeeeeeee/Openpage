@@ -19,8 +19,6 @@ services:
       METRICS_ENABLED: "true"
       METRICS_HOST: 0.0.0.0
       METRICS_PORT: 9464
-    labels:
-      io.openpage.docker-smoke.run: ${OPENPAGE_RUN_ID:-manual}
     ports:
       - name: management
         target: 3000
@@ -64,10 +62,3 @@ services:
 
 volumes:
   openpage-data:
-    labels:
-      io.openpage.docker-smoke.run: ${OPENPAGE_RUN_ID:-manual}
-
-networks:
-  default:
-    labels:
-      io.openpage.docker-smoke.run: ${OPENPAGE_RUN_ID:-manual}

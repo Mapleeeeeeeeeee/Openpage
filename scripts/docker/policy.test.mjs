@@ -19,6 +19,21 @@ test("Dockerfile builds a minimal Node 24 non-root runtime", async () => {
   assert.match(source, /^CMD \["node", "apps\/server\/dist\/main\.js"\]$/mu);
   assert.doesNotMatch(source, /^COPY \. /mu);
   assert.doesNotMatch(source, /(?:npm|pnpm) (?:run )?dev/u);
+  for (const metadata of [
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "node_modules/.modules.yaml",
+    "node_modules/.package-map.json",
+    "node_modules/.pnpm/lock.yaml",
+    "node_modules/.pnpm-workspace-state-v1.json",
+  ]) {
+    assert.match(source, new RegExp(escapePattern(metadata), "u"));
+  }
+  assert.match(source, /find \/runtime\/apps\/server\/dist -type f/u);
+  assert.match(source, /-name '\*\.d\.ts'/u);
+  assert.match(source, /-name '\*\.js\.map'/u);
+  assert.match(source, /-name __tests__/u);
+  assert.doesNotMatch(source, /-name (?:src|LICENSE|LICENCE)/u);
 });
 
 test("Server package limits production deploy files to dist", async () => {
@@ -45,6 +60,7 @@ test("Docker build context excludes local outputs, credentials, and persistent d
 
 test("Compose binds three planes to loopback and hardens the container", async () => {
   const source = await sourceFile("compose.yaml");
+  const smokeOverride = await sourceFile("scripts/docker/compose.smoke.yaml");
   assert.equal(
     matches(
       source,
@@ -61,11 +77,12 @@ test("Compose binds three planes to loopback and hardens the container", async (
   assert.match(source, /no-new-privileges:true/u);
   assert.match(source, /\/tmp:rw,noexec,nosuid,nodev/u);
   assert.match(source, /openpage-data:\/data/u);
+  assert.doesNotMatch(source, /OPENPAGE_RUN_ID|docker-smoke/u);
   assert.equal(
     matches(
-      source,
+      smokeOverride,
       new RegExp(
-        `^\\s+${escapePattern(DOCKER_SMOKE_OWNERSHIP_LABEL)}: \\$\\{OPENPAGE_RUN_ID:-manual\\}$`,
+        `^\\s+${escapePattern(DOCKER_SMOKE_OWNERSHIP_LABEL)}: ${escapePattern("${OPENPAGE_RUN_ID:?OPENPAGE_RUN_ID is required}")}$`,
         "gmu",
       ),
     ),
@@ -118,15 +135,26 @@ test("Docker CI is read-only, bounded, pinned, and has an always cleanup", async
     dockerJob,
     /docker\s+login|--push|ghcr\.io|packages:\s*write/iu,
   );
+  const packageJob = source.slice(
+    source.indexOf("  package:\n"),
+    source.indexOf("  docker:\n"),
+  );
+  assert.doesNotMatch(packageJob, /^\s+needs:/mu);
 });
 
 test("Build and smoke scripts cannot publish container images", async () => {
   const platforms = await sourceFile("scripts/docker/platforms.mjs");
   const smoke = await sourceFile("scripts/docker/smoke.mjs");
   assert.match(platforms, /type=oci,dest=\$\{layout\},tar=false/u);
+  assert.match(platforms, /createReadStream\(filename\)/u);
+  assert.match(platforms, /await stat\(filename\)/u);
+  assert.match(platforms, /jsonBlobs: new Map\(\)/u);
+  assert.doesNotMatch(platforms, /readDescriptorBlob/u);
   assert.match(platforms, /linux\/amd64/u);
   assert.match(platforms, /linux\/arm64/u);
   assert.match(smoke, /"--load"/u);
+  assert.match(smoke, /scripts\/docker\/compose\.smoke\.yaml/u);
+  assert.match(smoke, /Runtime image contains development-only paths/u);
   assert.match(smoke, /State\.ExitCode === 0/u);
   assert.match(smoke, /State\.OOMKilled === false/u);
   assert.match(smoke, /caddy:2\.10\.2-alpine@sha256:[a-f0-9]{64}/u);

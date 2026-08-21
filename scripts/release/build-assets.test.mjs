@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cp, mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { buildReleaseAssets } from "./build-assets.mjs";
+import { readAndValidateArchive } from "./archive-policy.mjs";
+import { ARCHIVE_ASSETS } from "./distribution-contract.mjs";
+
+const execFileAsync = promisify(execFile);
+const sourceWorkspace = fileURLToPath(new URL("../../", import.meta.url));
+
+async function digest(filePath) {
+  return createHash("sha256")
+    .update(await readFile(filePath))
+    .digest("hex");
+}
+
+test("CLI packaging is checkout-path independent and contains runtime files only", async () => {
+  const temporary = await mkdtemp(path.join(tmpdir(), "openpage-two-roots-"));
+  try {
+    const hashes = [];
+    const entryIdentities = [];
+    for (const rootName of ["checkout-a", "a-much-longer-checkout-b"]) {
+      const workspace = path.join(temporary, rootName);
+      await cp(sourceWorkspace, workspace, {
+        recursive: true,
+        dereference: false,
+        filter(source) {
+          const relative = path.relative(sourceWorkspace, source);
+          return !relative
+            .split(path.sep)
+            .some(
+              (segment) => segment === ".git" || segment === "node_modules",
+            );
+        },
+      });
+      await execFileAsync(
+        "pnpm",
+        ["install", "--offline", "--frozen-lockfile"],
+        {
+          cwd: workspace,
+          env: { ...process.env, CI: "true" },
+          encoding: "utf8",
+          maxBuffer: 20 * 1024 * 1024,
+        },
+      );
+      const output = path.join(temporary, `${rootName}-assets`);
+      await mkdir(output);
+      await buildReleaseAssets({
+        workspaceDirectory: workspace,
+        outputDirectory: output,
+      });
+      const archivePath = path.join(output, ARCHIVE_ASSETS.cli);
+      hashes.push(await digest(archivePath));
+      const validated = await readAndValidateArchive(archivePath, "cli");
+      entryIdentities.push(
+        validated.manifest.entries.map((entry) => ({
+          path: entry.path,
+          size: entry.size,
+          sha256: entry.sha256,
+          target: entry.target,
+        })),
+      );
+      const paths = validated.manifest.entries.map((entry) => entry.path);
+      assert.equal(
+        paths.some(
+          (entryPath) =>
+            /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)/u.test(entryPath) ||
+            /\.d\.(?:c|m)?ts$/u.test(entryPath) ||
+            entryPath.endsWith(".map"),
+        ),
+        false,
+      );
+      assert.equal(
+        validated.entries.some((entry) =>
+          entry.content?.includes(Buffer.from(workspace)),
+        ),
+        false,
+      );
+    }
+    assert.deepEqual(entryIdentities[0], entryIdentities[1]);
+    assert.equal(hashes[0], hashes[1]);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});

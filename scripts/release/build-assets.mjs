@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { gzipSync } from "node:zlib";
+import { createReadStream, createWriteStream } from "node:fs";
+import { createGzip } from "node:zlib";
 import {
   chmod,
   cp,
@@ -12,12 +13,17 @@ import {
   realpath,
   readdir,
   readlink,
+  rename,
   rm,
+  symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   collectTreeEntries,
@@ -44,7 +50,9 @@ const REMOVED_METADATA = new Set([
   ".modules.yaml",
   ".package-map.json",
   ".pnpm-workspace-state-v1.json",
+  "lock.yaml",
 ]);
+const TEST_ONLY_DIRECTORIES = new Set(["test", "tests", "__tests__"]);
 
 function octal(value, width) {
   const encoded = value.toString(8).padStart(width - 1, "0");
@@ -113,7 +121,7 @@ function pad512(bytes) {
   return remainder === 0 ? Buffer.alloc(0) : Buffer.alloc(512 - remainder);
 }
 
-async function tarPartsForEntry(
+async function* tarPartsForEntry(
   rootDirectory,
   archivePath,
   entry,
@@ -122,41 +130,38 @@ async function tarPartsForEntry(
 ) {
   const absolutePath = path.join(rootDirectory, ...entry.path.split("/"));
   const target = entry.type === "symlink" ? await readlink(absolutePath) : "";
-  const content =
-    entry.type === "file" ? await readFile(absolutePath) : Buffer.alloc(0);
+  const size = entry.type === "file" ? entry.size : 0;
   const pax = [];
   if (splitUstarPath(archivePath) === undefined)
     pax.push(paxRecord("path", archivePath));
   if (entry.type === "symlink" && Buffer.byteLength(target) > 100)
     pax.push(paxRecord("linkpath", target));
-  const parts = [];
   if (pax.length > 0) {
     const paxContent = Buffer.concat(pax);
-    parts.push(
-      tarHeader({
-        entryPath: `PaxHeaders/${String(index).padStart(8, "0")}`,
-        mode: 0o644,
-        size: paxContent.length,
-        type: "x",
-        epoch,
-      }),
-      paxContent,
-      pad512(paxContent),
-    );
-  }
-  parts.push(
-    tarHeader({
-      entryPath: archivePath,
-      mode: entry.mode,
-      size: content.length,
-      type:
-        entry.type === "directory" ? "5" : entry.type === "symlink" ? "2" : "0",
-      target,
+    yield tarHeader({
+      entryPath: `PaxHeaders/${String(index).padStart(8, "0")}`,
+      mode: 0o644,
+      size: paxContent.length,
+      type: "x",
       epoch,
-    }),
-  );
-  if (content.length > 0) parts.push(content, pad512(content));
-  return parts;
+    });
+    yield paxContent;
+    yield pad512(paxContent);
+  }
+  yield tarHeader({
+    entryPath: archivePath,
+    mode: entry.mode,
+    size,
+    type:
+      entry.type === "directory" ? "5" : entry.type === "symlink" ? "2" : "0",
+    target,
+    epoch,
+  });
+  if (size > 0) {
+    yield* createReadStream(absolutePath, { highWaterMark: 64 * 1024 });
+    const remainder = size % 512;
+    if (remainder !== 0) yield Buffer.alloc(512 - remainder);
+  }
 }
 
 export async function createDeterministicArchive({
@@ -170,22 +175,24 @@ export async function createDeterministicArchive({
     { path: "", type: "directory", mode: sourceStats.mode & 0o777 },
     ...(await collectTreeEntries(sourceDirectory)),
   ];
-  const parts = [];
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index];
-    parts.push(
-      ...(await tarPartsForEntry(
+  async function* tarStream() {
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      yield* tarPartsForEntry(
         sourceDirectory,
         entry.path ? `${rootName}/${entry.path}` : rootName,
         entry,
         epoch,
         index,
-      )),
-    );
+      );
+    }
+    yield Buffer.alloc(1024);
   }
-  parts.push(Buffer.alloc(1024));
-  const gzip = gzipSync(Buffer.concat(parts), { level: 9, mtime: 0 });
-  await writeFile(outputPath, gzip, { mode: 0o644 });
+  await pipeline(
+    Readable.from(tarStream()),
+    createGzip({ level: 9, mtime: 0 }),
+    createWriteStream(outputPath, { mode: 0o644, flags: "wx" }),
+  );
 }
 
 async function normalizeTree(rootDirectory, executableRelativePaths) {
@@ -194,7 +201,12 @@ async function normalizeTree(rootDirectory, executableRelativePaths) {
       const childRelative = relative ? `${relative}/${name}` : name;
       const child = path.join(directory, name);
       const stats = await lstat(child);
-      if (REMOVED_METADATA.has(name)) {
+      if (
+        REMOVED_METADATA.has(name) ||
+        (stats.isDirectory() && TEST_ONLY_DIRECTORIES.has(name)) ||
+        (stats.isFile() &&
+          (/\.d\.(?:c|m)?ts$/u.test(name) || name.endsWith(".map")))
+      ) {
         await rm(child, { recursive: true, force: true });
       } else if (stats.isDirectory()) {
         await chmod(child, 0o755);
@@ -213,6 +225,40 @@ async function normalizeTree(rootDirectory, executableRelativePaths) {
   await visit(rootDirectory);
 }
 
+async function canonicalizeInjectedWorkspacePackages(packageDirectory) {
+  const virtualStore = path.join(packageDirectory, "node_modules", ".pnpm");
+  const scopeDirectory = path.join(
+    packageDirectory,
+    "node_modules",
+    "@static-html-publishing",
+  );
+  for (const packageName of ["api-client", "artifact-policy", "contracts"]) {
+    const prefix = `@static-html-publishing+${packageName}@file+`;
+    const matches = (await readdir(virtualStore)).filter((name) =>
+      name.startsWith(prefix),
+    );
+    if (matches.length !== 1)
+      throw new Error(`Expected one injected ${packageName} package`);
+    const source = path.join(virtualStore, matches[0]);
+    const destinationName = `@static-html-publishing+${packageName}@workspace`;
+    await rename(source, path.join(virtualStore, destinationName));
+    const topLevelLink = path.join(scopeDirectory, packageName);
+    await unlink(topLevelLink);
+    await symlink(
+      `../.pnpm/${destinationName}/node_modules/@static-html-publishing/${packageName}`,
+      topLevelLink,
+    );
+  }
+  const packageJsonPath = path.join(packageDirectory, "package.json");
+  const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
+  delete packageJson.injectedDependencies;
+  for (const packageName of ["api-client", "artifact-policy", "contracts"]) {
+    packageJson.dependencies[`@static-html-publishing/${packageName}`] =
+      packageJson.version;
+  }
+  await writeFile(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
+}
+
 async function addManifest(rootDirectory, product, version) {
   const manifest = await createArchiveManifest({
     rootDirectory,
@@ -228,9 +274,12 @@ async function addManifest(rootDirectory, product, version) {
 }
 
 async function sha256(pathname) {
-  return createHash("sha256")
-    .update(await readFile(pathname))
-    .digest("hex");
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(pathname, {
+    highWaterMark: 64 * 1024,
+  }))
+    digest.update(chunk);
+  return digest.digest("hex");
 }
 
 async function buildCli({
@@ -256,6 +305,7 @@ async function buildCli({
     ],
     { cwd: workspaceDirectory, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 },
   );
+  await canonicalizeInjectedWorkspacePackages(packageDirectory);
   await normalizeTree(packageDirectory, new Set(["dist/main.js"]));
   const packageJson = JSON.parse(
     await readFile(path.join(packageDirectory, "package.json"), "utf8"),

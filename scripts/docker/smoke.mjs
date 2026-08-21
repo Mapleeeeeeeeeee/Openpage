@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,6 +89,24 @@ async function verifyPrerequisites() {
 }
 
 async function assertComposePolicy() {
+  const productionResult = await run(
+    "docker",
+    ["compose", "--file", "compose.yaml", "config", "--format", "json"],
+    { cwd: workspace, env: process.env },
+  );
+  const productionConfig = JSON.parse(productionResult.stdout);
+  assert(
+    productionConfig.services?.server?.labels?.[
+      DOCKER_SMOKE_OWNERSHIP_LABEL
+    ] === undefined &&
+      productionConfig.volumes?.["openpage-data"]?.labels?.[
+        DOCKER_SMOKE_OWNERSHIP_LABEL
+      ] === undefined &&
+      productionConfig.networks?.default?.labels?.[
+        DOCKER_SMOKE_OWNERSHIP_LABEL
+      ] === undefined,
+    "Production Compose config contains Docker smoke ownership hooks",
+  );
   const result = await compose(["config", "--format", "json"]);
   const config = JSON.parse(result.stdout);
   const ports = config.services?.server?.ports;
@@ -178,6 +197,17 @@ async function assertRuntimeBoundary(container) {
     "-e",
     "require('node:fs').writeFileSync('/data/.smoke-write','ok')",
   ]);
+  const forbiddenContent = await run("docker", [
+    "exec",
+    container,
+    "node",
+    "-e",
+    `const fs=require('node:fs');const path=require('node:path');const roots=['/opt/openpage/apps/server/dist','/opt/openpage/apps/server/node_modules'];const forbidden=[];for(const root of roots){const stack=[root];while(stack.length){const current=stack.pop();for(const entry of fs.readdirSync(current,{withFileTypes:true})){const value=path.join(current,entry.name);if(entry.isDirectory()){if(['test','tests','__tests__'].includes(entry.name))forbidden.push(value);else stack.push(value);}else if(root.endsWith('/dist')&&(/\\.d\\.ts(?:\\.map)?$/.test(entry.name)||/\\.js\\.map$/.test(entry.name)))forbidden.push(value);}}}const metadata=['pnpm-lock.yaml','pnpm-workspace.yaml','node_modules/.modules.yaml','node_modules/.package-map.json','node_modules/.pnpm/lock.yaml','node_modules/.pnpm-workspace-state-v1.json'].map(value=>path.join('/opt/openpage/apps/server',value)).filter(fs.existsSync);process.stdout.write(JSON.stringify([...forbidden,...metadata]));`,
+  ]);
+  assert(
+    JSON.parse(forbiddenContent.stdout).length === 0,
+    `Runtime image contains development-only paths: ${forbiddenContent.stdout}`,
+  );
 }
 
 async function waitForHealthy(container) {
@@ -382,6 +412,7 @@ async function caddyJourney(origins, journey) {
       "--label",
       ownershipLabel(runId),
       CADDY_IMAGE,
+      "caddy",
       "hash-password",
       "--plaintext",
       password,
@@ -419,6 +450,7 @@ async function caddyJourney(origins, journey) {
       "--volume",
       `${path.join(workspace, "deploy/Caddyfile.example")}:/etc/caddy/Caddyfile:ro`,
       CADDY_IMAGE,
+      "caddy",
       "run",
       "--config",
       "/etc/caddy/Caddyfile",
@@ -427,33 +459,37 @@ async function caddyJourney(origins, journey) {
   );
   const caddyOrigin = await containerPublishedOrigin(name, "8080/tcp");
   await waitForHttp(caddyOrigin, "missing.example.test", 404);
-  const unauthorized = await request(`${caddyOrigin}/health`, {
-    headers: { host: "publisher.example.test" },
-  });
+  const unauthorized = await requestWithHost(
+    `${caddyOrigin}/health`,
+    "publisher.example.test",
+  );
   assert(
     unauthorized.status === 401,
     `Caddy unauthenticated Management returned ${unauthorized.status}`,
   );
-  const authorized = await request(`${caddyOrigin}/health`, {
-    headers: {
-      host: "publisher.example.test",
+  const authorized = await requestWithHost(
+    `${caddyOrigin}/health`,
+    "publisher.example.test",
+    {
       authorization: `Basic ${Buffer.from(`smoke:${password}`).toString("base64")}`,
     },
-  });
+  );
   assert(
     authorized.status === 200,
     `Caddy authenticated Management returned ${authorized.status}`,
   );
-  const artifact = await request(`${caddyOrigin}${journey.artifactPath}`, {
-    headers: { host: "pages.example.test" },
-  });
+  const artifact = await requestWithHost(
+    `${caddyOrigin}${journey.artifactPath}`,
+    "pages.example.test",
+  );
   assert(
     artifact.status === 200 && sha256(artifact.bytes) === journey.artifactHash,
     "Caddy Artifact routing changed bytes",
   );
-  const metrics = await request(`${caddyOrigin}/metrics`, {
-    headers: { host: "metrics.example.test" },
-  });
+  const metrics = await requestWithHost(
+    `${caddyOrigin}/metrics`,
+    "metrics.example.test",
+  );
   assert(
     metrics.status === 404 &&
       !metrics.text.includes("# HELP") &&
@@ -596,6 +632,32 @@ async function request(url, options = {}) {
   };
 }
 
+async function requestWithHost(url, host, headers = {}) {
+  return await new Promise((resolve, reject) => {
+    const request = httpRequest(
+      url,
+      {
+        headers: { ...headers, host },
+        signal: AbortSignal.timeout(10_000),
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => {
+          const bytes = Buffer.concat(chunks);
+          resolve({
+            status: response.statusCode,
+            bytes,
+            text: bytes.toString("utf8"),
+          });
+        });
+      },
+    );
+    request.on("error", reject);
+    request.end();
+  });
+}
+
 async function assertUnreachable(origin) {
   try {
     await request(`${origin}/health`);
@@ -644,11 +706,24 @@ async function inspectContainer(container) {
 }
 
 async function compose(args, options = {}) {
-  return await run("docker", ["compose", "--project-name", project, ...args], {
-    cwd: workspace,
-    env: { ...process.env, ...composeEnv },
-    ...options,
-  });
+  return await run(
+    "docker",
+    [
+      "compose",
+      "--file",
+      "compose.yaml",
+      "--file",
+      "scripts/docker/compose.smoke.yaml",
+      "--project-name",
+      project,
+      ...args,
+    ],
+    {
+      cwd: workspace,
+      env: { ...process.env, ...composeEnv },
+      ...options,
+    },
+  );
 }
 
 async function persistState() {
@@ -721,7 +796,10 @@ function expectedHtmlDeployment(id, versionNumber, totalBytes, isActive) {
   return {
     id,
     versionNumber,
-    label: null,
+    label:
+      versionNumber === 1
+        ? "Initial deployment"
+        : `Deployment ${versionNumber}`,
     sourceKind: "html",
     sourceFilename: "index.html",
     fileCount: 1,

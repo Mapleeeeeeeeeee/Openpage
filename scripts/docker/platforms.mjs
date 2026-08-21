@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,34 +18,45 @@ const MANIFEST_MEDIA_TYPES = new Set([
 ]);
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
-const explicitOutput = optionValue("--output");
-const temporaryRoot = explicitOutput
-  ? null
-  : await mkdtemp(path.join(tmpdir(), "openpage-platforms-"));
-const layout = path.resolve(explicitOutput ?? path.join(temporaryRoot, "oci"));
-
-try {
-  await run(
-    "docker",
-    [
-      "buildx",
-      "build",
-      "--platform",
-      [...EXPECTED_PLATFORMS].join(","),
-      "--output",
-      `type=oci,dest=${layout},tar=false`,
-      workspace,
-    ],
-    { echo: true },
-  );
-  const platforms = await validateLayout(layout);
-  console.log(`Verified OCI platforms: ${[...platforms].sort().join(", ")}`);
-} finally {
-  if (temporaryRoot !== null)
-    await rm(temporaryRoot, { recursive: true, force: true });
+if (
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  await main();
 }
 
-async function validateLayout(directory) {
+async function main() {
+  const explicitOutput = optionValue("--output");
+  const temporaryRoot = explicitOutput
+    ? null
+    : await mkdtemp(path.join(tmpdir(), "openpage-platforms-"));
+  const layout = path.resolve(
+    explicitOutput ?? path.join(temporaryRoot, "oci"),
+  );
+  try {
+    await run(
+      "docker",
+      [
+        "buildx",
+        "build",
+        "--platform",
+        [...EXPECTED_PLATFORMS].join(","),
+        "--output",
+        `type=oci,dest=${layout},tar=false`,
+        workspace,
+      ],
+      { echo: true },
+    );
+    const platforms = await validateLayout(layout);
+    console.log(`Verified OCI platforms: ${[...platforms].sort().join(", ")}`);
+  } finally {
+    if (temporaryRoot !== null)
+      await rm(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
+export async function validateLayout(directory) {
+  const cache = { verifiedBlobs: new Set(), jsonBlobs: new Map() };
   const index = await readJson(path.join(directory, "index.json"));
   if (index.schemaVersion !== 2 || !Array.isArray(index.manifests)) {
     throw new Error(
@@ -53,7 +65,7 @@ async function validateLayout(directory) {
   }
   const runnable = new Set();
   for (const descriptor of index.manifests) {
-    await walkDescriptor(directory, descriptor, runnable);
+    await walkDescriptor(directory, descriptor, runnable, cache);
   }
   const missing = [...EXPECTED_PLATFORMS].filter(
     (value) => !runnable.has(value),
@@ -69,15 +81,14 @@ async function validateLayout(directory) {
   return runnable;
 }
 
-async function walkDescriptor(directory, descriptor, runnable) {
+async function walkDescriptor(directory, descriptor, runnable, cache) {
   assertDescriptor(descriptor);
-  const blob = await readDescriptorBlob(directory, descriptor);
   if (INDEX_MEDIA_TYPES.has(descriptor.mediaType)) {
-    const index = JSON.parse(blob.toString("utf8"));
+    const index = await readDescriptorJson(directory, descriptor, cache);
     if (!Array.isArray(index.manifests))
       throw new Error("Nested OCI index has no manifests");
     for (const nested of index.manifests)
-      await walkDescriptor(directory, nested, runnable);
+      await walkDescriptor(directory, nested, runnable, cache);
     return;
   }
   if (!MANIFEST_MEDIA_TYPES.has(descriptor.mediaType)) {
@@ -85,20 +96,17 @@ async function walkDescriptor(directory, descriptor, runnable) {
       `Unsupported OCI descriptor media type: ${descriptor.mediaType}`,
     );
   }
-  const manifest = JSON.parse(blob.toString("utf8"));
-  await readDescriptorBlob(directory, manifest.config);
+  const manifest = await readDescriptorJson(directory, descriptor, cache);
+  const config = await readDescriptorJson(directory, manifest.config, cache);
   if (!Array.isArray(manifest.layers))
     throw new Error("OCI manifest has no layers");
   for (const layer of manifest.layers)
-    await readDescriptorBlob(directory, layer);
+    await verifyDescriptorBlob(directory, layer, cache);
 
   const isAttestation =
     descriptor.annotations?.["vnd.docker.reference.type"] ===
     "attestation-manifest";
   if (isAttestation) return;
-  const config = JSON.parse(
-    (await readDescriptorBlob(directory, manifest.config)).toString("utf8"),
-  );
   const os = descriptor.platform?.os ?? config.os;
   const architecture = descriptor.platform?.architecture ?? config.architecture;
   if (typeof os !== "string" || typeof architecture !== "string") {
@@ -109,20 +117,51 @@ async function walkDescriptor(directory, descriptor, runnable) {
   runnable.add(`${os}/${architecture}`);
 }
 
-async function readDescriptorBlob(directory, descriptor) {
+async function readDescriptorJson(directory, descriptor, cache) {
+  const cached = cache.jsonBlobs.get(descriptor.digest);
+  if (cached !== undefined) return cached;
   assertDescriptor(descriptor);
+  const filename = descriptorFilename(directory, descriptor);
+  const metadata = await stat(filename);
+  if (metadata.size !== descriptor.size) identityMismatch(descriptor);
+  const content = await readFile(filename);
+  const actual = createHash("sha256").update(content).digest("hex");
+  if (actual !== descriptor.digest.slice("sha256:".length))
+    identityMismatch(descriptor);
+  let value;
+  try {
+    value = JSON.parse(content.toString("utf8"));
+  } catch {
+    throw new Error(`OCI descriptor is not valid JSON: ${descriptor.digest}`);
+  }
+  cache.verifiedBlobs.add(descriptor.digest);
+  cache.jsonBlobs.set(descriptor.digest, value);
+  return value;
+}
+
+async function verifyDescriptorBlob(directory, descriptor, cache) {
+  if (cache.verifiedBlobs.has(descriptor.digest)) return;
+  assertDescriptor(descriptor);
+  const filename = descriptorFilename(directory, descriptor);
+  const metadata = await stat(filename);
+  if (metadata.size !== descriptor.size) identityMismatch(descriptor);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filename)) hash.update(chunk);
+  if (hash.digest("hex") !== descriptor.digest.slice("sha256:".length))
+    identityMismatch(descriptor);
+  cache.verifiedBlobs.add(descriptor.digest);
+}
+
+function descriptorFilename(directory, descriptor) {
   const [algorithm, digest] = descriptor.digest.split(":", 2);
   if (algorithm !== "sha256" || !/^[a-f0-9]{64}$/.test(digest)) {
     throw new Error(`Unsupported OCI digest: ${descriptor.digest}`);
   }
-  const content = await readFile(
-    path.join(directory, "blobs", algorithm, digest),
-  );
-  const actual = createHash("sha256").update(content).digest("hex");
-  if (actual !== digest || content.byteLength !== descriptor.size) {
-    throw new Error(`OCI descriptor identity mismatch: ${descriptor.digest}`);
-  }
-  return content;
+  return path.join(directory, "blobs", algorithm, digest);
+}
+
+function identityMismatch(descriptor) {
+  throw new Error(`OCI descriptor identity mismatch: ${descriptor.digest}`);
 }
 
 function assertDescriptor(value) {

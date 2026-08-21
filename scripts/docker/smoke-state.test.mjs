@@ -139,6 +139,10 @@ test("cleanup issues destructive commands only for resources owned by its state 
       ["rm", "--force", container],
       [
         "compose",
+        "--file",
+        "compose.yaml",
+        "--file",
+        "scripts/docker/compose.smoke.yaml",
         "--project-name",
         runId,
         "down",

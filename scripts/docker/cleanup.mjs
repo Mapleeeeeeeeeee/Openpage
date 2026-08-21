@@ -36,6 +36,10 @@ await run(
   "docker",
   [
     "compose",
+    "--file",
+    "compose.yaml",
+    "--file",
+    "scripts/docker/compose.smoke.yaml",
     "--project-name",
     state.project,
     "down",

@@ -6,6 +6,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   rm,
   symlink,
@@ -17,6 +18,10 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createDeterministicArchive } from "./build-assets.mjs";
+import {
+  createArchiveManifest,
+  serializeArchiveManifest,
+} from "./archive-manifest.mjs";
 import { ARCHIVE_ROOTS, SKILL_NAMES } from "./distribution-contract.mjs";
 import {
   parseTarBuffer,
@@ -299,6 +304,66 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
         product: "skills",
       }),
       /missing required entry/u,
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("streaming validation stays within a bounded RSS for a near-limit file", async () => {
+  const temporary = await mkdtemp(
+    path.join(tmpdir(), "openpage-archive-memory-"),
+  );
+  try {
+    const source = path.join(temporary, "source");
+    await mkdir(path.join(source, "package", "dist"), { recursive: true });
+    await mkdir(path.join(source, "package", "node_modules"));
+    await writeFile(
+      path.join(source, "package", "package.json"),
+      '{"name":"probe","version":"1.2.3"}\n',
+    );
+    await writeFile(
+      path.join(source, "package", "dist", "main.js"),
+      "#!/usr/bin/env node\n",
+    );
+    await chmod(path.join(source, "package", "dist", "main.js"), 0o755);
+    const large = await open(
+      path.join(source, "package", "node_modules", "large.data"),
+      "w",
+    );
+    await large.truncate(80 * 1024 * 1024);
+    await large.close();
+    const manifest = await createArchiveManifest({
+      rootDirectory: source,
+      product: "cli",
+      version: "1.2.3",
+    });
+    await writeFile(
+      path.join(source, "manifest.json"),
+      serializeArchiveManifest(manifest),
+    );
+    const archive = path.join(temporary, "near-limit.tar.gz");
+    await createDeterministicArchive({
+      sourceDirectory: source,
+      rootName: ARCHIVE_ROOTS.cli,
+      outputPath: archive,
+      epoch: 0,
+    });
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--expose-gc",
+        "--max-old-space-size=32",
+        fileURLToPath(new URL("./archive-memory-probe.mjs", import.meta.url)),
+        archive,
+        "cli",
+      ],
+      { encoding: "utf8", maxBuffer: 1024 * 1024 },
+    );
+    const memory = JSON.parse(stdout);
+    assert.ok(
+      memory.rss < 150 * 1024 * 1024,
+      `streaming validator RSS ${memory.rss} exceeded 150 MiB`,
     );
   } finally {
     await rm(temporary, { recursive: true, force: true });

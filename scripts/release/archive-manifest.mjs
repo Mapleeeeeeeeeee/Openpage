@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, readdir, readlink } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { lstat, readdir, readlink } from "node:fs/promises";
 import path from "node:path";
 
 export const ARCHIVE_SCHEMA_VERSION = 1;
@@ -13,9 +14,12 @@ function modeOf(stats) {
 }
 
 export async function sha256File(filePath) {
-  return createHash("sha256")
-    .update(await readFile(filePath))
-    .digest("hex");
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(filePath, {
+    highWaterMark: 64 * 1024,
+  }))
+    digest.update(chunk);
+  return digest.digest("hex");
 }
 
 export async function collectTreeEntries(rootDirectory) {

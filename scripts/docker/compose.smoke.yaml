@@ -1,0 +1,14 @@
+services:
+  server:
+    labels:
+      io.openpage.docker-smoke.run: ${OPENPAGE_RUN_ID:?OPENPAGE_RUN_ID is required}
+
+volumes:
+  openpage-data:
+    labels:
+      io.openpage.docker-smoke.run: ${OPENPAGE_RUN_ID:?OPENPAGE_RUN_ID is required}
+
+networks:
+  default:
+    labels:
+      io.openpage.docker-smoke.run: ${OPENPAGE_RUN_ID:?OPENPAGE_RUN_ID is required}
