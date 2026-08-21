@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readFile,
   readlink,
+  readdir,
   rename,
   rm,
   symlink,
@@ -226,6 +227,9 @@ case "$url" in
   */releases/download/v0.0.0/*) release='${releases.bootstrap}' ;;
   */releases/download/v0.1.0/*) release='${releases.candidate}' ;;
   */releases/download/v0.2.0/*) release='${releases.next ?? releases.candidate}' ;;
+  */releases/download/v0.9.0/*) release='${releases.previous ?? releases.bootstrap}' ;;
+  */releases/download/v0.10.0/*) release='${releases.candidate}' ;;
+  */releases/download/v0.11.0/*) release='${releases.next ?? releases.candidate}' ;;
   *) printf '%s\\n' "unexpected fixed-origin URL: $url" >&2; exit 22 ;;
 esac
 asset=\${url##*/}
@@ -320,19 +324,36 @@ async function createFaultInjector(root) {
     `const fs = require("node:fs");
 const { syncBuiltinESMExports } = require("node:module");
 if (process.argv[1]?.endsWith("/runtime.mjs")) {
+  if (process.env.OPENPAGE_RUNTIME_EXIT_CODE) {
+    process.exit(Number(process.env.OPENPAGE_RUNTIME_EXIT_CODE));
+  }
   const originalRename = fs.renameSync;
   const originalOpen = fs.openSync;
   const originalClose = fs.closeSync;
   const originalFsync = fs.fsyncSync;
   const originalRm = fs.rmSync;
+  const originalWriteFile = fs.writeFileSync;
   const descriptors = new Map();
+  let writeFaultTriggered = false;
+  const writeFault = (stage, target) => {
+    if (writeFaultTriggered || process.env.OPENPAGE_WRITE_FAULT_STAGE !== stage || !String(target).includes(process.env.OPENPAGE_WRITE_FAULT_MATCH || "__OPENPAGE_NO_WRITE_FAULT__")) return;
+    writeFaultTriggered = true;
+    if (process.env.OPENPAGE_WRITE_FAULT_KIND === "kill") process.kill(process.pid, "SIGKILL");
+    throw Object.assign(new Error("injected atomic write failure at " + stage), { code: "EIO" });
+  };
   const trace = (entry) => {
     if (process.env.OPENPAGE_FS_TRACE) fs.appendFileSync(process.env.OPENPAGE_FS_TRACE, entry + "\\n");
   };
   fs.openSync = function (target) {
     const descriptor = originalOpen.apply(this, arguments);
     descriptors.set(descriptor, String(target));
+    writeFault("open", target);
     return descriptor;
+  };
+  fs.writeFileSync = function (target) {
+    const result = originalWriteFile.apply(this, arguments);
+    writeFault("write", typeof target === "number" ? descriptors.get(target) : target);
+    return result;
   };
   fs.closeSync = function (descriptor) {
     descriptors.delete(descriptor);
@@ -340,7 +361,9 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
   };
   fs.fsyncSync = function (descriptor) {
     trace("fsync:" + descriptors.get(descriptor));
-    return originalFsync.apply(this, arguments);
+    const result = originalFsync.apply(this, arguments);
+    writeFault("fsync", descriptors.get(descriptor));
+    return result;
   };
   fs.rmSync = function (target) {
     if ((process.env.OPENPAGE_THROW_RM_SUFFIX && String(target).endsWith(process.env.OPENPAGE_THROW_RM_SUFFIX)) ||
@@ -352,9 +375,11 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
   fs.renameSync = function (source, destination) {
     const destinationText = String(destination);
     let killAfterRename = false;
-    if (process.env.OPENPAGE_KILL_PHASE && destinationText.endsWith("/journal.json")) {
+    let throwAfterRename = false;
+    if ((process.env.OPENPAGE_KILL_PHASE || process.env.OPENPAGE_THROW_JOURNAL_PHASE) && destinationText.endsWith("/journal.json")) {
       const journal = JSON.parse(fs.readFileSync(source, "utf8"));
       killAfterRename = journal.phase === process.env.OPENPAGE_KILL_PHASE && journal.operation === process.env.OPENPAGE_KILL_OPERATION;
+      throwAfterRename = journal.phase === process.env.OPENPAGE_THROW_JOURNAL_PHASE && journal.operation === process.env.OPENPAGE_THROW_JOURNAL_OPERATION;
     }
     if (process.env.OPENPAGE_KILL_PHASE === "prepared" && destinationText.endsWith("/active-transaction.json")) {
       const active = JSON.parse(fs.readFileSync(source, "utf8"));
@@ -367,6 +392,15 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
     }
     const result = originalRename.apply(this, arguments);
     trace("rename:" + String(source) + ">" + String(destination));
+    writeFault("rename", destination);
+    if (throwAfterRename) {
+      const replacement = process.env.OPENPAGE_FOREIGN_REPLACE_PATH;
+      if (replacement) {
+        originalRm(replacement, { recursive: true, force: true });
+        fs.writeFileSync(replacement, process.env.OPENPAGE_FOREIGN_REPLACE_BYTES || "foreign replacement\\n");
+      }
+      throw Object.assign(new Error("injected post-journal failure"), { code: "EIO" });
+    }
     if (killAfterRename) process.kill(process.pid, "SIGKILL");
     return result;
   };
@@ -398,6 +432,96 @@ async function invokeKilledAtPhase(
   assert.equal(code, null);
   assert.equal(signal, "SIGKILL");
 }
+
+test("shell wrapper preserves runtime status and always removes its temporary payload", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-wrapper-"));
+  temporaryDirectories.push(root);
+  const temporaryRoot = path.join(root, "tmp");
+  await mkdir(temporaryRoot);
+  const help = await invoke(["--help"], { ...process.env, TMPDIR: temporaryRoot });
+  assert.equal(help.status, 0, help.stderr);
+  assert.deepEqual(await readdir(temporaryRoot), []);
+
+  const injector = await createFaultInjector(root);
+  const failure = await invoke(["--help"], {
+    ...process.env,
+    TMPDIR: temporaryRoot,
+    NODE_OPTIONS: `--require=${injector}`,
+    OPENPAGE_RUNTIME_EXIT_CODE: "9",
+  });
+  assert.equal(failure.status, 9);
+  assert.deepEqual(await readdir(temporaryRoot), []);
+
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: candidate, candidate });
+  const installResult = await invoke(["--version", "0.1.0", "--prefix", path.join(root, "prefix"), "--non-interactive"], {
+    HOME: path.join(root, "home"),
+    PATH: commandPath,
+    TMPDIR: temporaryRoot,
+  });
+  assert.equal(installResult.status, 0, installResult.stderr);
+  assert.deepEqual(await readdir(temporaryRoot), []);
+});
+
+test("three upgrades retain the exact immediately previous version", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-retain-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const previous = await buildReleaseAssets(assets, "0.9.0");
+  const candidate = await buildReleaseAssets(assets, "0.10.0");
+  const next = await buildReleaseAssets(assets, "0.11.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap: previous, previous, candidate, next });
+  const prefix = path.join(root, "prefix");
+  const environment = { HOME: path.join(root, "home"), PATH: commandPath };
+  await mkdir(environment.HOME, { recursive: true });
+  for (const version of ["0.9.0", "0.10.0", "0.11.0"]) {
+    const result = await invoke(["--version", version, "--prefix", prefix, "--non-interactive"], environment);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual((await readdir(path.join(prefix, "share", "openpage", "versions"))).sort(), ["0.10.0", "0.11.0"]);
+});
+
+test("atomic lock-owner and install-state writes recover from failure at every write stage", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-write-matrix-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const injector = await createFaultInjector(root);
+  for (const kind of ["throw", "kill"]) {
+    for (const stage of ["open", "write", "fsync", "rename"]) {
+      for (const targetKind of ["lock-owner", "install-state"]) {
+        const scenario = path.join(root, `${kind}-${stage}-${targetKind}`);
+        const prefix = path.join(scenario, "prefix");
+        const environment = { HOME: path.join(scenario, "home"), PATH: commandPath };
+        await mkdir(environment.HOME, { recursive: true });
+        if (targetKind === "install-state") {
+          const initial = await invoke(["--version", "0.0.0", "--prefix", prefix, "--non-interactive"], environment);
+          assert.equal(initial.status, 0, initial.stderr);
+        }
+        const faulted = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], {
+          ...environment,
+          NODE_OPTIONS: `--require=${injector}`,
+          OPENPAGE_WRITE_FAULT_KIND: kind,
+          OPENPAGE_WRITE_FAULT_STAGE: stage,
+          OPENPAGE_WRITE_FAULT_MATCH: targetKind === "lock-owner" ? ".lock-new-" : "install-state.json",
+        });
+        assert.notEqual(faulted.status, 0, `${kind}/${stage}/${targetKind} unexpectedly succeeded`);
+        const recovered = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+        assert.equal(recovered.status, 0, `${kind}/${stage}/${targetKind}: ${recovered.stderr}`);
+        const control = path.join(prefix, "share", ".openpage-installer");
+        const payload = path.join(prefix, "share", "openpage");
+        const leftovers = [
+          ...(await readdir(control, { recursive: true })),
+          ...(await readdir(payload, { recursive: true })),
+        ].filter((entry) => /(?:\.tmp-|\.lock-new-|\.new-\d)/u.test(entry));
+        assert.deepEqual(leftovers, [], `${kind}/${stage}/${targetKind} left transaction temporary paths`);
+      }
+    }
+  }
+});
 
 test("installer rejects an oversized response before parsing or installing it", async () => {
   const root = await mkdtemp(
@@ -1143,6 +1267,44 @@ test("every persisted install and uninstall phase recovers by rollback or commit
         "0.1.0",
       );
     }
+  }
+});
+
+test("rollback refuses concurrent replacements of state, current, or launcher and preserves its journal", async () => {
+  for (const targetName of ["install-state.json", "current", "launcher"]) {
+    const root = await mkdtemp(path.join(os.tmpdir(), `openpage-installer-foreign-rollback-${targetName}-`));
+    temporaryDirectories.push(root);
+    const assets = path.join(root, "assets");
+    const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+    const candidate = await buildReleaseAssets(assets, "0.1.0");
+    const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+    const injector = await createFaultInjector(root);
+    const prefix = path.join(root, "prefix");
+    const environment = { HOME: path.join(root, "home"), PATH: commandPath };
+    await mkdir(environment.HOME, { recursive: true });
+    const initial = await invoke(["--version", "0.0.0", "--prefix", prefix, "--non-interactive"], environment);
+    assert.equal(initial.status, 0, initial.stderr);
+    const payload = path.join(prefix, "share", "openpage");
+    const target = targetName === "launcher" ? path.join(prefix, "bin", "page") : path.join(payload, targetName);
+    const foreignBytes = `foreign-${targetName}\n`;
+    const failed = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], {
+      ...environment,
+      NODE_OPTIONS: `--require=${injector}`,
+      OPENPAGE_THROW_JOURNAL_OPERATION: "install",
+      OPENPAGE_THROW_JOURNAL_PHASE: "state-written",
+      OPENPAGE_FOREIGN_REPLACE_PATH: target,
+      OPENPAGE_FOREIGN_REPLACE_BYTES: foreignBytes,
+    });
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /changed concurrently; refusing rollback/u);
+    assert.equal(await readFile(target, "utf8"), foreignBytes);
+    const activePath = path.join(prefix, "share", ".openpage-installer", "active-transaction.json");
+    const activeBefore = await readFile(activePath, "utf8");
+    const recovery = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+    assert.notEqual(recovery.status, 0);
+    assert.match(recovery.stderr, /changed concurrently; refusing rollback/u);
+    assert.equal(await readFile(target, "utf8"), foreignBytes);
+    assert.equal(await readFile(activePath, "utf8"), activeBefore);
   }
 });
 

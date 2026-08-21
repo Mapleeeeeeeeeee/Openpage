@@ -17,7 +17,16 @@ installer_tmp=$(mktemp -d "${TMPDIR:-/tmp}/openpage-installer.XXXXXX") || fail "
 cleanup() {
   rm -rf "$installer_tmp"
 }
-trap cleanup EXIT HUP INT TERM
+relay_signal() {
+  signal_name=$1
+  cleanup
+  trap - EXIT HUP INT TERM
+  kill -s "$signal_name" "$$"
+}
+trap cleanup EXIT
+trap 'relay_signal HUP' HUP
+trap 'relay_signal INT' INT
+trap 'relay_signal TERM' TERM
 
 cat > "$installer_tmp/runtime.mjs" <<'__OPENPAGE_RUNTIME_END__'
 import { createHash, randomBytes } from "node:crypto";
@@ -181,15 +190,22 @@ function parseChecksums(text) {
 function writeAtomic(file, value, mode = 0o600) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.tmp-${process.pid}-${randomBytes(5).toString("hex")}`;
-  const descriptor = openSync(temporary, "wx", mode);
+  let descriptor;
   try {
+    descriptor = openSync(temporary, "wx", mode);
     writeFileSync(descriptor, value);
     fsyncSync(descriptor);
-  } finally {
     closeSync(descriptor);
+    descriptor = undefined;
+    renameSync(temporary, file);
+    fsyncDirectory(path.dirname(file));
+  } catch (error) {
+    if (descriptor !== undefined) {
+      try { closeSync(descriptor); } catch { /* preserve the original failure */ }
+    }
+    try { rmSync(temporary, { force: true }); } catch { /* preserve the original failure */ }
+    throw error;
   }
-  renameSync(temporary, file);
-  fsyncDirectory(path.dirname(file));
 }
 
 function fsyncDirectory(directory) {
@@ -252,6 +268,7 @@ function lockOwner(paths, transactionId = null) {
 }
 
 function acquireLock(paths) {
+  cleanupLockStaging(paths);
   const existing = lstatMaybe(paths.lock);
   if (existing) {
     if (!existing.isDirectory() || existing.isSymbolicLink()) fail("foreign installer lock path");
@@ -264,9 +281,34 @@ function acquireLock(paths) {
     }
     rmSync(paths.lock, { recursive: true });
   }
-  try { mkdirSync(paths.lock, { mode: 0o700 }); }
-  catch (error) { if (error?.code === "EEXIST") fail("another installer process acquired the lock"); throw error; }
-  writeAtomic(path.join(paths.lock, "owner.json"), `${JSON.stringify(lockOwner(paths))}\n`);
+  const staged = path.join(paths.control, `.lock-new-${process.pid}-${randomBytes(8).toString("hex")}`);
+  try {
+    mkdirSync(staged, { mode: 0o700 });
+    writeAtomic(path.join(staged, "owner.json"), `${JSON.stringify(lockOwner(paths))}\n`);
+    fsyncDirectory(staged);
+    renameSync(staged, paths.lock);
+    fsyncDirectory(paths.control);
+  } catch (error) {
+    try { rmSync(staged, { recursive: true, force: true }); } catch { /* preserve the original failure */ }
+    if (["EEXIST", "ENOTEMPTY"].includes(error?.code)) fail("another installer process acquired the lock");
+    throw error;
+  }
+}
+
+function cleanupLockStaging(paths) {
+  if (!existsSync(paths.control)) return;
+  for (const entry of readdirSync(paths.control)) {
+    const match = /^\.lock-new-([1-9]\d*)-[0-9a-f]{16}$/.exec(entry);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    try {
+      process.kill(pid, 0);
+      continue;
+    } catch (error) {
+      if (error?.code !== "ESRCH") fail(`cannot determine staged installer lock owner: ${error?.message ?? error}`);
+    }
+    rmSync(path.join(paths.control, entry), { recursive: true, force: true });
+  }
 }
 
 function updateLock(paths, transactionId) {
@@ -320,22 +362,58 @@ function lstatMaybe(target) {
 }
 
 function restoreCaptured(target, captured) {
-  rmSync(target, { recursive: true, force: true });
-  if (captured.type === "missing") return;
+  if (captured.type === "missing") {
+    rmSync(target, { recursive: true, force: true });
+    return;
+  }
   mkdirSync(path.dirname(target), { recursive: true });
-  if (captured.type === "symlink") symlinkSync(captured.target, target);
-  else if (captured.type === "file") writeAtomic(target, Buffer.from(captured.bytes, "base64"));
+  if (captured.type === "symlink") {
+    const temporary = `${target}.restore-${process.pid}-${randomBytes(5).toString("hex")}`;
+    try {
+      symlinkSync(captured.target, temporary);
+      renameDurable(temporary, target);
+    } catch (error) {
+      try { rmSync(temporary, { force: true }); } catch { /* preserve the original failure */ }
+      throw error;
+    }
+  } else if (captured.type === "file") writeAtomic(target, Buffer.from(captured.bytes, "base64"));
   else fail(`cannot restore unsupported path type at ${target}`);
+}
+
+function capturedEquals(target, captured) {
+  const live = capturePath(target);
+  if (live.type !== captured.type) return false;
+  if (live.type === "missing") return true;
+  if (live.type === "symlink") return live.target === captured.target;
+  if (live.type === "file") return live.sha256 === captured.sha256 && live.bytes === captured.bytes;
+  return false;
+}
+
+function restoreCapturedIfTransactionOwned(target, before, after, label) {
+  if (capturedEquals(target, before)) return;
+  if (!(after && capturedEquals(target, after))) {
+    fail(`${label} changed concurrently; refusing rollback`);
+  }
+  restoreCaptured(target, before);
 }
 
 function beginTransaction(paths, operation) {
   if (existsSync(paths.active)) fail("another Openpage installer transaction is active");
   const id = `${Date.now()}-${process.pid}-${randomBytes(8).toString("hex")}`;
   const directory = path.join(paths.transactions, id);
-  mkdirSync(directory, { recursive: false, mode: 0o700 });
+  const stagedDirectory = path.join(paths.transactions, `.new-${id}`);
+  const previousState = lstatMaybe(paths.state) ? readJson(paths.state) : null;
+  const journal = { schemaVersion: 1, owner: OWNER_IDENTITY, id, operation, phase: "prepared", prefix: paths.prefix, previousCurrentVersion: previousState?.currentVersion ?? null, previous: { payload: capturePath(paths.payload), current: capturePath(paths.current), launcher: capturePath(paths.launcher), state: capturePath(paths.state) }, expected: { current: null, launcher: null, state: null }, stagedVersion: null, createdVersion: null, skillChanges: [], config: null };
+  try {
+    mkdirSync(stagedDirectory, { recursive: false, mode: 0o700 });
+    writeAtomic(path.join(stagedDirectory, "journal.json"), `${JSON.stringify(journal)}\n`);
+    fsyncDirectory(stagedDirectory);
+    renameDurable(stagedDirectory, directory);
+  } catch (error) {
+    try { rmSync(stagedDirectory, { recursive: true, force: true }); } catch { /* preserve the original failure */ }
+    throw error;
+  }
   updateLock(paths, id);
-  const journal = { schemaVersion: 1, owner: OWNER_IDENTITY, id, operation, phase: "prepared", prefix: paths.prefix, previous: { payload: capturePath(paths.payload), current: capturePath(paths.current), launcher: capturePath(paths.launcher), state: capturePath(paths.state) }, stagedVersion: null, createdVersion: null, skillChanges: [], config: null };
-  writeAtomic(path.join(directory, "journal.json"), `${JSON.stringify(journal)}\n`);
   writeAtomic(paths.active, `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, transactionId: id })}\n`);
   return { directory, journal };
 }
@@ -343,12 +421,21 @@ function beginTransaction(paths, operation) {
 function saveJournal(transaction, phase) {
   if (!PHASES.includes(phase)) fail(`invalid transaction phase: ${phase}`);
   const journal = { ...transaction.journal, phase };
-  writeAtomic(path.join(transaction.directory, "journal.json"), `${JSON.stringify(journal)}\n`);
   transaction.journal = journal;
+  writeAtomic(path.join(transaction.directory, "journal.json"), `${JSON.stringify(journal)}\n`);
 }
 
 function recover(paths) {
-  if (!existsSync(paths.active)) return;
+  cleanupTransactionStaging(paths);
+  if (!existsSync(paths.active)) {
+    const orphan = findOrphanTransaction(paths);
+    if (!orphan) return;
+    updateLock(paths, orphan.journal.id);
+    if (orphan.journal.phase === "committed") cleanupCommitted(paths, orphan);
+    else rollbackTransaction(paths, orphan);
+    updateLock(paths, null);
+    return;
+  }
   const active = readJson(paths.active);
   if (!isOwnedMarker(active) || !/^[0-9]+-[0-9]+-[0-9a-f]{16}$/.test(active.transactionId)) fail("invalid active installer transaction");
   const directory = path.join(paths.transactions, active.transactionId);
@@ -363,7 +450,50 @@ function recover(paths) {
   updateLock(paths, null);
 }
 
+function cleanupTransactionStaging(paths) {
+  if (!existsSync(paths.transactions)) return;
+  for (const entry of readdirSync(paths.transactions)) {
+    if (/^\.new-[0-9]+-[1-9]\d*-[0-9a-f]{16}$/.test(entry)) {
+      rmSync(path.join(paths.transactions, entry), { recursive: true, force: true });
+      continue;
+    }
+    if (!/^[0-9]+-[1-9]\d*-[0-9a-f]{16}$/.test(entry)) continue;
+    const directory = path.join(paths.transactions, entry);
+    for (const child of readdirSync(directory)) {
+      if (/^journal\.json\.tmp-[1-9]\d*-[0-9a-f]{10}$/.test(child)) rmSync(path.join(directory, child), { force: true });
+    }
+  }
+  for (const entry of readdirSync(paths.control)) {
+    if (/^active-transaction\.json\.tmp-[1-9]\d*-[0-9a-f]{10}$/.test(entry)) rmSync(path.join(paths.control, entry), { force: true });
+  }
+  if (existsSync(paths.payload)) {
+    for (const entry of readdirSync(paths.payload)) {
+      if (/^install-state\.json\.tmp-[1-9]\d*-[0-9a-f]{10}$/.test(entry)) rmSync(path.join(paths.payload, entry), { force: true });
+      if (/^current\.restore-[1-9]\d*-[0-9a-f]{10}$/.test(entry)) rmSync(path.join(paths.payload, entry), { force: true });
+    }
+  }
+  const launcherDirectory = path.dirname(paths.launcher);
+  if (existsSync(launcherDirectory)) {
+    for (const entry of readdirSync(launcherDirectory)) {
+      if (/^page\.restore-[1-9]\d*-[0-9a-f]{10}$/.test(entry)) rmSync(path.join(launcherDirectory, entry), { force: true });
+    }
+  }
+}
+
+function findOrphanTransaction(paths) {
+  const candidates = readdirSync(paths.transactions).filter((entry) => /^[0-9]+-[1-9]\d*-[0-9a-f]{16}$/.test(entry));
+  if (candidates.length === 0) return null;
+  if (candidates.length !== 1) fail("multiple orphan installer transactions require manual inspection");
+  const directory = path.join(paths.transactions, candidates[0]);
+  const stat = lstatMaybe(directory);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) fail("orphan installer transaction is unsafe");
+  const journal = readJson(path.join(directory, "journal.json"));
+  if (!isOwnedMarker(journal, { id: candidates[0], prefix: paths.prefix })) fail("orphan transaction journal identity mismatch");
+  return { directory, journal };
+}
+
 function rollbackTransaction(paths, transaction) {
+  assertRollbackManagedIdentities(paths, transaction);
   for (const change of [...transaction.journal.skillChanges].reverse()) {
     assertSafeSkillChange(change, transaction.journal.id);
     if (change.staged) rmSync(change.staged, { recursive: true, force: true });
@@ -390,15 +520,28 @@ function rollbackTransaction(paths, transaction) {
       path.join(paths.payload, "current", "package", "dist", "main.js"),
     );
   }
-  restoreCaptured(paths.state, transaction.journal.previous.state);
-  restoreCaptured(paths.current, transaction.journal.previous.current);
-  restoreCaptured(paths.launcher, transaction.journal.previous.launcher);
+  restoreCapturedIfTransactionOwned(paths.state, transaction.journal.previous.state, transaction.journal.expected?.state, "install state");
+  restoreCapturedIfTransactionOwned(paths.current, transaction.journal.previous.current, transaction.journal.expected?.current, "current link");
+  if (transaction.journal.launcherBackup) {
+    const backup = transaction.journal.launcherBackup;
+    if (backup !== path.join(transaction.directory, "page-link")) fail("transaction launcher backup path is invalid");
+    if (lstatMaybe(backup)) {
+      if (!capturedEquals(backup, transaction.journal.previous.launcher)) fail("launcher backup identity mismatch");
+      if (!capturedEquals(paths.launcher, { type: "missing" })) fail("launcher changed concurrently; refusing rollback");
+      renameDurable(backup, paths.launcher);
+    } else {
+      restoreCapturedIfTransactionOwned(paths.launcher, transaction.journal.previous.launcher, transaction.journal.expected?.launcher, "launcher");
+    }
+  } else {
+    restoreCapturedIfTransactionOwned(paths.launcher, transaction.journal.previous.launcher, transaction.journal.expected?.launcher, "launcher");
+  }
   rmSync(`${paths.current}.next-${transaction.journal.id}`, { force: true });
   rmSync(`${paths.launcher}.next-${transaction.journal.id}`, { force: true });
   if (transaction.journal.createdVersion) {
     if (path.dirname(transaction.journal.createdVersion) !== paths.versions) fail("transaction version path is outside the managed root");
     if (existsSync(transaction.journal.createdVersion)) {
-      assertVersionTree(transaction.journal.createdVersion, path.basename(transaction.journal.createdVersion));
+      const verified = assertVersionTree(transaction.journal.createdVersion, path.basename(transaction.journal.createdVersion));
+      if (verified.marker.transactionId !== transaction.journal.id) fail("created version ownership changed while rolling back");
       rmSync(transaction.journal.createdVersion, { recursive: true });
     }
   }
@@ -411,6 +554,21 @@ function rollbackTransaction(paths, transaction) {
   }
   rmSync(paths.active, { force: true });
   rmSync(transaction.directory, { recursive: true, force: true });
+}
+
+function assertRollbackManagedIdentities(paths, transaction) {
+  for (const [label, target] of [["install state", paths.state], ["current link", paths.current]]) {
+    const key = target === paths.state ? "state" : "current";
+    if (!capturedEquals(target, transaction.journal.previous[key]) && !(transaction.journal.expected?.[key] && capturedEquals(target, transaction.journal.expected[key]))) {
+      fail(`${label} changed concurrently; refusing rollback`);
+    }
+  }
+  if (transaction.journal.launcherBackup && lstatMaybe(transaction.journal.launcherBackup)) {
+    if (!capturedEquals(transaction.journal.launcherBackup, transaction.journal.previous.launcher)) fail("launcher backup identity mismatch");
+    if (!capturedEquals(paths.launcher, { type: "missing" })) fail("launcher changed concurrently; refusing rollback");
+  } else if (!capturedEquals(paths.launcher, transaction.journal.previous.launcher) && !(transaction.journal.expected?.launcher && capturedEquals(paths.launcher, transaction.journal.expected.launcher))) {
+    fail("launcher changed concurrently; refusing rollback");
+  }
 }
 
 function cleanupCommitted(paths, transaction) {
@@ -439,7 +597,7 @@ function cleanupCommitted(paths, transaction) {
   if (transaction.journal.operation === "install") {
     const currentVersion = transaction.journal.currentVersion;
     if (typeof currentVersion !== "string" || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(currentVersion)) fail("committed install journal is missing its current version");
-    pruneVersions(paths, currentVersion);
+    pruneVersions(paths, currentVersion, transaction.journal.previousCurrentVersion);
   }
   rmSync(paths.active, { force: true });
   rmSync(transaction.directory, { recursive: true, force: true });
@@ -750,16 +908,23 @@ function installUnlocked(options, paths, temp) {
     }
     saveJournal(transaction, "payload-installed");
     const nextCurrent = `${paths.current}.next-${transaction.journal.id}`;
+    transaction.journal.expected.current = { type: "symlink", target: `versions/${version}` };
+    saveJournal(transaction, transaction.journal.phase);
     symlinkSync(`versions/${version}`, nextCurrent);
     renameDurable(nextCurrent, paths.current);
     mkdirSync(path.dirname(paths.launcher), { recursive: true, mode: 0o755 });
     if (!assertLauncher(paths)) {
       const nextLauncher = `${paths.launcher}.next-${transaction.journal.id}`;
+      transaction.journal.expected.launcher = { type: "symlink", target: LINK_TARGET };
+      saveJournal(transaction, transaction.journal.phase);
       symlinkSync(LINK_TARGET, nextLauncher);
       renameDurable(nextLauncher, paths.launcher);
     }
     saveJournal(transaction, "links-switched");
-    writeAtomic(paths.state, `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: paths.prefix, currentVersion: version, cliAssetSha256: assets.checksums.get(CLI_ASSET), installerVersion: INSTALLER_VERSION })}\n`);
+    const stateBytes = `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: paths.prefix, currentVersion: version, cliAssetSha256: assets.checksums.get(CLI_ASSET), installerVersion: INSTALLER_VERSION })}\n`;
+    transaction.journal.expected.state = { type: "file", bytes: Buffer.from(stateBytes).toString("base64"), sha256: createHash("sha256").update(stateBytes).digest("hex") };
+    saveJournal(transaction, transaction.journal.phase);
+    writeAtomic(paths.state, stateBytes);
     saveJournal(transaction, "state-written");
     if (skillsRoot) installSkills(skillsRoot, options.skills, version, assets.checksums.get(SKILLS_ASSET), transaction);
     if (normalizedApiUrl !== undefined) {
@@ -793,13 +958,14 @@ function install(options, paths, temp) {
   }
 }
 
-function pruneVersions(paths, currentVersion) {
+function pruneVersions(paths, currentVersion, previousCurrentVersion) {
   if (!existsSync(paths.versions)) return;
   const owned = readdirSync(paths.versions).filter((name) => {
     const marker = path.join(paths.versions, name, ".openpage-owner.json");
     return existsSync(marker) && isOwnedMarker(readJson(marker), { version: name });
-  }).sort((a, b) => a.localeCompare(b));
-  const keep = new Set([currentVersion, ...owned.filter((name) => name !== currentVersion).slice(-1)]);
+  });
+  const keep = new Set([currentVersion]);
+  if (typeof previousCurrentVersion === "string" && owned.includes(previousCurrentVersion)) keep.add(previousCurrentVersion);
   for (const version of owned) if (!keep.has(version)) {
     assertVersionTree(path.join(paths.versions, version), version);
     rmSync(path.join(paths.versions, version), { recursive: true, force: true });
@@ -823,10 +989,13 @@ function uninstallUnlocked(options, paths) {
     uninstallSkills(options.skills, transaction);
     const quarantine = path.join(paths.control, `payload-${transaction.journal.id}`);
     transaction.journal.quarantine = quarantine;
+    transaction.journal.expected.state = { type: "missing" };
+    transaction.journal.expected.current = { type: "missing" };
     saveJournal(transaction, transaction.journal.phase);
     renameDurable(paths.payload, quarantine);
     const launcherBackup = path.join(transaction.directory, "page-link");
     transaction.journal.launcherBackup = launcherBackup;
+    transaction.journal.expected.launcher = { type: "missing" };
     saveJournal(transaction, transaction.journal.phase);
     renameDurable(paths.launcher, launcherBackup);
     saveJournal(transaction, "side-effects-written");
@@ -835,7 +1004,6 @@ function uninstallUnlocked(options, paths) {
     process.stdout.write(`Openpage page removed from ${paths.prefix}; config ${options.purgeConfig ? "was purged" : "was preserved"}.\n`);
   } catch (error) {
     if (transaction.journal.phase !== "committed") {
-      if (transaction.journal.launcherBackup && existsSync(transaction.journal.launcherBackup)) renameDurable(transaction.journal.launcherBackup, paths.launcher);
       rollbackTransaction(paths, transaction);
     }
     throw error;
@@ -1975,5 +2143,14 @@ if (await isDirectInvocation()) {
 }
 __OPENPAGE_ARCHIVE_POLICY_END__
 
-OPENPAGE_INSTALLER_TEMP="$installer_tmp" exec node "$installer_tmp/runtime.mjs" "$@"
-exit 1
+set +e
+OPENPAGE_INSTALLER_TEMP="$installer_tmp" node "$installer_tmp/runtime.mjs" "$@"
+runtime_status=$?
+set -e
+cleanup
+trap - EXIT HUP INT TERM
+if [ "$runtime_status" -ge 129 ] && [ "$runtime_status" -le 192 ]; then
+  runtime_signal=$((runtime_status - 128))
+  kill -s "$runtime_signal" "$$"
+fi
+exit "$runtime_status"

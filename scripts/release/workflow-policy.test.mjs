@@ -58,6 +58,25 @@ function assertDistributionMetadataResolution(job) {
   }
 }
 
+function assertProjectPnpmActivation(job) {
+  assert.equal(
+    job.match(/run: sh scripts\/activate-pnpm\.sh/gu)?.length,
+    1,
+    "each pnpm job must activate the packageManager version exactly once",
+  );
+  assert.doesNotMatch(
+    job,
+    /(?:corepack\s+prepare|pnpm\/action-setup[^\n]*\n(?:.|\n){0,160}?version:)[^\n]*pnpm@?\d/iu,
+  );
+  const checkout = job.indexOf("actions/checkout@");
+  const activation = job.indexOf("run: sh scripts/activate-pnpm.sh");
+  const install = job.indexOf("pnpm install --frozen-lockfile");
+  assert.ok(
+    checkout >= 0 && activation > checkout && install > activation,
+    "project pnpm must be activated after checkout and before dependency installation",
+  );
+}
+
 export function assertCiPolicy(source) {
   assert.match(
     source,
@@ -65,7 +84,11 @@ export function assertCiPolicy(source) {
   );
   assert.match(source, /^permissions:\n  contents: read$/m);
   assert.doesNotMatch(source, /contents:\s+write/);
+  assert.doesNotMatch(source, /pnpm@\d/u);
   const packageJob = jobSource(source, "package");
+  const qualityJob = jobSource(source, "quality");
+  assertProjectPnpmActivation(qualityJob);
+  assertProjectPnpmActivation(packageJob);
   assert.match(
     packageJob,
     /release:verify --assets release-assets > release-metadata\/distribution\.json/,
@@ -88,6 +111,7 @@ export function assertCiPolicy(source) {
 export function assertReleasePolicy(source) {
   assert.match(source, /^on:\n  push:\n    tags:\n      - "v\*"$/m);
   assert.match(source, /^permissions:\n  contents: read$/m);
+  assert.doesNotMatch(source, /pnpm@\d/u);
   assert.equal(
     source.match(/pnpm release:verify/g)?.length,
     1,
@@ -131,6 +155,8 @@ export function assertReleasePolicy(source) {
   const installSmoke = jobSource(source, "install-smoke");
   const verifyAndPackage = jobSource(source, "verify-and-package");
   const upgrade = jobSource(source, "upgrade-smoke");
+  assertProjectPnpmActivation(verifyAndPackage);
+  assertProjectPnpmActivation(upgrade);
   for (const job of [verifyAndPackage, installSmoke, upgrade, publish])
     assertDistributionMetadataResolution(job);
   assert.match(
@@ -320,6 +346,31 @@ test("policy rejects persisted checkout credentials", async () => {
   assert.throws(() =>
     assertCiPolicy(
       ci.replace("persist-credentials: false", "persist-credentials: true"),
+    ),
+  );
+});
+
+test("policy rejects a hardcoded or missing pnpm activation", async () => {
+  const release = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  assert.throws(() =>
+    assertReleasePolicy(
+      release.replace(
+        "run: sh scripts/activate-pnpm.sh",
+        "run: corepack prepare pnpm@11.19.0 --activate",
+      ),
+    ),
+  );
+
+  const ci = await readFile(
+    path.join(root, ".github/workflows/ci.yml"),
+    "utf8",
+  );
+  assert.throws(() =>
+    assertCiPolicy(
+      ci.replace("run: sh scripts/activate-pnpm.sh", "run: pnpm --version"),
     ),
   );
 });

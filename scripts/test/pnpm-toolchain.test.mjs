@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const root = path.resolve(import.meta.dirname, "../..");
+const activationScript = path.join(root, "scripts/activate-pnpm.sh");
+
+test("project packageManager pins one exact pnpm release", async () => {
+  const manifest = JSON.parse(
+    await readFile(path.join(root, "package.json"), "utf8"),
+  );
+  assert.match(
+    manifest.packageManager,
+    /^pnpm@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u,
+  );
+});
+
+test("packageManager is the exact pnpm version selected by the activation script", async (t) => {
+  const fixture = await toolchainFixture(t, "pnpm@9.8.7");
+
+  const result = await fixture.run();
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(await fixture.selectedVersion(), "9.8.7");
+});
+
+test("activation fails when the selected pnpm executable drifts from packageManager", async (t) => {
+  const fixture = await toolchainFixture(t, "pnpm@9.8.7");
+
+  const result = await fixture.run({ STUB_PNPM_VERSION: "9.8.6" });
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /requires 9\.8\.7, activated 9\.8\.6/u);
+});
+
+test("activation rejects non-pnpm and floating packageManager declarations", async (t) => {
+  for (const packageManager of ["npm@11.0.0", "pnpm@latest", "pnpm@9.8"]) {
+    const fixture = await toolchainFixture(t, packageManager);
+    const result = await fixture.run();
+    assert.notEqual(result.code, 0, packageManager);
+    assert.match(result.stderr, /must pin an exact pnpm version/u);
+    assert.equal(await fixture.selectedVersion(), null);
+  }
+});
+
+async function toolchainFixture(t, packageManager) {
+  const directory = await mkdtemp(
+    path.join(tmpdir(), "openpage-pnpm-toolchain-"),
+  );
+  t.after(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+  const bin = path.join(directory, "bin");
+  const manifest = path.join(directory, "package.json");
+  const selected = path.join(directory, "selected-version");
+  await mkdir(bin);
+  await writeFile(manifest, `${JSON.stringify({ packageManager })}\n`);
+  await executable(
+    path.join(bin, "corepack"),
+    `#!/bin/sh\nset -eu\nif [ "$1" = prepare ]; then printf '%s' "\${2#pnpm@}" > "$STUB_SELECTED_VERSION"; fi\n`,
+  );
+  await executable(
+    path.join(bin, "pnpm"),
+    '#!/bin/sh\nset -eu\nif [ "${1:-}" = --version ]; then\n  if [ -n "${STUB_PNPM_VERSION:-}" ]; then printf "%s\\n" "$STUB_PNPM_VERSION"; else cat "$STUB_SELECTED_VERSION"; fi\n  exit 0\nfi\nexit 2\n',
+  );
+
+  return {
+    async run(extraEnvironment = {}) {
+      const { spawn } = await import("node:child_process");
+      return await new Promise((resolve, reject) => {
+        const child = spawn("sh", [activationScript, manifest], {
+          env: {
+            ...process.env,
+            ...extraEnvironment,
+            PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+            STUB_SELECTED_VERSION: selected,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout
+          .setEncoding("utf8")
+          .on("data", (chunk) => (stdout += chunk));
+        child.stderr
+          .setEncoding("utf8")
+          .on("data", (chunk) => (stderr += chunk));
+        child.once("error", reject);
+        child.once("close", (code) => resolve({ code, stdout, stderr }));
+      });
+    },
+    async selectedVersion() {
+      try {
+        return await readFile(selected, "utf8");
+      } catch (error) {
+        if (error?.code === "ENOENT") return null;
+        throw error;
+      }
+    },
+  };
+}
+
+async function executable(filename, source) {
+  await writeFile(filename, source);
+  await chmod(filename, 0o755);
+}

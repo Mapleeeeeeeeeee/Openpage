@@ -8,8 +8,27 @@ import { DOCKER_SMOKE_OWNERSHIP_LABEL } from "./smoke-state.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
-test("Dockerfile builds a minimal Node 24 non-root runtime", async () => {
+function assertDockerfileToolchainPolicy(source) {
+  assert.doesNotMatch(source, /pnpm@\d/u);
+  assert.match(
+    source,
+    /^COPY package\.json scripts\/activate-pnpm\.sh \.\/$/mu,
+  );
+  assert.equal(matches(source, /sh \.\/activate-pnpm\.sh package\.json/gu), 1);
+  const manifestCopy = source.indexOf(
+    "COPY package.json scripts/activate-pnpm.sh ./",
+  );
+  const activation = source.indexOf("sh ./activate-pnpm.sh package.json");
+  const install = source.indexOf("pnpm install --frozen-lockfile");
+  assert.ok(
+    manifestCopy >= 0 && activation > manifestCopy && install > activation,
+    "Docker must derive and assert pnpm from the copied package.json before install",
+  );
+}
+
+test("Dockerfile builds with the project-pinned pnpm and a minimal Node 24 non-root runtime", async () => {
   const source = await sourceFile("Dockerfile");
+  assertDockerfileToolchainPolicy(source);
   assert.match(source, /^FROM node:24-bookworm-slim AS builder$/mu);
   assert.match(source, /^FROM node:24-bookworm-slim AS runtime$/mu);
   assert.match(source, /pnpm install --frozen-lockfile/u);
@@ -34,6 +53,28 @@ test("Dockerfile builds a minimal Node 24 non-root runtime", async () => {
   assert.match(source, /-name '\*\.js\.map'/u);
   assert.match(source, /-name __tests__/u);
   assert.doesNotMatch(source, /-name (?:src|LICENSE|LICENCE)/u);
+});
+
+test("Docker policy rejects hardcoded pnpm versions and activation after install", async () => {
+  const source = await sourceFile("Dockerfile");
+  assert.throws(() =>
+    assertDockerfileToolchainPolicy(
+      source.replace(
+        "sh ./activate-pnpm.sh package.json",
+        "corepack prepare pnpm@11.19.0 --activate",
+      ),
+    ),
+  );
+  assert.throws(() =>
+    assertDockerfileToolchainPolicy(
+      source
+        .replace("    && sh ./activate-pnpm.sh package.json\n", "")
+        .replace(
+          "RUN pnpm install --frozen-lockfile",
+          "RUN pnpm install --frozen-lockfile\nRUN sh ./activate-pnpm.sh package.json",
+        ),
+    ),
+  );
 });
 
 test("Server package limits production deploy files to dist", async () => {
