@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+const installer = path.join(repositoryRoot, "install-page.sh");
+const runtimePath = [path.dirname(process.execPath), "/usr/bin", "/bin"].join(
+  path.delimiter,
+);
+
+async function invoke(args, options = {}) {
+  try {
+    const result = await execFileAsync("sh", [installer, ...args], {
+      cwd: repositoryRoot,
+      env: { ...process.env, PATH: runtimePath },
+      timeout: 5_000,
+      ...options,
+    });
+    return { status: 0, ...result };
+  } catch (error) {
+    return {
+      status: error.code,
+      stdout: error.stdout ?? "",
+      stderr: error.stderr ?? "",
+    };
+  }
+}
+
+test("generated installer is current and exposes the fixed public options", async () => {
+  await execFileAsync(
+    process.execPath,
+    ["scripts/release/render-installer.mjs", "--check"],
+    { cwd: repositoryRoot },
+  );
+  const result = await invoke(["--help"]);
+  assert.equal(result.status, 0);
+  for (const option of [
+    "--version",
+    "--prefix",
+    "--api-url",
+    "--skills",
+    "--interactive",
+    "--non-interactive",
+    "--yes",
+    "--uninstall",
+    "--purge-config",
+  ]) {
+    assert.match(result.stdout, new RegExp(option.replaceAll("-", "\\-")));
+  }
+});
+
+test("public installer keeps GitHub origins fixed while the external harness remains explicit", async () => {
+  const source = await readFile(installer, "utf8");
+  assert.match(source, /https:\/\/api\.github\.com/);
+  assert.match(source, /https:\/\/github\.com\/Mapleeeeeeeeeee\/Openpage/);
+  assert.doesNotMatch(source, /OPENPAGE_(?:API|DOWNLOAD|GITHUB)_ORIGIN/);
+  const harness = await execFileAsync(
+    process.execPath,
+    ["scripts/release/github-origin-harness.mjs", "--help"],
+    { cwd: repositoryRoot },
+  );
+  assert.match(harness.stdout, /--assets DIR --tag vX\.Y\.Z/);
+  assert.match(harness.stdout, /--certificate FILE --key FILE --ca FILE/);
+});
+
+for (const [name, args, expected] of [
+  [
+    "duplicate flags",
+    ["--prefix", "/tmp/a", "--prefix", "/tmp/b"],
+    "duplicate option",
+  ],
+  [
+    "relative prefix",
+    ["--prefix", "relative", "--non-interactive"],
+    "absolute path",
+  ],
+  [
+    "unstable version",
+    [
+      "--version",
+      "1.0.0-beta",
+      "--prefix",
+      "/tmp/openpage",
+      "--non-interactive",
+    ],
+    "invalid stable version",
+  ],
+  [
+    "leading-zero version",
+    ["--version", "01.0.0", "--prefix", "/tmp/openpage", "--non-interactive"],
+    "invalid stable version",
+  ],
+  [
+    "unknown skills target",
+    ["--skills", "cursor", "--prefix", "/tmp/openpage", "--non-interactive"],
+    "--skills must be",
+  ],
+  [
+    "conflicting modes",
+    ["--interactive", "--non-interactive"],
+    "mutually exclusive",
+  ],
+  ["purge outside uninstall", ["--purge-config"], "requires --uninstall"],
+  [
+    "API URL during uninstall",
+    ["--uninstall", "--api-url", "https://example.com"],
+    "cannot be used",
+  ],
+  [
+    "version during uninstall",
+    ["--uninstall", "--version", "1.0.0"],
+    "cannot be used",
+  ],
+]) {
+  test(`rejects ${name} before network or filesystem mutation`, async () => {
+    const result = await invoke(args);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, new RegExp(expected));
+  });
+}
+
+test("piped default mode does not read stdin or prompt", async () => {
+  const result = await invoke(["--prefix", "relative"], {
+    input: "answers that must not be read\n",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /absolute path/);
+  assert.doesNotMatch(
+    result.stderr,
+    /requires a readable and writable \/dev\/tty/,
+  );
+});
+
+test("forced interactive mode requires a controlling terminal", async () => {
+  const result = await invoke(["--interactive"], { input: "" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /interactive mode requires/);
+});
+
+test("TTY mode shows the complete summary and cancellation leaves targets untouched", async () => {
+  const prefix = path.join(
+    os.tmpdir(),
+    `openpage-interactive-cancel-${process.pid}-${Date.now()}`,
+  );
+  const installerArguments = [
+    "/bin/sh",
+    installer,
+    "--interactive",
+    "--version",
+    "0.1.0",
+    "--prefix",
+    prefix,
+    "--api-url",
+    "https://publisher.example",
+    "--skills",
+    "all",
+  ];
+  const quote = (value) => `'${value.replaceAll("'", `'"'"'`)}'`;
+  const scriptArguments =
+    process.platform === "darwin"
+      ? ["-q", "/dev/null", ...installerArguments]
+      : [
+          "-q",
+          "-e",
+          "-c",
+          installerArguments.map(quote).join(" "),
+          "/dev/null",
+        ];
+  let result;
+  try {
+    await execFileAsync(
+      "/bin/sh",
+      [
+        "-c",
+        `printf 'n\\n' | /usr/bin/script ${scriptArguments.map(quote).join(" ")}`,
+      ],
+      {
+        env: { ...process.env, PATH: runtimePath },
+        timeout: 5_000,
+      },
+    );
+    assert.fail("interactive cancellation must return non-zero");
+  } catch (error) {
+    result = `${error.stdout ?? ""}${error.stderr ?? ""}`;
+  }
+  assert.match(result, /Openpage install summary/);
+  assert.match(result, /API config: https:\/\/publisher\.example/);
+  assert.match(result, /Skills: all/);
+  assert.match(result, /cancelled/);
+  await assert.rejects(access(path.join(prefix, "share", "openpage")), {
+    code: "ENOENT",
+  });
+});

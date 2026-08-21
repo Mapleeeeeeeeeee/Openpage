@@ -1,0 +1,1509 @@
+#!/bin/sh
+set -eu
+
+fail() {
+  printf '%s\n' "Openpage installer: $*" >&2
+  exit 1
+}
+
+for command_name in node curl tar; do
+  command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
+done
+
+node_major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null) || fail "could not run Node.js"
+[ "$node_major" = "24" ] || fail "Node.js 24 is required (found ${node_major:-unknown})"
+
+installer_tmp=$(mktemp -d "${TMPDIR:-/tmp}/openpage-installer.XXXXXX") || fail "could not create temporary directory"
+cleanup() {
+  rm -rf "$installer_tmp"
+}
+trap cleanup EXIT HUP INT TERM
+
+awk '/^__OPENPAGE_RUNTIME_BEGIN__$/{emit=1;next}/^__OPENPAGE_RUNTIME_END__$/{emit=0}emit' "$0" > "$installer_tmp/runtime.mjs"
+awk '/^__OPENPAGE_ARCHIVE_POLICY_BEGIN__$/{emit=1;next}/^__OPENPAGE_ARCHIVE_POLICY_END__$/{emit=0}emit' "$0" > "$installer_tmp/archive-policy.mjs"
+
+OPENPAGE_INSTALLER_TEMP="$installer_tmp" exec node "$installer_tmp/runtime.mjs" "$@"
+exit 1
+
+: <<'__OPENPAGE_EMBEDDED_SOURCES__'
+__OPENPAGE_RUNTIME_BEGIN__
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readlinkSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { spawnSync } from "node:child_process";
+
+const INSTALLER_VERSION = "0.1.0";
+const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
+const API_ORIGIN = "https://api.github.com";
+const DOWNLOAD_ORIGIN = "https://github.com/Mapleeeeeeeeeee/Openpage";
+const ASSETS = ["install-page.sh", "openpage-page-cli.tar.gz", "openpage-skills.tar.gz"];
+const PHASES = ["prepared", "payload-installed", "links-switched", "state-written", "side-effects-written", "committed"];
+const LINK_TARGET = "../share/openpage/current/package/dist/main.js";
+const SKILL_NAMES = ["openpage-publish", "openpage-admin"];
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function usage() {
+  return `Usage: install-page.sh [options]
+
+  --version <latest|X.Y.Z|vX.Y.Z>   Release to install (default: latest)
+  --prefix <absolute-path>           Install prefix (default: $HOME/.local)
+  --api-url <url>                    Set the Management API URL
+  --skills <none|codex|claude|all>  Install personal Agent Skills
+  --interactive | --non-interactive Select prompt mode
+  --yes                              Skip the final interactive confirmation
+  --uninstall                        Remove an installer-owned client
+  --purge-config                     Also unset the stored API URL
+  --help                             Show this help
+`;
+}
+
+function parseOptions(argv) {
+  const options = { version: "latest", prefix: undefined, apiUrl: undefined, skills: undefined, mode: undefined, yes: false, uninstall: false, purgeConfig: false, help: false };
+  const seen = new Set();
+  const values = new Set(["--version", "--prefix", "--api-url", "--skills"]);
+  for (let index = 0; index < argv.length; index += 1) {
+    const option = argv[index];
+    if (!option.startsWith("--")) fail(`unexpected argument: ${option}`);
+    if (seen.has(option)) fail(`duplicate option: ${option}`);
+    seen.add(option);
+    if (values.has(option)) {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("--")) fail(`${option} requires a value`);
+      index += 1;
+      if (option === "--version") options.version = value;
+      if (option === "--prefix") options.prefix = value;
+      if (option === "--api-url") options.apiUrl = value;
+      if (option === "--skills") options.skills = value;
+      continue;
+    }
+    if (option === "--interactive" || option === "--non-interactive") {
+      if (options.mode !== undefined) fail("--interactive and --non-interactive are mutually exclusive");
+      options.mode = option === "--interactive" ? "interactive" : "non-interactive";
+    } else if (option === "--yes") options.yes = true;
+    else if (option === "--uninstall") options.uninstall = true;
+    else if (option === "--purge-config") options.purgeConfig = true;
+    else if (option === "--help") options.help = true;
+    else fail(`unknown option: ${option}`);
+  }
+  if (options.purgeConfig && !options.uninstall) fail("--purge-config requires --uninstall");
+  if (options.apiUrl !== undefined && options.uninstall) fail("--api-url cannot be used with --uninstall");
+  if (options.uninstall && seen.has("--version")) fail("--version cannot be used with --uninstall");
+  if (!options.uninstall && options.version !== "latest") normalizeVersion(options.version);
+  if (options.skills !== undefined && !["none", "codex", "claude", "all"].includes(options.skills)) fail("--skills must be none, codex, claude, or all");
+  return options;
+}
+
+function normalizeVersion(version) {
+  if (version === "latest") return version;
+  const normalized = version.startsWith("v") ? version : `v${version}`;
+  if (!/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(normalized)) fail(`invalid stable version: ${version}`);
+  return normalized;
+}
+
+function normalizePrefix(input) {
+  if (!path.isAbsolute(input)) fail("--prefix must be an absolute path");
+  return path.normalize(input);
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { encoding: "utf8", stdio: options.stdio ?? "pipe", env: options.env ?? process.env });
+  if (result.error) fail(`${command} failed: ${result.error.message}`);
+  if (result.status !== 0) fail(`${command} failed${result.stderr ? `: ${result.stderr.trim()}` : ""}`);
+  return result.stdout ?? "";
+}
+
+function curlTo(url, destination) {
+  run("curl", ["--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--output", destination, url]);
+}
+
+function sha256(file) {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function parseChecksums(text) {
+  const rows = text.endsWith("\n") ? text.slice(0, -1).split("\n") : fail("checksums.txt must end with a newline");
+  if (rows.length !== ASSETS.length) fail("checksums.txt must contain exactly three rows");
+  const checksums = new Map();
+  for (const row of rows) {
+    const match = /^([0-9a-f]{64})  ([A-Za-z0-9.-]+)$/.exec(row);
+    if (!match || !ASSETS.includes(match[2]) || checksums.has(match[2])) fail("checksums.txt has an invalid, duplicate, or unknown row");
+    checksums.set(match[2], match[1]);
+  }
+  for (const asset of ASSETS) if (!checksums.has(asset)) fail(`checksums.txt is missing ${asset}`);
+  return checksums;
+}
+
+function writeAtomic(file, value, mode = 0o600) {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.tmp-${process.pid}-${randomBytes(5).toString("hex")}`;
+  const descriptor = openSync(temporary, "wx", mode);
+  try {
+    writeFileSync(descriptor, value);
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+  renameSync(temporary, file);
+  fsyncDirectory(path.dirname(file));
+}
+
+function fsyncDirectory(directory) {
+  const descriptor = openSync(directory, "r");
+  try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
+}
+
+function readJson(file) {
+  try { return JSON.parse(readFileSync(file, "utf8")); }
+  catch (error) { fail(`invalid JSON at ${file}: ${error.message}`); }
+}
+
+function isOwnedMarker(marker, expected = {}) {
+  return marker?.schemaVersion === 1 && marker?.owner === OWNER_IDENTITY && Object.entries(expected).every(([key, value]) => marker[key] === value);
+}
+
+function assertOwnedControl(paths) {
+  if (!existsSync(paths.control)) return false;
+  const stat = lstatSync(paths.control);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) fail(`foreign installer control path: ${paths.control}`);
+  const marker = readJson(paths.controlOwner);
+  if (!isOwnedMarker(marker, { canonicalPrefix: paths.prefix })) fail(`installer ownership mismatch at ${paths.control}`);
+  return true;
+}
+
+function makePaths(prefix) {
+  const share = path.join(prefix, "share");
+  const payload = path.join(share, "openpage");
+  const control = path.join(share, ".openpage-installer");
+  return {
+    prefix, share, payload, control,
+    controlOwner: path.join(control, "owner.json"),
+    active: path.join(control, "active-transaction.json"),
+    transactions: path.join(control, "transactions"),
+    lock: path.join(control, "lock"),
+    versions: path.join(payload, "versions"),
+    current: path.join(payload, "current"),
+    state: path.join(payload, "install-state.json"),
+    launcher: path.join(prefix, "bin", "page"),
+  };
+}
+
+function lockOwner(paths, transactionId = null) {
+  return { schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: paths.prefix, pid: process.pid, transactionId };
+}
+
+function acquireLock(paths) {
+  const existing = lstatMaybe(paths.lock);
+  if (existing) {
+    if (!existing.isDirectory() || existing.isSymbolicLink()) fail("foreign installer lock path");
+    const marker = readJson(path.join(paths.lock, "owner.json"));
+    if (!isOwnedMarker(marker, { canonicalPrefix: paths.prefix }) || !Number.isSafeInteger(marker.pid) || marker.pid <= 0) fail("invalid installer lock owner");
+    try { process.kill(marker.pid, 0); fail(`another installer process is running (pid ${marker.pid})`); }
+    catch (error) {
+      if (error instanceof Error && error.message.startsWith("another installer")) throw error;
+      if (error?.code !== "ESRCH") fail(`cannot determine installer lock owner: ${error?.message ?? error}`);
+    }
+    rmSync(paths.lock, { recursive: true });
+  }
+  try { mkdirSync(paths.lock, { mode: 0o700 }); }
+  catch (error) { if (error?.code === "EEXIST") fail("another installer process acquired the lock"); throw error; }
+  writeAtomic(path.join(paths.lock, "owner.json"), `${JSON.stringify(lockOwner(paths))}\n`);
+}
+
+function updateLock(paths, transactionId) {
+  writeAtomic(path.join(paths.lock, "owner.json"), `${JSON.stringify(lockOwner(paths, transactionId))}\n`);
+}
+
+function releaseLock(paths) {
+  const markerFile = path.join(paths.lock, "owner.json");
+  if (!existsSync(markerFile)) return;
+  const marker = readJson(markerFile);
+  if (!isOwnedMarker(marker, { canonicalPrefix: paths.prefix, pid: process.pid })) fail("installer lock ownership changed while running");
+  rmSync(paths.lock, { recursive: true });
+}
+
+function removeEmptyControl(paths) {
+  if (!assertOwnedControl(paths) || existsSync(paths.active) || existsSync(paths.payload)) return;
+  if (readdirSync(paths.transactions).length !== 0) return;
+  const entries = readdirSync(paths.control).sort();
+  if (entries.length !== 2 || entries[0] !== "owner.json" || entries[1] !== "transactions") return;
+  rmSync(paths.transactions, { recursive: true });
+  rmSync(paths.controlOwner);
+  rmSync(paths.control, { recursive: true });
+}
+
+function createControl(paths) {
+  if (assertOwnedControl(paths)) {
+    mkdirSync(paths.transactions, { recursive: true, mode: 0o700 });
+    return;
+  }
+  mkdirSync(paths.share, { recursive: true, mode: 0o755 });
+  const temporary = path.join(paths.share, `.openpage-installer.new-${process.pid}-${randomBytes(5).toString("hex")}`);
+  mkdirSync(temporary, { mode: 0o700 });
+  writeAtomic(path.join(temporary, "owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: paths.prefix })}\n`);
+  try { renameSync(temporary, paths.control); }
+  catch (error) { rmSync(temporary, { recursive: true, force: true }); if (!assertOwnedControl(paths)) throw error; }
+  mkdirSync(paths.transactions, { recursive: true, mode: 0o700 });
+  fsyncDirectory(paths.share);
+}
+
+function capturePath(target) {
+  if (!existsSync(target) && !lstatMaybe(target)) return { type: "missing" };
+  const stat = lstatSync(target);
+  if (stat.isSymbolicLink()) return { type: "symlink", target: readlinkSync(target) };
+  if (stat.isFile()) return { type: "file", bytes: readFileSync(target).toString("base64"), sha256: sha256(target) };
+  if (stat.isDirectory()) return { type: "directory" };
+  return { type: "other" };
+}
+
+function lstatMaybe(target) {
+  try { return lstatSync(target); } catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
+}
+
+function restoreCaptured(target, captured) {
+  rmSync(target, { recursive: true, force: true });
+  if (captured.type === "missing") return;
+  mkdirSync(path.dirname(target), { recursive: true });
+  if (captured.type === "symlink") symlinkSync(captured.target, target);
+  else if (captured.type === "file") writeAtomic(target, Buffer.from(captured.bytes, "base64"));
+  else fail(`cannot restore unsupported path type at ${target}`);
+}
+
+function beginTransaction(paths, operation) {
+  if (existsSync(paths.active)) fail("another Openpage installer transaction is active");
+  const id = `${Date.now()}-${process.pid}-${randomBytes(8).toString("hex")}`;
+  const directory = path.join(paths.transactions, id);
+  mkdirSync(directory, { recursive: false, mode: 0o700 });
+  updateLock(paths, id);
+  const journal = { schemaVersion: 1, owner: OWNER_IDENTITY, id, operation, phase: "prepared", prefix: paths.prefix, previous: { payload: capturePath(paths.payload), current: capturePath(paths.current), launcher: capturePath(paths.launcher), state: capturePath(paths.state) }, stagedVersion: null, createdVersion: null, skillChanges: [], config: null };
+  writeAtomic(path.join(directory, "journal.json"), `${JSON.stringify(journal)}\n`);
+  writeAtomic(paths.active, `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, transactionId: id })}\n`);
+  return { directory, journal };
+}
+
+function saveJournal(transaction, phase) {
+  if (!PHASES.includes(phase)) fail(`invalid transaction phase: ${phase}`);
+  transaction.journal.phase = phase;
+  writeAtomic(path.join(transaction.directory, "journal.json"), `${JSON.stringify(transaction.journal)}\n`);
+}
+
+function recover(paths) {
+  if (!existsSync(paths.active)) return;
+  const active = readJson(paths.active);
+  if (!isOwnedMarker(active) || !/^[0-9]+-[0-9]+-[0-9a-f]{16}$/.test(active.transactionId)) fail("invalid active installer transaction");
+  const directory = path.join(paths.transactions, active.transactionId);
+  if (path.dirname(directory) !== paths.transactions) fail("invalid transaction path");
+  const directoryStat = lstatMaybe(directory);
+  if (!directoryStat?.isDirectory() || directoryStat.isSymbolicLink()) fail("transaction directory is missing or unsafe");
+  const journal = readJson(path.join(directory, "journal.json"));
+  if (!isOwnedMarker(journal, { id: active.transactionId, prefix: paths.prefix })) fail("transaction journal identity mismatch");
+  updateLock(paths, active.transactionId);
+  if (journal.phase === "committed") cleanupCommitted(paths, { directory, journal });
+  else rollbackTransaction(paths, { directory, journal });
+  updateLock(paths, null);
+}
+
+function rollbackTransaction(paths, transaction) {
+  for (const change of [...transaction.journal.skillChanges].reverse()) {
+    assertSafeSkillChange(change, transaction.journal.id);
+    if (change.staged) rmSync(change.staged, { recursive: true, force: true });
+    if (existsSync(change.backup)) {
+      rmSync(change.target, { recursive: true, force: true });
+      renameSync(change.backup, change.target);
+    } else if (change.created) rmSync(change.target, { recursive: true, force: true });
+  }
+  if (transaction.journal.quarantine) {
+    if (transaction.journal.quarantine !== path.join(paths.control, `payload-${transaction.journal.id}`)) fail("transaction quarantine path is invalid");
+    if (existsSync(transaction.journal.quarantine) && !existsSync(paths.payload)) renameSync(transaction.journal.quarantine, paths.payload);
+  }
+  if (transaction.journal.config) {
+    const rollbackCli = transaction.journal.operation === "uninstall"
+      ? path.join(paths.payload, "current", "package", "dist", "main.js")
+      : path.join(paths.payload, "current", "package", "dist", "main.js");
+    restoreConfig(transaction.journal.config, rollbackCli);
+  }
+  restoreCaptured(paths.state, transaction.journal.previous.state);
+  restoreCaptured(paths.current, transaction.journal.previous.current);
+  restoreCaptured(paths.launcher, transaction.journal.previous.launcher);
+  rmSync(`${paths.current}.next-${transaction.journal.id}`, { force: true });
+  rmSync(`${paths.launcher}.next-${transaction.journal.id}`, { force: true });
+  if (transaction.journal.createdVersion) {
+    if (path.dirname(transaction.journal.createdVersion) !== paths.versions) fail("transaction version path is outside the managed root");
+    rmSync(transaction.journal.createdVersion, { recursive: true, force: true });
+  }
+  if (transaction.journal.stagedVersion) {
+    if (transaction.journal.stagedVersion !== path.join(paths.versions, `.new-${transaction.journal.id}`)) fail("transaction staged version path is invalid");
+    rmSync(transaction.journal.stagedVersion, { recursive: true, force: true });
+  }
+  if (transaction.journal.operation === "install" && transaction.journal.previous.payload.type === "missing") {
+    rmSync(paths.payload, { recursive: true, force: true });
+  }
+  rmSync(paths.active, { force: true });
+  rmSync(transaction.directory, { recursive: true, force: true });
+}
+
+function cleanupCommitted(paths, transaction) {
+  for (const change of transaction.journal.skillChanges) {
+    assertSafeSkillChange(change, transaction.journal.id);
+    if (change.staged) rmSync(change.staged, { recursive: true, force: true });
+    if (change.backup) rmSync(change.backup, { recursive: true, force: true });
+  }
+  if (transaction.journal.quarantine) {
+    if (transaction.journal.quarantine !== path.join(paths.control, `payload-${transaction.journal.id}`)) fail("transaction quarantine path is invalid");
+    rmSync(transaction.journal.quarantine, { recursive: true, force: true });
+  }
+  rmSync(paths.active, { force: true });
+  rmSync(transaction.directory, { recursive: true, force: true });
+}
+
+function assertSafeSkillChange(change, transactionId) {
+  const allowedTargets = new Set(skillRoots("all").flatMap((root) => SKILL_NAMES.map((name) => path.join(root, name))));
+  if (!allowedTargets.has(change.target)) fail("transaction Skill target is invalid");
+  const expectedBackup = path.join(path.dirname(change.target), `.${path.basename(change.target)}.backup-${transactionId}`);
+  if (change.backup !== null && change.backup !== expectedBackup) fail("transaction Skill backup path is invalid");
+  const expectedStaged = path.join(path.dirname(change.target), `.${path.basename(change.target)}.new-${transactionId}`);
+  if (change.staged !== null && change.staged !== expectedStaged) fail("transaction Skill staging path is invalid");
+}
+
+function resolveLatestTag(temp) {
+  const metadata = path.join(temp, "latest.json");
+  curlTo(`${API_ORIGIN}/repos/Mapleeeeeeeeeee/Openpage/releases/latest`, metadata);
+  const release = readJson(metadata);
+  if (release.draft || release.prerelease || typeof release.tag_name !== "string") fail("latest release metadata is not a stable release");
+  return normalizeVersion(release.tag_name);
+}
+
+function downloadAssets(tag, skills, temp) {
+  const base = `${DOWNLOAD_ORIGIN}/releases/download/${tag}`;
+  const checksumFile = path.join(temp, "checksums.txt");
+  curlTo(`${base}/checksums.txt`, checksumFile);
+  const checksums = parseChecksums(readFileSync(checksumFile, "utf8"));
+  const names = ["openpage-page-cli.tar.gz"];
+  if (skills !== "none") names.push("openpage-skills.tar.gz");
+  const result = { checksums };
+  for (const name of names) {
+    const destination = path.join(temp, name);
+    curlTo(`${base}/${name}`, destination);
+    if (sha256(destination) !== checksums.get(name)) fail(`SHA-256 mismatch for ${name}`);
+    result[name] = destination;
+  }
+  return result;
+}
+
+function validateArchive(archive, product, destination, temp) {
+  const validator = `
+    const { pathToFileURL } = await import("node:url");
+    const policy = await import(pathToFileURL(process.argv[2]).href);
+    await policy.verifyArchive({ archivePath: process.argv[3], product: process.argv[4], extractTo: process.argv[5] });
+  `;
+  run(process.execPath, ["--input-type=module", "--eval", validator, "openpage-installer-validator", path.join(temp, "archive-policy.mjs"), archive, product, destination]);
+}
+
+function cliPath(root) {
+  return path.join(root, "package", "dist", "main.js");
+}
+
+function assertInstalledVersion(target, source, manifest, version, assetSha256) {
+  const marker = readJson(path.join(target, ".openpage-owner.json"));
+  if (!isOwnedMarker(marker, { version, assetSha256 })) fail(`existing version directory does not match release: ${target}`);
+  const expectedPaths = new Set(["manifest.json", ...manifest.entries.map((entry) => entry.path)]);
+  const actualPaths = [];
+  function walk(directory, relative = "") {
+    for (const name of readdirSync(directory)) {
+      const childRelative = relative ? `${relative}/${name}` : name;
+      if (childRelative === ".openpage-owner.json") continue;
+      actualPaths.push(childRelative);
+      const stat = lstatSync(path.join(directory, name));
+      if (stat.isDirectory() && !stat.isSymbolicLink()) walk(path.join(directory, name), childRelative);
+    }
+  }
+  walk(target);
+  if (actualPaths.length !== expectedPaths.size || actualPaths.some((entry) => !expectedPaths.has(entry))) fail(`existing version tree contains missing or extra paths: ${target}`);
+  if (!readFileSync(path.join(target, "manifest.json")).equals(readFileSync(path.join(source, "manifest.json")))) fail(`existing version manifest differs from release: ${target}`);
+  for (const expected of manifest.entries) {
+    const file = path.join(target, ...expected.path.split("/"));
+    const stat = lstatSync(file);
+    const type = stat.isDirectory() ? "directory" : stat.isFile() ? "file" : stat.isSymbolicLink() ? "symlink" : "other";
+    if (type !== expected.type || (stat.mode & 0o777) !== expected.mode) fail(`existing version entry differs from release: ${expected.path}`);
+    if (type === "file" && (stat.size !== expected.size || sha256(file) !== expected.sha256)) fail(`existing version file differs from release: ${expected.path}`);
+    if (type === "symlink" && readlinkSync(file) !== expected.target) fail(`existing version symlink differs from release: ${expected.path}`);
+  }
+}
+
+function executeCli(script, args, environment = process.env) {
+  return run(process.execPath, [script, ...args], { env: environment });
+}
+
+function parseCliJson(output, operation) {
+  let document;
+  try { document = JSON.parse(output); } catch { fail(`${operation} did not return one JSON document`); }
+  if (document?.ok !== true) fail(`${operation} returned ok=false`);
+  return document.data;
+}
+
+function validateApiUrl(script, apiUrl, temp) {
+  const isolatedHome = path.join(temp, "config-validation-home");
+  mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+  const environment = { ...process.env, HOME: isolatedHome };
+  delete environment.PAGE_API_URL;
+  const set = parseCliJson(executeCli(script, ["config", "set", "api-url", apiUrl, "--json"], environment), "config set preflight");
+  const get = parseCliJson(executeCli(script, ["config", "get", "api-url", "--json"], environment), "config get preflight");
+  if (get.source !== "user" || get.value !== set.value) fail("API URL preflight did not persist the normalized value");
+  return set.value;
+}
+
+function currentStoredConfig(script) {
+  const environment = { ...process.env }; delete environment.PAGE_API_URL;
+  const data = parseCliJson(executeCli(script, ["config", "list", "--json"], environment), "config list");
+  return data?.values?.["api-url"]?.stored ?? null;
+}
+
+function setConfig(script, value) {
+  const environment = { ...process.env }; delete environment.PAGE_API_URL;
+  if (value === null) executeCli(script, ["config", "unset", "api-url", "--json"], environment);
+  else executeCli(script, ["config", "set", "api-url", value, "--json"], environment);
+}
+
+function restoreConfig(config, script) {
+  if (!script || !existsSync(script)) fail("cannot recover config without an owned CLI");
+  const current = currentStoredConfig(script);
+  if (current !== config.after && current !== config.before) fail("stored API URL changed concurrently; refusing to overwrite it");
+  if (current !== config.before) setConfig(script, config.before);
+}
+
+function skillRoots(selection) {
+  const roots = [];
+  if (selection === "codex" || selection === "all") {
+    const codexHome = process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+    if (!path.isAbsolute(codexHome)) fail("CODEX_HOME must be an absolute path");
+    roots.push(path.join(codexHome, "skills"));
+  }
+  if (selection === "claude" || selection === "all") roots.push(path.join(os.homedir(), ".claude", "skills"));
+  return roots;
+}
+
+function installSkills(extractedRoot, selection, version, assetHash, transaction) {
+  for (const root of skillRoots(selection)) {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    for (const name of SKILL_NAMES) {
+      const source = path.join(extractedRoot, name);
+      const target = path.join(root, name);
+      const markerFile = path.join(target, ".openpage-owner.json");
+      if (existsSync(target)) {
+        const stat = lstatSync(target);
+        if (!stat.isDirectory() || stat.isSymbolicLink() || !existsSync(markerFile) || !isOwnedMarker(readJson(markerFile), { skill: name })) fail(`foreign Skill target: ${target}`);
+      }
+      const staged = path.join(root, `.${name}.new-${transaction.journal.id}`);
+      const change = { target, staged, backup: null, created: !existsSync(target) };
+      transaction.journal.skillChanges.push(change);
+      saveJournal(transaction, transaction.journal.phase);
+      copyTree(source, staged);
+      writeAtomic(path.join(staged, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, skill: name, version, assetSha256: assetHash })}\n`);
+      if (existsSync(target)) {
+        change.backup = path.join(root, `.${name}.backup-${transaction.journal.id}`);
+        saveJournal(transaction, transaction.journal.phase);
+        renameSync(target, change.backup);
+      }
+      renameSync(staged, target);
+    }
+  }
+}
+
+function uninstallSkills(selection, transaction) {
+  for (const root of skillRoots(selection)) for (const name of SKILL_NAMES) {
+    const target = path.join(root, name);
+    if (!existsSync(target)) continue;
+    const markerFile = path.join(target, ".openpage-owner.json");
+    const stat = lstatSync(target);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !existsSync(markerFile) || !isOwnedMarker(readJson(markerFile), { skill: name })) fail(`foreign Skill target: ${target}`);
+    const backup = path.join(root, `.${name}.backup-${transaction.journal.id}`);
+    transaction.journal.skillChanges.push({ target, staged: null, backup, created: false });
+    saveJournal(transaction, transaction.journal.phase);
+    renameSync(target, backup);
+  }
+}
+
+function copyTree(source, destination) {
+  const stat = lstatSync(source);
+  if (stat.isSymbolicLink()) { symlinkSync(readlinkSync(source), destination); return; }
+  if (stat.isDirectory()) {
+    mkdirSync(destination, { mode: stat.mode & 0o777 });
+    for (const entry of readdirSync(source)) copyTree(path.join(source, entry), path.join(destination, entry));
+    return;
+  }
+  copyFileSync(source, destination); chmodSync(destination, stat.mode & 0o777);
+}
+
+function assertLauncher(paths) {
+  const stat = lstatMaybe(paths.launcher);
+  if (!stat) return false;
+  if (!stat.isSymbolicLink() || readlinkSync(paths.launcher) !== LINK_TARGET) fail(`foreign page launcher: ${paths.launcher}`);
+  return true;
+}
+
+function assertManagedInstall(paths) {
+  const state = readJson(paths.state);
+  if (!isOwnedMarker(state, { canonicalPrefix: paths.prefix }) || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(state.currentVersion) || !/^[0-9a-f]{64}$/.test(state.cliAssetSha256)) fail(`installed state ownership mismatch at ${paths.payload}`);
+  const currentStat = lstatMaybe(paths.current);
+  const expectedCurrent = `versions/${state.currentVersion}`;
+  if (!currentStat?.isSymbolicLink() || readlinkSync(paths.current) !== expectedCurrent) fail(`managed current link is missing or altered: ${paths.current}`);
+  const versionDirectory = path.join(paths.versions, state.currentVersion);
+  const versionStat = lstatMaybe(versionDirectory);
+  if (!versionStat?.isDirectory() || versionStat.isSymbolicLink()) fail(`managed version directory is missing or altered: ${versionDirectory}`);
+  const marker = readJson(path.join(versionDirectory, ".openpage-owner.json"));
+  if (!isOwnedMarker(marker, { version: state.currentVersion, assetSha256: state.cliAssetSha256 })) fail(`managed version ownership mismatch: ${versionDirectory}`);
+  assertLauncher(paths);
+  return state;
+}
+
+function installUnlocked(options, paths, temp) {
+  const tag = options.version === "latest" ? resolveLatestTag(temp) : normalizeVersion(options.version);
+  const version = tag.slice(1);
+  const assets = downloadAssets(tag, options.skills, temp);
+  const cliExtract = path.join(temp, "cli");
+  validateArchive(assets["openpage-page-cli.tar.gz"], "cli", cliExtract, temp);
+  const cliRoot = path.join(cliExtract, "openpage-page-cli");
+  const manifest = readJson(path.join(cliRoot, "manifest.json"));
+  if (manifest.version !== version) fail(`CLI archive version ${manifest.version} does not match ${version}`);
+  const stagedCli = cliPath(cliRoot);
+  if (executeCli(stagedCli, ["--version"]).trim() !== version) fail("staged page --version does not match the release");
+  executeCli(stagedCli, ["--help"]);
+  const normalizedApiUrl = options.apiUrl === undefined ? undefined : validateApiUrl(stagedCli, options.apiUrl, temp);
+  let skillsRoot;
+  if (options.skills !== "none") {
+    const skillsExtract = path.join(temp, "skills");
+    validateArchive(assets["openpage-skills.tar.gz"], "skills", skillsExtract, temp);
+    skillsRoot = path.join(skillsExtract, "openpage-skills");
+    const skillsManifest = readJson(path.join(skillsRoot, "manifest.json"));
+    if (skillsManifest.version !== version) fail("Skills archive version does not match the release");
+    for (const name of SKILL_NAMES) if (!existsSync(path.join(skillsRoot, name, "SKILL.md"))) fail(`Skills archive is missing ${name}`);
+  }
+  if (existsSync(paths.payload)) {
+    assertManagedInstall(paths);
+  } else if (lstatMaybe(paths.payload) || lstatMaybe(paths.launcher)) fail("foreign path occupies an Openpage install target");
+  const targetVersion = path.join(paths.versions, version);
+  if (existsSync(targetVersion)) {
+    assertInstalledVersion(targetVersion, cliRoot, manifest, version, assets.checksums.get("openpage-page-cli.tar.gz"));
+  }
+  const transaction = beginTransaction(paths, "install");
+  try {
+    mkdirSync(paths.versions, { recursive: true, mode: 0o755 });
+    if (!existsSync(targetVersion)) {
+      const stagedVersion = path.join(paths.versions, `.new-${transaction.journal.id}`);
+      transaction.journal.stagedVersion = stagedVersion;
+      transaction.journal.createdVersion = targetVersion;
+      saveJournal(transaction, transaction.journal.phase);
+      copyTree(cliRoot, stagedVersion);
+      writeAtomic(path.join(stagedVersion, ".openpage-owner.json"), `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, version, assetSha256: assets.checksums.get("openpage-page-cli.tar.gz"), transactionId: transaction.journal.id })}\n`);
+      renameSync(stagedVersion, targetVersion);
+    }
+    saveJournal(transaction, "payload-installed");
+    const nextCurrent = `${paths.current}.next-${transaction.journal.id}`;
+    symlinkSync(`versions/${version}`, nextCurrent);
+    renameSync(nextCurrent, paths.current);
+    mkdirSync(path.dirname(paths.launcher), { recursive: true, mode: 0o755 });
+    if (!assertLauncher(paths)) {
+      const nextLauncher = `${paths.launcher}.next-${transaction.journal.id}`;
+      symlinkSync(LINK_TARGET, nextLauncher);
+      renameSync(nextLauncher, paths.launcher);
+    }
+    saveJournal(transaction, "links-switched");
+    writeAtomic(paths.state, `${JSON.stringify({ schemaVersion: 1, owner: OWNER_IDENTITY, canonicalPrefix: paths.prefix, currentVersion: version, cliAssetSha256: assets.checksums.get("openpage-page-cli.tar.gz"), installerVersion: INSTALLER_VERSION })}\n`);
+    saveJournal(transaction, "state-written");
+    transaction.journal.rollbackCli = cliPath(targetVersion);
+    if (skillsRoot) installSkills(skillsRoot, options.skills, version, assets.checksums.get("openpage-skills.tar.gz"), transaction);
+    if (normalizedApiUrl !== undefined) {
+      const before = currentStoredConfig(stagedCli);
+      transaction.journal.config = { before, after: normalizedApiUrl };
+      saveJournal(transaction, transaction.journal.phase);
+      setConfig(stagedCli, normalizedApiUrl);
+      if (currentStoredConfig(stagedCli) !== normalizedApiUrl) fail("API URL verification failed");
+    }
+    saveJournal(transaction, "side-effects-written");
+    if (executeCli(cliPath(targetVersion), ["--version"]).trim() !== version) fail("installed page verification failed");
+    saveJournal(transaction, "committed");
+    cleanupCommitted(paths, transaction);
+    pruneVersions(paths, version);
+    process.stdout.write(`Openpage page ${version} installed at ${paths.launcher}\n`);
+    if (!(process.env.PATH ?? "").split(path.delimiter).includes(path.dirname(paths.launcher))) process.stdout.write(`Add ${path.dirname(paths.launcher)} to PATH.\n`);
+  } catch (error) {
+    rollbackTransaction(paths, transaction);
+    throw error;
+  }
+}
+
+function install(options, paths, temp) {
+  createControl(paths);
+  acquireLock(paths);
+  try {
+    recover(paths);
+    installUnlocked(options, paths, temp);
+  } finally {
+    releaseLock(paths);
+  }
+}
+
+function pruneVersions(paths, currentVersion) {
+  if (!existsSync(paths.versions)) return;
+  const owned = readdirSync(paths.versions).filter((name) => {
+    const marker = path.join(paths.versions, name, ".openpage-owner.json");
+    return existsSync(marker) && isOwnedMarker(readJson(marker), { version: name });
+  }).sort((a, b) => a.localeCompare(b));
+  const keep = new Set([currentVersion, ...owned.filter((name) => name !== currentVersion).slice(-1)]);
+  for (const version of owned) if (!keep.has(version)) rmSync(path.join(paths.versions, version), { recursive: true, force: true });
+}
+
+function uninstallUnlocked(options, paths) {
+  if (!existsSync(paths.payload) || !existsSync(paths.state)) fail(`Openpage is not installed at ${paths.prefix}`);
+  assertManagedInstall(paths);
+  const currentCli = path.join(paths.payload, "current", "package", "dist", "main.js");
+  if (!existsSync(currentCli)) fail("installed CLI is missing");
+  const transaction = beginTransaction(paths, "uninstall");
+  try {
+    transaction.journal.rollbackCli = currentCli;
+    if (options.purgeConfig) {
+      const before = currentStoredConfig(currentCli);
+      transaction.journal.config = { before, after: null };
+      saveJournal(transaction, transaction.journal.phase);
+      setConfig(currentCli, null);
+    }
+    uninstallSkills(options.skills, transaction);
+    const quarantine = path.join(paths.control, `payload-${transaction.journal.id}`);
+    transaction.journal.quarantine = quarantine;
+    saveJournal(transaction, transaction.journal.phase);
+    renameSync(paths.payload, quarantine);
+    const launcherBackup = path.join(transaction.directory, "page-link");
+    transaction.journal.launcherBackup = launcherBackup;
+    saveJournal(transaction, transaction.journal.phase);
+    renameSync(paths.launcher, launcherBackup);
+    saveJournal(transaction, "side-effects-written");
+    saveJournal(transaction, "committed");
+    cleanupCommitted(paths, transaction);
+    process.stdout.write(`Openpage page removed from ${paths.prefix}; config ${options.purgeConfig ? "was purged" : "was preserved"}.\n`);
+  } catch (error) {
+    if (transaction.journal.launcherBackup && existsSync(transaction.journal.launcherBackup)) renameSync(transaction.journal.launcherBackup, paths.launcher);
+    rollbackTransaction(paths, transaction);
+    throw error;
+  }
+}
+
+function uninstall(options, paths) {
+  if (!assertOwnedControl(paths)) fail(`Openpage is not installed at ${paths.prefix}`);
+  acquireLock(paths);
+  let succeeded = false;
+  try {
+    recover(paths);
+    uninstallUnlocked(options, paths);
+    succeeded = true;
+  } finally {
+    releaseLock(paths);
+  }
+  if (succeeded) removeEmptyControl(paths);
+}
+
+function openTty() {
+  try {
+    const input = openSync("/dev/tty", "r");
+    const output = openSync("/dev/tty", "w");
+    return { input, output };
+  } catch { fail("interactive mode requires a readable and writable /dev/tty"); }
+}
+
+function ask(tty, prompt, defaultValue = "") {
+  writeFileSync(tty.output, `${prompt}${defaultValue ? ` [${defaultValue}]` : ""}: `);
+  const bytes = [];
+  const buffer = Buffer.alloc(1);
+  while (true) {
+    const count = requireRead(tty.input, buffer);
+    if (count === 0 || buffer[0] === 10) break;
+    if (buffer[0] !== 13) bytes.push(buffer[0]);
+  }
+  const value = Buffer.from(bytes).toString("utf8").trim();
+  return value || defaultValue;
+}
+
+function requireRead(descriptor, buffer) {
+  return readSync(descriptor, buffer, 0, 1, null);
+}
+
+async function promptOptions(options) {
+  const tty = openTty();
+  try {
+    if (options.prefix === undefined) options.prefix = ask(tty, "Install prefix", path.join(os.homedir(), ".local"));
+    if (!options.uninstall && options.apiUrl === undefined) {
+      const value = ask(tty, "Management API URL (blank keeps current setting)");
+      if (value) options.apiUrl = value;
+    }
+    if (options.skills === undefined) options.skills = ask(tty, "Skills (none, codex, claude, all)", "none");
+    if (!["none", "codex", "claude", "all"].includes(options.skills)) fail("invalid Skills selection");
+    writeFileSync(tty.output, `\nOpenpage ${options.uninstall ? "uninstall" : "install"} summary\n  Version: ${options.uninstall ? "installed" : options.version}\n  Prefix: ${options.prefix}\n  API config: ${options.purgeConfig ? "purge" : options.apiUrl === undefined ? "unchanged" : options.apiUrl}\n  Skills: ${options.skills}\n`);
+    if (!options.yes) {
+      const confirmed = ask(tty, "Continue? (y/N)", "n").toLowerCase();
+      if (confirmed !== "y" && confirmed !== "yes") fail("cancelled");
+    }
+  } finally { closeSync(tty.input); closeSync(tty.output); }
+}
+
+async function main() {
+  const options = parseOptions(process.argv.slice(2));
+  if (options.help) { process.stdout.write(usage()); return; }
+  const interactive = options.mode === "interactive" || (options.mode === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true);
+  if (interactive) await promptOptions(options);
+  if (options.prefix === undefined) options.prefix = path.join(os.homedir(), ".local");
+  if (options.skills === undefined) options.skills = "none";
+  const prefix = normalizePrefix(options.prefix);
+  const paths = makePaths(prefix);
+  const temp = process.env.OPENPAGE_INSTALLER_TEMP;
+  if (!temp || !path.isAbsolute(temp)) fail("installer temporary directory is unavailable");
+  if (options.uninstall) uninstall(options, paths);
+  else install(options, paths, temp);
+}
+
+main().catch((error) => {
+  process.stderr.write(`Openpage installer: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exitCode = 1;
+});
+__OPENPAGE_RUNTIME_END__
+__OPENPAGE_ARCHIVE_POLICY_BEGIN__
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  symlink,
+} from "node:fs/promises";
+import path from "node:path";
+
+const LIMITS = Object.freeze({
+  compressedBytes: 128 * 1024 * 1024,
+  uncompressedBytes: 512 * 1024 * 1024,
+  fileBytes: 96 * 1024 * 1024,
+  entries: 50_000,
+  pathBytes: 4096,
+  pathSegmentBytes: 255,
+});
+const ROOTS = Object.freeze({
+  cli: "openpage-page-cli",
+  skills: "openpage-skills",
+});
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+const SHA256 = /^[a-f0-9]{64}$/u;
+
+function fail(message) {
+  throw new Error(`Invalid Openpage archive: ${message}`);
+}
+
+function decode(buffer, label) {
+  try {
+    return UTF8.decode(buffer);
+  } catch {
+    fail(`${label} is not valid UTF-8`);
+  }
+}
+
+function trimNul(buffer) {
+  const end = buffer.indexOf(0);
+  return buffer.subarray(0, end === -1 ? buffer.length : end);
+}
+
+function parseOctal(buffer, label) {
+  const text = decode(buffer, label).replace(/\0.*$/su, "").trim();
+  if (!/^[0-7]+$/u.test(text)) fail(`${label} is not canonical octal`);
+  const value = Number.parseInt(text, 8);
+  if (!Number.isSafeInteger(value)) fail(`${label} is outside the safe range`);
+  return value;
+}
+
+function tarChecksum(header) {
+  let value = 0;
+  for (let index = 0; index < header.length; index += 1) {
+    value += index >= 148 && index < 156 ? 32 : header[index];
+  }
+  return value;
+}
+
+function validatePath(value, label = "path") {
+  if (
+    value.length === 0 ||
+    value.startsWith("/") ||
+    value.endsWith("/") ||
+    value.includes("\\") ||
+    value.includes("\0") ||
+    /[\u0000-\u001f\u007f]/u.test(value)
+  ) {
+    fail(
+      `${label} is not a safe relative POSIX path: ${JSON.stringify(value)}`,
+    );
+  }
+  const segments = value.split("/");
+  if (
+    Buffer.byteLength(value) > LIMITS.pathBytes ||
+    segments.some(
+      (segment) =>
+        segment === "" ||
+        segment === "." ||
+        segment === ".." ||
+        Buffer.byteLength(segment) > LIMITS.pathSegmentBytes,
+    )
+  ) {
+    fail(`${label} contains a forbidden segment: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+function validateLinkTarget(value, label) {
+  if (
+    value.length === 0 ||
+    value.startsWith("/") ||
+    value.includes("\\") ||
+    value.includes("\0") ||
+    /[\u0000-\u001f\u007f]/u.test(value) ||
+    Buffer.byteLength(value) > LIMITS.pathBytes ||
+    value
+      .split("/")
+      .some(
+        (segment) =>
+          segment === "" ||
+          Buffer.byteLength(segment) > LIMITS.pathSegmentBytes,
+      )
+  )
+    fail(
+      `${label} is not a safe relative POSIX target: ${JSON.stringify(value)}`,
+    );
+  return value;
+}
+
+function parsePax(content) {
+  const result = Object.create(null);
+  let offset = 0;
+  while (offset < content.length) {
+    const space = content.indexOf(0x20, offset);
+    if (space < 0) fail("malformed PAX record length");
+    const lengthText = content.toString("ascii", offset, space);
+    if (!/^[1-9][0-9]*$/u.test(lengthText)) fail("malformed PAX record length");
+    const length = Number(lengthText);
+    const end = offset + length;
+    if (
+      !Number.isSafeInteger(length) ||
+      end > content.length ||
+      content[end - 1] !== 0x0a
+    ) {
+      fail("PAX record exceeds its header");
+    }
+    const record = decode(content.subarray(space + 1, end - 1), "PAX record");
+    const equals = record.indexOf("=");
+    if (equals <= 0) fail("malformed PAX key/value");
+    const key = record.slice(0, equals);
+    const value = record.slice(equals + 1);
+    if (!new Set(["path", "linkpath", "size", "mtime"]).has(key)) {
+      fail(`unsupported PAX key: ${key}`);
+    }
+    if (Object.hasOwn(result, key)) fail(`duplicate PAX key: ${key}`);
+    result[key] = value;
+    offset = end;
+  }
+  return result;
+}
+
+function headerPath(header) {
+  const name = decode(trimNul(header.subarray(0, 100)), "tar path");
+  const prefix = decode(trimNul(header.subarray(345, 500)), "tar prefix");
+  return prefix ? `${prefix}/${name}` : name;
+}
+
+export function parseTarBuffer(tarBuffer) {
+  if (tarBuffer.length > LIMITS.uncompressedBytes)
+    fail("uncompressed size limit exceeded");
+  const entries = [];
+  const paths = new Set();
+  let offset = 0;
+  let pendingPax;
+  let zeroBlocks = 0;
+  let archiveMtime;
+  while (offset + 512 <= tarBuffer.length) {
+    const header = tarBuffer.subarray(offset, offset + 512);
+    offset += 512;
+    if (header.every((byte) => byte === 0)) {
+      zeroBlocks += 1;
+      if (zeroBlocks === 2) break;
+      continue;
+    }
+    if (zeroBlocks !== 0)
+      fail("non-zero header after archive terminator began");
+    const storedChecksum = parseOctal(
+      header.subarray(148, 156),
+      "tar checksum",
+    );
+    if (storedChecksum !== tarChecksum(header))
+      fail("tar header checksum mismatch");
+    if (
+      parseOctal(header.subarray(108, 116), "tar uid") !== 0 ||
+      parseOctal(header.subarray(116, 124), "tar gid") !== 0
+    )
+      fail("tar uid and gid must be zero");
+    if (
+      !header.subarray(257, 263).equals(Buffer.from("ustar\0")) ||
+      !header.subarray(263, 265).equals(Buffer.from("00"))
+    )
+      fail("tar header must use POSIX ustar format");
+    if (
+      trimNul(header.subarray(265, 297)).length !== 0 ||
+      trimNul(header.subarray(297, 329)).length !== 0
+    )
+      fail("tar owner and group names must be empty");
+    const typeFlag = String.fromCharCode(header[156] || 0x30);
+    if (!["0", "\0", "5", "2", "x"].includes(typeFlag)) {
+      fail(`unsupported tar entry type: ${JSON.stringify(typeFlag)}`);
+    }
+    const headerSize = parseOctal(header.subarray(124, 136), "tar size");
+    let entrySize = headerSize;
+    if (typeFlag !== "x" && pendingPax?.size !== undefined) {
+      if (!/^(0|[1-9][0-9]*)$/u.test(pendingPax.size))
+        fail("PAX size is invalid");
+      entrySize = Number(pendingPax.size);
+    }
+    if (!Number.isSafeInteger(entrySize) || entrySize > LIMITS.fileBytes)
+      fail("single entry size limit exceeded");
+    const paddedSize = Math.ceil(entrySize / 512) * 512;
+    if (offset + paddedSize > tarBuffer.length) fail("truncated tar entry");
+    const content = tarBuffer.subarray(offset, offset + entrySize);
+    offset += paddedSize;
+
+    if (typeFlag === "x") {
+      if (pendingPax !== undefined)
+        fail("consecutive PAX headers are not supported");
+      pendingPax = parsePax(content);
+      continue;
+    }
+    const pax = pendingPax ?? Object.create(null);
+    pendingPax = undefined;
+    if (
+      pax.mtime !== undefined &&
+      !/^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/u.test(pax.mtime)
+    ) {
+      fail("PAX mtime is invalid");
+    }
+    const effectiveMtime =
+      pax.mtime ?? String(parseOctal(header.subarray(136, 148), "tar mtime"));
+    if (archiveMtime === undefined) archiveMtime = effectiveMtime;
+    else if (effectiveMtime !== archiveMtime)
+      fail("tar entries do not share one deterministic mtime");
+    let entryPath = pax.path ?? headerPath(header);
+    if (typeFlag === "5" && entryPath.endsWith("/"))
+      entryPath = entryPath.slice(0, -1);
+    validatePath(entryPath);
+    if (paths.has(entryPath)) fail(`duplicate path: ${entryPath}`);
+    paths.add(entryPath);
+    const mode = parseOctal(header.subarray(100, 108), "tar mode") & 0o777;
+    const target =
+      pax.linkpath ?? decode(trimNul(header.subarray(157, 257)), "link target");
+    if (typeFlag === "2")
+      validateLinkTarget(target, `symlink target for ${entryPath}`);
+    if (typeFlag !== "0" && typeFlag !== "\0" && entrySize !== 0) {
+      fail(`non-file entry has content: ${entryPath}`);
+    }
+    entries.push({
+      path: entryPath,
+      type:
+        typeFlag === "5" ? "directory" : typeFlag === "2" ? "symlink" : "file",
+      mode,
+      ...(typeFlag === "2" ? { target } : {}),
+      ...(typeFlag === "0" || typeFlag === "\0"
+        ? { size: entrySize, content: Buffer.from(content) }
+        : {}),
+    });
+    if (entries.length > LIMITS.entries) fail("entry count limit exceeded");
+  }
+  if (pendingPax !== undefined) fail("PAX header has no following entry");
+  if (zeroBlocks !== 2) fail("archive is missing two zero terminator blocks");
+  if (!tarBuffer.subarray(offset).every((byte) => byte === 0))
+    fail("archive has trailing non-zero data");
+  return entries;
+}
+
+function exactKeys(object, keys, label) {
+  if (object === null || typeof object !== "object" || Array.isArray(object))
+    fail(`${label} is not an object`);
+  const actual = Object.keys(object).sort();
+  const expected = [...keys].sort();
+  if (
+    actual.length !== expected.length ||
+    actual.some((key, index) => key !== expected[index])
+  ) {
+    fail(`${label} has unexpected fields`);
+  }
+}
+
+function validateManifestEntry(entry, previousPath) {
+  if (entry?.type === "file")
+    exactKeys(
+      entry,
+      ["path", "type", "mode", "size", "sha256"],
+      `manifest entry ${entry?.path}`,
+    );
+  else if (entry?.type === "directory")
+    exactKeys(entry, ["path", "type", "mode"], `manifest entry ${entry?.path}`);
+  else if (entry?.type === "symlink")
+    exactKeys(
+      entry,
+      ["path", "type", "mode", "target"],
+      `manifest entry ${entry?.path}`,
+    );
+  else fail("manifest contains an unsupported entry type");
+  validatePath(entry.path, "manifest path");
+  if (
+    previousPath !== undefined &&
+    Buffer.from(previousPath).compare(Buffer.from(entry.path)) >= 0
+  ) {
+    fail("manifest entries are not strictly bytewise sorted");
+  }
+  if (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777)
+    fail(`invalid manifest mode: ${entry.path}`);
+  if (entry.type === "file") {
+    if (
+      !Number.isSafeInteger(entry.size) ||
+      entry.size < 0 ||
+      entry.size > LIMITS.fileBytes
+    )
+      fail(`invalid manifest size: ${entry.path}`);
+    if (!SHA256.test(entry.sha256))
+      fail(`invalid manifest SHA-256: ${entry.path}`);
+  }
+  if (entry.type === "symlink")
+    validateLinkTarget(
+      entry.target,
+      `manifest symlink target for ${entry.path}`,
+    );
+}
+
+function validateProductPath(product, entry) {
+  if (product === "skills") {
+    const allowed = new Map([
+      ["openpage-admin", "directory"],
+      ["openpage-admin/SKILL.md", "file"],
+      ["openpage-publish", "directory"],
+      ["openpage-publish/SKILL.md", "file"],
+    ]);
+    if (
+      allowed.get(entry.path) !== entry.type ||
+      entry.mode !== (entry.type === "directory" ? 0o755 : 0o644)
+    ) {
+      fail(`Skills entry is outside the fixed allowlist: ${entry.path}`);
+    }
+    return;
+  }
+  if (
+    entry.path !== "package" &&
+    entry.path !== "package/package.json" &&
+    entry.path !== "package/dist" &&
+    entry.path !== "package/node_modules" &&
+    !entry.path.startsWith("package/dist/") &&
+    !entry.path.startsWith("package/node_modules/")
+  )
+    fail(`CLI entry is outside the runtime allowlist: ${entry.path}`);
+  for (const segment of entry.path.split("/")) {
+    if (
+      [
+        ".bin",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        ".modules.yaml",
+        ".package-map.json",
+        ".pnpm-workspace-state-v1.json",
+      ].includes(segment)
+    ) {
+      fail(`CLI entry contains removed workspace metadata: ${entry.path}`);
+    }
+  }
+  const executable =
+    entry.type === "file" && entry.path === "package/dist/main.js";
+  const expectedMode =
+    entry.type === "directory"
+      ? 0o755
+      : entry.type === "symlink"
+        ? 0o777
+        : executable
+          ? 0o755
+          : 0o644;
+  if (entry.mode !== expectedMode) fail(`non-canonical mode for ${entry.path}`);
+  if (entry.type === "file" && entry.path.endsWith(".node"))
+    fail(`native addon is forbidden: ${entry.path}`);
+}
+
+function resolveSymlink(entry, entriesByPath, visiting) {
+  if (visiting.has(entry.path)) fail(`cyclic symlink: ${entry.path}`);
+  visiting.add(entry.path);
+  const parent = path.posix.dirname(entry.path);
+  const resolved = path.posix.normalize(
+    path.posix.join(parent === "." ? "" : parent, entry.target),
+  );
+  if (
+    resolved === ".." ||
+    resolved.startsWith("../") ||
+    path.posix.isAbsolute(resolved)
+  )
+    fail(`escaping symlink: ${entry.path}`);
+  const targetEntry = entriesByPath.get(resolved);
+  if (targetEntry === undefined)
+    fail(`symlink target is absent from manifest: ${entry.path}`);
+  if (targetEntry.type === "symlink")
+    resolveSymlink(targetEntry, entriesByPath, visiting);
+  visiting.delete(entry.path);
+}
+
+export function validateParsedArchive(entries, product) {
+  const root = ROOTS[product];
+  if (root === undefined) fail(`unknown product: ${product}`);
+  for (let index = 1; index < entries.length; index += 1) {
+    if (
+      Buffer.from(entries[index - 1].path).compare(
+        Buffer.from(entries[index].path),
+      ) >= 0
+    )
+      fail("archive entries are not strictly bytewise sorted");
+  }
+  const rootEntry = entries.find((entry) => entry.path === root);
+  if (rootEntry?.type !== "directory" || rootEntry.mode !== 0o755)
+    fail(`missing canonical ${root}/ root directory`);
+  if (
+    entries.some(
+      (entry) => entry.path !== root && !entry.path.startsWith(`${root}/`),
+    )
+  )
+    fail("archive contains content outside its single root");
+  const manifestTarEntry = entries.find(
+    (entry) => entry.path === `${root}/manifest.json`,
+  );
+  if (manifestTarEntry?.type !== "file" || manifestTarEntry.mode !== 0o644)
+    fail("missing canonical manifest.json");
+  let manifest;
+  try {
+    manifest = JSON.parse(decode(manifestTarEntry.content, "manifest.json"));
+  } catch (error) {
+    if (error instanceof SyntaxError) fail("manifest.json is not valid JSON");
+    throw error;
+  }
+  exactKeys(
+    manifest,
+    ["schemaVersion", "product", "version", "entries"],
+    "manifest",
+  );
+  if (
+    manifest.schemaVersion !== 1 ||
+    manifest.product !== product ||
+    !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.test(
+      manifest.version,
+    ) ||
+    !Array.isArray(manifest.entries)
+  ) {
+    fail("manifest identity is invalid");
+  }
+  let previousPath;
+  for (const entry of manifest.entries) {
+    validateManifestEntry(entry, previousPath);
+    validateProductPath(product, entry);
+    previousPath = entry.path;
+  }
+  const actualPayload = entries
+    .filter(
+      (entry) => entry.path !== root && entry.path !== `${root}/manifest.json`,
+    )
+    .map((entry) => ({ ...entry, path: entry.path.slice(root.length + 1) }));
+  if (actualPayload.length !== manifest.entries.length)
+    fail("manifest entry count does not match archive");
+  const byRelativePath = new Map(
+    actualPayload.map((entry) => [entry.path, entry]),
+  );
+  const manifestByPath = new Map(
+    manifest.entries.map((entry) => [entry.path, entry]),
+  );
+  for (const entry of manifest.entries) {
+    const parent = path.posix.dirname(entry.path);
+    if (parent !== "." && manifestByPath.get(parent)?.type !== "directory")
+      fail(`manifest parent directory is absent: ${entry.path}`);
+  }
+  for (const expected of manifest.entries) {
+    const actual = byRelativePath.get(expected.path);
+    if (
+      actual === undefined ||
+      actual.type !== expected.type ||
+      actual.mode !== expected.mode
+    )
+      fail(`manifest mismatch: ${expected.path}`);
+    if (expected.type === "file") {
+      const digest = createHash("sha256").update(actual.content).digest("hex");
+      if (actual.size !== expected.size || digest !== expected.sha256)
+        fail(`file identity mismatch: ${expected.path}`);
+      const magic = actual.content.subarray(0, 4).toString("hex");
+      if (
+        magic === "7f454c46" ||
+        ["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe"].includes(
+          magic,
+        )
+      )
+        fail(`native executable is forbidden: ${expected.path}`);
+    } else if (expected.type === "symlink" && actual.target !== expected.target)
+      fail(`symlink identity mismatch: ${expected.path}`);
+  }
+  if (product === "cli") {
+    for (const required of [
+      "package",
+      "package/package.json",
+      "package/dist",
+      "package/dist/main.js",
+      "package/node_modules",
+    ]) {
+      if (!manifestByPath.has(required))
+        fail(`CLI manifest is missing required entry: ${required}`);
+    }
+  } else {
+    for (const required of [
+      "openpage-admin",
+      "openpage-admin/SKILL.md",
+      "openpage-publish",
+      "openpage-publish/SKILL.md",
+    ]) {
+      if (!manifestByPath.has(required))
+        fail(`Skills manifest is missing required entry: ${required}`);
+    }
+  }
+  for (const entry of manifest.entries)
+    if (entry.type === "symlink")
+      resolveSymlink(entry, manifestByPath, new Set());
+  return {
+    root,
+    manifest,
+    manifestIdentity: {
+      size: manifestTarEntry.size,
+      sha256: createHash("sha256")
+        .update(manifestTarEntry.content)
+        .digest("hex"),
+    },
+  };
+}
+
+export async function readAndValidateArchive(archivePath, product) {
+  const archiveStats = await lstat(archivePath);
+  if (!archiveStats.isFile() || archiveStats.isSymbolicLink())
+    fail("archive input must be a regular file");
+  if (archiveStats.size > LIMITS.compressedBytes)
+    fail("compressed size limit exceeded");
+  const compressed = await readFile(archivePath);
+  let tar;
+  try {
+    tar = gunzipSync(compressed, { maxOutputLength: LIMITS.uncompressedBytes });
+  } catch (error) {
+    fail(
+      `gzip decompression failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const entries = parseTarBuffer(tar);
+  const identity = validateParsedArchive(entries, product);
+  return { ...identity, entries };
+}
+
+async function assertEmptyExtractionTarget(extractTo) {
+  await mkdir(extractTo, { recursive: true, mode: 0o700 });
+  const targetStats = await lstat(extractTo);
+  if (!targetStats.isDirectory() || targetStats.isSymbolicLink())
+    fail("extraction target must be a real directory");
+  if ((await readdir(extractTo)).length !== 0)
+    fail("extraction target must be empty");
+  await chmod(extractTo, 0o700);
+}
+
+export async function extractValidatedArchive(validated, extractTo) {
+  await assertEmptyExtractionTarget(extractTo);
+  for (const entry of validated.entries.filter(
+    (item) => item.type === "directory",
+  )) {
+    const destination = path.join(extractTo, ...entry.path.split("/"));
+    await mkdir(destination, { mode: entry.mode });
+    await chmod(destination, entry.mode);
+  }
+  for (const entry of validated.entries.filter(
+    (item) => item.type === "file",
+  )) {
+    const destination = path.join(extractTo, ...entry.path.split("/"));
+    const handle = await open(destination, "wx", entry.mode);
+    try {
+      await handle.writeFile(entry.content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await chmod(destination, entry.mode);
+  }
+  for (const entry of validated.entries.filter(
+    (item) => item.type === "symlink",
+  )) {
+    await symlink(entry.target, path.join(extractTo, ...entry.path.split("/")));
+  }
+  await validateExtractedArchive({
+    extractTo,
+    product: validated.manifest.product,
+    manifest: validated.manifest,
+    manifestIdentity: validated.manifestIdentity,
+  });
+}
+
+export async function validateExtractedArchive({
+  extractTo,
+  product,
+  manifest,
+  manifestIdentity,
+}) {
+  const root = ROOTS[product];
+  const rootPath = path.join(extractTo, root);
+  const rootRealPath = await realpath(rootPath);
+  const expected = new Map([
+    ["manifest.json", { type: "file", mode: 0o644, ...manifestIdentity }],
+    ...manifest.entries.map((entry) => [entry.path, entry]),
+  ]);
+  const actual = new Map();
+  async function walk(directory, relative = "") {
+    const names = await readdir(directory);
+    for (const name of names) {
+      const childRelative = relative ? `${relative}/${name}` : name;
+      const child = path.join(directory, name);
+      const childStats = await lstat(child);
+      const type = childStats.isDirectory()
+        ? "directory"
+        : childStats.isFile()
+          ? "file"
+          : childStats.isSymbolicLink()
+            ? "symlink"
+            : "other";
+      actual.set(childRelative, {
+        type,
+        stats: childStats,
+        absolutePath: child,
+      });
+      if (type === "directory") await walk(child, childRelative);
+    }
+  }
+  await walk(rootPath);
+  if (actual.size !== expected.size)
+    fail("extracted tree entry count mismatch");
+  for (const [relative, expectedEntry] of expected) {
+    const item = actual.get(relative);
+    if (
+      item?.type !== expectedEntry.type ||
+      (item.type !== "symlink" &&
+        (item.stats.mode & 0o777) !== expectedEntry.mode)
+    )
+      fail(`extracted identity mismatch: ${relative}`);
+    if (item.type === "file") {
+      const bytes = await readFile(item.absolutePath);
+      if (
+        bytes.length !== expectedEntry.size ||
+        createHash("sha256").update(bytes).digest("hex") !==
+          expectedEntry.sha256
+      )
+        fail(`extracted file mismatch: ${relative}`);
+    }
+    if (item.type === "symlink") {
+      if ((await readlink(item.absolutePath)) !== expectedEntry.target)
+        fail(`extracted symlink mismatch: ${relative}`);
+      const resolved = await realpath(item.absolutePath);
+      if (
+        resolved !== rootRealPath &&
+        !resolved.startsWith(`${rootRealPath}${path.sep}`)
+      )
+        fail(`extracted symlink escapes root: ${relative}`);
+    }
+  }
+}
+
+export async function verifyArchive({ archivePath, product, extractTo }) {
+  const validated = await readAndValidateArchive(archivePath, product);
+  if (extractTo !== undefined)
+    await extractValidatedArchive(validated, extractTo);
+  return validated.manifest;
+}
+
+function usage() {
+  return "Usage: node archive-policy.mjs verify --archive FILE --product cli|skills [--extract-to DIR]\n";
+}
+
+async function main(argv) {
+  if (argv[0] !== "verify") throw new Error(usage().trim());
+  const values = {};
+  for (let index = 1; index < argv.length; index += 2) {
+    const flag = argv[index];
+    const value = argv[index + 1];
+    if (
+      !new Set(["--archive", "--product", "--extract-to"]).has(flag) ||
+      value === undefined ||
+      Object.hasOwn(values, flag)
+    )
+      throw new Error(usage().trim());
+    values[flag] = value;
+  }
+  if (
+    values["--archive"] === undefined ||
+    !["cli", "skills"].includes(values["--product"])
+  )
+    throw new Error(usage().trim());
+  const manifest = await verifyArchive({
+    archivePath: values["--archive"],
+    product: values["--product"],
+    extractTo: values["--extract-to"],
+  });
+  process.stdout.write(
+    `${JSON.stringify({ ok: true, product: manifest.product, version: manifest.version })}\n`,
+  );
+}
+
+async function isDirectInvocation() {
+  if (process.argv[1] === undefined) return false;
+  try {
+    const [invokedPath, modulePath] = await Promise.all([
+      realpath(process.argv[1]),
+      realpath(new URL(import.meta.url)),
+    ]);
+    return invokedPath === modulePath;
+  } catch {
+    return false;
+  }
+}
+
+if (await isDirectInvocation()) {
+  main(process.argv.slice(2)).catch((error) => {
+    process.stderr.write(
+      `${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exitCode = 1;
+  });
+}
+__OPENPAGE_ARCHIVE_POLICY_END__
+__OPENPAGE_EMBEDDED_SOURCES__

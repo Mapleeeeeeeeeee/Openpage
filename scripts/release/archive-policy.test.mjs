@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { createDeterministicArchive } from "./build-assets.mjs";
+import {
+  parseTarBuffer,
+  validateParsedArchive,
+  verifyArchive,
+} from "./archive-policy.mjs";
+
+const execFileAsync = promisify(execFile);
+
+function field(header, offset, length, value) {
+  Buffer.from(value).copy(header, offset, 0, length);
+}
+
+function header(
+  name,
+  { type = "0", mode = 0o644, content = Buffer.alloc(0), target = "" } = {},
+) {
+  const result = Buffer.alloc(512);
+  field(result, 0, 100, name);
+  field(result, 100, 8, `${mode.toString(8).padStart(7, "0")}\0`);
+  field(result, 108, 8, "0000000\0");
+  field(result, 116, 8, "0000000\0");
+  field(result, 124, 12, `${content.length.toString(8).padStart(11, "0")}\0`);
+  field(result, 136, 12, "00000000000\0");
+  result.fill(0x20, 148, 156);
+  result[156] = type.charCodeAt(0);
+  field(result, 157, 100, target);
+  field(result, 257, 6, "ustar\0");
+  field(result, 263, 2, "00");
+  let sum = 0;
+  for (const byte of result) sum += byte;
+  field(result, 148, 8, `${sum.toString(8).padStart(6, "0")}\0 `);
+  return result;
+}
+
+function tar(entries, ending = Buffer.alloc(1024)) {
+  const parts = [];
+  for (const entry of entries) {
+    const content = entry.content ?? Buffer.alloc(0);
+    parts.push(header(entry.name, { ...entry, content }), content);
+    if (content.length % 512 !== 0)
+      parts.push(Buffer.alloc(512 - (content.length % 512)));
+  }
+  parts.push(ending);
+  return Buffer.concat(parts);
+}
+
+function cliParsedEntries(extraEntries) {
+  const file = (entryPath, content, mode = 0o644) => ({
+    path: entryPath,
+    type: "file",
+    mode,
+    size: content.length,
+    content,
+  });
+  const payload = [
+    { path: "package", type: "directory", mode: 0o755 },
+    { path: "package/dist", type: "directory", mode: 0o755 },
+    file("package/dist/main.js", Buffer.from("#!/usr/bin/env node\n"), 0o755),
+    { path: "package/node_modules", type: "directory", mode: 0o755 },
+    file("package/package.json", Buffer.from('{"version":"1.2.3"}\n')),
+    ...extraEntries,
+  ].sort((left, right) =>
+    Buffer.from(left.path).compare(Buffer.from(right.path)),
+  );
+  const manifestEntries = payload.map((entry) => ({
+    path: entry.path,
+    type: entry.type,
+    mode: entry.mode,
+    ...(entry.type === "file"
+      ? {
+          size: entry.size,
+          sha256: createHash("sha256").update(entry.content).digest("hex"),
+        }
+      : {}),
+    ...(entry.type === "symlink" ? { target: entry.target } : {}),
+  }));
+  const manifest = Buffer.from(
+    `${JSON.stringify({ schemaVersion: 1, product: "cli", version: "1.2.3", entries: manifestEntries })}\n`,
+  );
+  return [
+    { path: "openpage-page-cli", type: "directory", mode: 0o755 },
+    file("openpage-page-cli/manifest.json", manifest),
+    ...payload.map((entry) => ({
+      ...entry,
+      path: `openpage-page-cli/${entry.path}`,
+    })),
+  ];
+}
+
+test("raw tar policy rejects traversal, duplicate paths, hard links, and trailing bytes", () => {
+  assert.throws(
+    () => parseTarBuffer(tar([{ name: "../escape" }])),
+    /forbidden segment/u,
+  );
+  assert.throws(
+    () => parseTarBuffer(tar([{ name: "same" }, { name: "same" }])),
+    /duplicate path/u,
+  );
+  assert.throws(
+    () => parseTarBuffer(tar([{ name: "hard", type: "1", target: "other" }])),
+    /unsupported tar entry type/u,
+  );
+  assert.throws(
+    () =>
+      parseTarBuffer(
+        tar(
+          [{ name: "ok" }],
+          Buffer.concat([Buffer.alloc(1024), Buffer.from("bad")]),
+        ),
+      ),
+    /trailing non-zero/u,
+  );
+});
+
+test("raw tar policy honors safe PAX paths but rejects unsupported metadata", () => {
+  const record = (key, value) => {
+    const body = `${key}=${value}\n`;
+    let length = Buffer.byteLength(body) + 2;
+    while (length !== Buffer.byteLength(body) + String(length).length + 1)
+      length = Buffer.byteLength(body) + String(length).length + 1;
+    return Buffer.from(`${length} ${body}`);
+  };
+  assert.throws(
+    () =>
+      parseTarBuffer(
+        tar([
+          { name: "pax", type: "x", content: record("path", "../escape") },
+          { name: "ignored" },
+        ]),
+      ),
+    /forbidden segment/u,
+  );
+  assert.throws(
+    () =>
+      parseTarBuffer(
+        tar([
+          { name: "pax", type: "x", content: record("uid", "1") },
+          { name: "ignored" },
+        ]),
+      ),
+    /unsupported PAX key/u,
+  );
+});
+
+test("validator invoked through a symlink still executes its security checks", async () => {
+  const temporary = await mkdtemp(
+    path.join(tmpdir(), "openpage-validator-link-"),
+  );
+  try {
+    const linkedValidator = path.join(temporary, "validator.mjs");
+    const invalidArchive = path.join(temporary, "invalid.tar.gz");
+    await symlink(
+      fileURLToPath(new URL("./archive-policy.mjs", import.meta.url)),
+      linkedValidator,
+    );
+    await writeFile(invalidArchive, "not gzip");
+    await assert.rejects(
+      execFileAsync(process.execPath, [
+        linkedValidator,
+        "verify",
+        "--archive",
+        invalidArchive,
+        "--product",
+        "cli",
+      ]),
+      (error) =>
+        error.code !== 0 && /gzip decompression failed/u.test(error.stderr),
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("CLI archive rejects escaping and cyclic symlinks before extraction", () => {
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        cliParsedEntries([
+          {
+            path: "package/node_modules/escape",
+            type: "symlink",
+            mode: 0o777,
+            target: "../../../outside",
+          },
+        ]),
+        "cli",
+      ),
+    /escaping symlink/u,
+  );
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        cliParsedEntries([
+          {
+            path: "package/node_modules/first",
+            type: "symlink",
+            mode: 0o777,
+            target: "second",
+          },
+          {
+            path: "package/node_modules/second",
+            type: "symlink",
+            mode: 0o777,
+            target: "first",
+          },
+        ]),
+        "cli",
+      ),
+    /cyclic symlink/u,
+  );
+});
+
+test("Skills archive round trip validates manifest, modes, hashes, and extraction", async () => {
+  const temporary = await mkdtemp(
+    path.join(tmpdir(), "openpage-archive-policy-"),
+  );
+  try {
+    const source = path.join(temporary, "source");
+    for (const skill of ["openpage-admin", "openpage-publish"]) {
+      await mkdir(path.join(source, skill), { recursive: true, mode: 0o755 });
+      await chmod(path.join(source, skill), 0o755);
+      await writeFile(
+        path.join(source, skill, "SKILL.md"),
+        `---\nname: ${skill}\n---\n`,
+        { mode: 0o644 },
+      );
+      await chmod(path.join(source, skill, "SKILL.md"), 0o644);
+    }
+    const entries = [];
+    for (const skill of ["openpage-admin", "openpage-publish"]) {
+      const bytes = await readFile(path.join(source, skill, "SKILL.md"));
+      entries.push({ path: skill, type: "directory", mode: 0o755 });
+      entries.push({
+        path: `${skill}/SKILL.md`,
+        type: "file",
+        mode: 0o644,
+        size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+    }
+    entries.sort((left, right) =>
+      Buffer.from(left.path).compare(Buffer.from(right.path)),
+    );
+    await writeFile(
+      path.join(source, "manifest.json"),
+      `${JSON.stringify({ schemaVersion: 1, product: "skills", version: "1.2.3", entries }, null, 2)}\n`,
+      { mode: 0o644 },
+    );
+    await chmod(path.join(source, "manifest.json"), 0o644);
+    const archive = path.join(temporary, "skills.tar.gz");
+    await createDeterministicArchive({
+      sourceDirectory: source,
+      rootName: "openpage-skills",
+      outputPath: archive,
+      epoch: 0,
+    });
+    const manifest = await verifyArchive({
+      archivePath: archive,
+      product: "skills",
+      extractTo: path.join(temporary, "extract"),
+    });
+    assert.equal(manifest.version, "1.2.3");
+
+    const damaged = gzipSync(
+      tar([
+        { name: "openpage-skills", type: "5", mode: 0o755 },
+        {
+          name: "openpage-skills/manifest.json",
+          content: Buffer.from(
+            '{"schemaVersion":1,"product":"skills","version":"1.2.3","entries":[]}\n',
+          ),
+        },
+      ]),
+    );
+    await writeFile(path.join(temporary, "damaged.tar.gz"), damaged);
+    await assert.rejects(
+      verifyArchive({
+        archivePath: path.join(temporary, "damaged.tar.gz"),
+        product: "skills",
+      }),
+      /missing required entry/u,
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});

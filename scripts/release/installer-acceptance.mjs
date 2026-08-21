@@ -1,0 +1,1065 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { once } from "node:events";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
+import {
+  collectTreeEntries,
+  createArchiveManifest,
+  serializeArchiveManifest,
+} from "./archive-manifest.mjs";
+
+const execFileAsync = promisify(execFile);
+const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+const installer = path.join(repositoryRoot, "install-page.sh");
+const bootstrapSource = path.join(
+  import.meta.dirname,
+  "fixtures",
+  "bootstrap-v0.0.0",
+  "package",
+);
+const temporaryDirectories = [];
+
+test.after(async () => {
+  await Promise.all(
+    temporaryDirectories.map((directory) =>
+      rm(directory, { recursive: true, force: true }),
+    ),
+  );
+});
+
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function octal(value, width) {
+  return `${value.toString(8).padStart(width - 1, "0")}\0`;
+}
+
+function tarHeader(entry) {
+  const header = Buffer.alloc(512);
+  header.write(entry.path, 0, 100, "utf8");
+  header.write(octal(entry.mode, 8), 100, 8, "ascii");
+  header.write(octal(0, 8), 108, 8, "ascii");
+  header.write(octal(0, 8), 116, 8, "ascii");
+  header.write(octal(entry.content?.length ?? 0, 12), 124, 12, "ascii");
+  header.write(octal(0, 12), 136, 12, "ascii");
+  header.fill(0x20, 148, 156);
+  header[156] =
+    entry.type === "directory" ? "5".charCodeAt(0) : "0".charCodeAt(0);
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  const checksum = [...header].reduce((total, byte) => total + byte, 0);
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+  return header;
+}
+
+async function writeArchive(rootParent, rootName, destination) {
+  const root = path.join(rootParent, rootName);
+  const entries = [{ path: rootName, type: "directory", mode: 0o755 }];
+  for (const item of await collectTreeEntries(root)) {
+    const archivePath = `${rootName}/${item.path}`;
+    if (item.type === "directory")
+      entries.push({ path: archivePath, type: "directory", mode: item.mode });
+    else
+      entries.push({
+        path: archivePath,
+        type: "file",
+        mode: item.mode,
+        content: await readFile(path.join(root, item.path)),
+      });
+  }
+  const blocks = [];
+  for (const entry of entries) {
+    blocks.push(tarHeader(entry));
+    if (entry.content) {
+      blocks.push(entry.content);
+      const remainder = entry.content.length % 512;
+      if (remainder) blocks.push(Buffer.alloc(512 - remainder));
+    }
+  }
+  blocks.push(Buffer.alloc(1024));
+  await writeFile(
+    destination,
+    gzipSync(Buffer.concat(blocks), { level: 9, mtime: 0 }),
+  );
+}
+
+async function writeReleaseChecksums(release) {
+  const checksums = [
+    [sha256(await readFile(installer)), "install-page.sh"],
+    [
+      sha256(await readFile(path.join(release, "openpage-page-cli.tar.gz"))),
+      "openpage-page-cli.tar.gz",
+    ],
+    [
+      sha256(await readFile(path.join(release, "openpage-skills.tar.gz"))),
+      "openpage-skills.tar.gz",
+    ],
+  ].sort((left, right) => left[1].localeCompare(right[1]));
+  await writeFile(
+    path.join(release, "checksums.txt"),
+    `${checksums.map(([hash, name]) => `${hash}  ${name}`).join("\n")}\n`,
+  );
+}
+
+async function buildReleaseAssets(root, version, options = {}) {
+  const release = path.join(root, `v${version}`);
+  const cliRoot = path.join(release, "cli-tree", "openpage-page-cli");
+  const packageRoot = path.join(cliRoot, "package");
+  await mkdir(packageRoot, { recursive: true });
+  await cp(bootstrapSource, packageRoot, { recursive: true });
+  await mkdir(path.join(packageRoot, "dist"), { recursive: true, mode: 0o755 });
+  await cp(
+    path.join(packageRoot, "main.mjs"),
+    path.join(packageRoot, "dist", "main.js"),
+  );
+  await rm(path.join(packageRoot, "main.mjs"));
+  await mkdir(path.join(packageRoot, "node_modules"), {
+    recursive: true,
+    mode: 0o755,
+  });
+  const mainFile = path.join(packageRoot, "dist", "main.js");
+  const manifestFile = path.join(packageRoot, "package.json");
+  let mainSource = (await readFile(mainFile, "utf8")).replaceAll(
+    "0.0.0",
+    version,
+  );
+  if (options.failHelp) {
+    mainSource = mainSource.replace(
+      "const args = process.argv.slice(2);",
+      'const args = process.argv.slice(2);\nif (args.length === 1 && args[0] === "--help") { process.stderr.write("fixture help failure\\n"); process.exit(9); }',
+    );
+  }
+  await writeFile(mainFile, mainSource, { mode: 0o755 });
+  await writeFile(
+    manifestFile,
+    (await readFile(manifestFile, "utf8")).replaceAll("0.0.0", version),
+    { mode: 0o644 },
+  );
+  await chmod(mainFile, 0o755);
+  await chmod(manifestFile, 0o644);
+  await chmod(path.join(packageRoot, "dist"), 0o755);
+  await chmod(packageRoot, 0o755);
+  const cliManifest = await createArchiveManifest({
+    rootDirectory: cliRoot,
+    product: "cli",
+    version,
+  });
+  await writeFile(
+    path.join(cliRoot, "manifest.json"),
+    serializeArchiveManifest(cliManifest),
+    { mode: 0o644 },
+  );
+
+  const skillsRoot = path.join(release, "skills-tree", "openpage-skills");
+  for (const name of ["openpage-admin", "openpage-publish"]) {
+    await mkdir(path.join(skillsRoot, name), { recursive: true, mode: 0o755 });
+    await writeFile(
+      path.join(skillsRoot, name, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Acceptance fixture\n---\n`,
+      { mode: 0o644 },
+    );
+  }
+  const skillsManifest = await createArchiveManifest({
+    rootDirectory: skillsRoot,
+    product: "skills",
+    version,
+  });
+  await writeFile(
+    path.join(skillsRoot, "manifest.json"),
+    serializeArchiveManifest(skillsManifest),
+    { mode: 0o644 },
+  );
+
+  const cliArchive = path.join(release, "openpage-page-cli.tar.gz");
+  const skillsArchive = path.join(release, "openpage-skills.tar.gz");
+  await writeArchive(path.dirname(cliRoot), "openpage-page-cli", cliArchive);
+  await writeArchive(
+    path.dirname(skillsRoot),
+    "openpage-skills",
+    skillsArchive,
+  );
+  await writeReleaseChecksums(release);
+  return release;
+}
+
+async function createIsolatedPath(root, releases) {
+  const bin = path.join(root, "commands");
+  await mkdir(bin, { recursive: true });
+  for (const [name, source] of [
+    ["node", process.execPath],
+    ["awk", "/usr/bin/awk"],
+    ["mktemp", "/usr/bin/mktemp"],
+    ["rm", "/bin/rm"],
+    ["tar", "/usr/bin/tar"],
+  ])
+    await symlink(source, path.join(bin, name));
+  const curl = `#!/bin/sh
+set -eu
+destination=
+url=
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--output" ]; then destination=$2; shift 2; continue; fi
+  url=$1
+  shift
+done
+case "$url" in
+  */releases/download/v0.0.0/*) release='${releases.bootstrap}' ;;
+  */releases/download/v0.1.0/*) release='${releases.candidate}' ;;
+  *) printf '%s\\n' "unexpected fixed-origin URL: $url" >&2; exit 22 ;;
+esac
+asset=\${url##*/}
+/bin/cp "$release/$asset" "$destination"
+`;
+  await writeFile(path.join(bin, "curl"), curl, { mode: 0o755 });
+  return bin;
+}
+
+async function invoke(args, environment) {
+  try {
+    const result = await execFileAsync("/bin/sh", [installer, ...args], {
+      env: environment,
+      timeout: 20_000,
+    });
+    return { status: 0, ...result };
+  } catch (error) {
+    return {
+      status: error.code,
+      stdout: error.stdout ?? "",
+      stderr: error.stderr ?? "",
+    };
+  }
+}
+
+async function invokeInteractive(args, answers, environment) {
+  const quote = (value) => `'${value.replaceAll("'", `'"'"'`)}'`;
+  const installerCommand = ["/bin/sh", installer, ...args];
+  const scriptArguments =
+    process.platform === "darwin"
+      ? ["-q", "/dev/null", ...installerCommand]
+      : ["-q", "-e", "-c", installerCommand.map(quote).join(" "), "/dev/null"];
+  try {
+    const result = await execFileAsync(
+      "/bin/sh",
+      [
+        "-c",
+        `{ printf %s ${quote(answers)}; /bin/sleep 1; } | /usr/bin/script ${scriptArguments.map(quote).join(" ")}`,
+      ],
+      { env: environment, timeout: 20_000 },
+    );
+    return { status: 0, ...result };
+  } catch (error) {
+    return {
+      status: error.code,
+      stdout: error.stdout ?? "",
+      stderr: error.stderr ?? "",
+    };
+  }
+}
+
+async function waitForFile(file) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    try {
+      await readFile(file);
+      return;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`Timed out waiting for ${file}`);
+}
+
+async function createFaultInjector(root) {
+  const injector = path.join(root, "installer-fault-injector.cjs");
+  await writeFile(
+    injector,
+    `const fs = require("node:fs");
+const { syncBuiltinESMExports } = require("node:module");
+if (process.argv[1]?.endsWith("/runtime.mjs")) {
+  const originalRename = fs.renameSync;
+  fs.renameSync = function (source, destination) {
+    const destinationText = String(destination);
+    let killAfterRename = false;
+    if (process.env.OPENPAGE_KILL_PHASE && destinationText.endsWith("/journal.json")) {
+      const journal = JSON.parse(fs.readFileSync(source, "utf8"));
+      killAfterRename = journal.phase === process.env.OPENPAGE_KILL_PHASE && journal.operation === process.env.OPENPAGE_KILL_OPERATION;
+    }
+    if (process.env.OPENPAGE_KILL_PHASE === "prepared" && destinationText.endsWith("/active-transaction.json")) {
+      const active = JSON.parse(fs.readFileSync(source, "utf8"));
+      const journalPath = require("node:path").join(require("node:path").dirname(destinationText), "transactions", active.transactionId, "journal.json");
+      const journal = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+      killAfterRename = journal.operation === process.env.OPENPAGE_KILL_OPERATION;
+    }
+    if (process.env.OPENPAGE_THROW_RENAME_SUFFIX && destinationText.endsWith(process.env.OPENPAGE_THROW_RENAME_SUFFIX)) {
+      throw Object.assign(new Error("injected rename failure"), { code: "EIO" });
+    }
+    const result = originalRename.apply(this, arguments);
+    if (killAfterRename) process.kill(process.pid, "SIGKILL");
+    return result;
+  };
+  syncBuiltinESMExports();
+}
+`,
+  );
+  return injector;
+}
+
+async function invokeKilledAtPhase(
+  args,
+  environment,
+  injector,
+  operation,
+  phase,
+) {
+  const child = spawn("/bin/sh", [installer, ...args], {
+    detached: true,
+    env: {
+      ...environment,
+      NODE_OPTIONS: `--require=${injector}`,
+      OPENPAGE_KILL_OPERATION: operation,
+      OPENPAGE_KILL_PHASE: phase,
+    },
+    stdio: "ignore",
+  });
+  const [code, signal] = await once(child, "exit");
+  assert.equal(code, null);
+  assert.equal(signal, "SIGKILL");
+}
+
+test("client journey installs, survives a corrupt upgrade, upgrades with Skills, and uninstalls without deleting config", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-acceptance-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const home = path.join(root, "home");
+  const prefix = path.join(root, "client prefix");
+  const codexHome = path.join(root, "codex-home");
+  await mkdir(home, { recursive: true });
+  const environment = { HOME: home, CODEX_HOME: codexHome, PATH: commandPath };
+
+  const firstInstall = await invoke(
+    ["--version", "0.0.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.equal(firstInstall.status, 0, firstInstall.stderr);
+  const launcher = path.join(prefix, "bin", "page");
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+  assert.equal(
+    await readlink(launcher),
+    "../share/openpage/current/package/dist/main.js",
+  );
+
+  const blockFile = path.join(root, "installed-version-blocked");
+  const crashingInstaller = spawn(
+    "/bin/sh",
+    [installer, "--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    {
+      env: {
+        ...environment,
+        OPENPAGE_FIXTURE_BLOCK_INSTALLED_VERSION: blockFile,
+      },
+      detached: true,
+      stdio: "ignore",
+    },
+  );
+  await waitForFile(blockFile);
+  const activeTransaction = JSON.parse(
+    await readFile(
+      path.join(
+        prefix,
+        "share",
+        ".openpage-installer",
+        "active-transaction.json",
+      ),
+      "utf8",
+    ),
+  );
+  const crashJournal = JSON.parse(
+    await readFile(
+      path.join(
+        prefix,
+        "share",
+        ".openpage-installer",
+        "transactions",
+        activeTransaction.transactionId,
+        "journal.json",
+      ),
+      "utf8",
+    ),
+  );
+  assert.equal(crashJournal.phase, "side-effects-written");
+  process.kill(-crashingInstaller.pid, "SIGKILL");
+  await once(crashingInstaller, "exit");
+
+  const candidateArchive = path.join(candidate, "openpage-page-cli.tar.gz");
+  const originalCandidate = await readFile(candidateArchive);
+  await writeFile(
+    candidateArchive,
+    Buffer.concat([originalCandidate, Buffer.from("corrupt")]),
+  );
+  const failedUpgrade = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(failedUpgrade.status, 0);
+  assert.match(failedUpgrade.stderr, /SHA-256 mismatch/);
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+  await writeFile(candidateArchive, originalCandidate);
+
+  const upgrade = await invoke(
+    [
+      "--version",
+      "v0.1.0",
+      "--prefix",
+      prefix,
+      "--api-url",
+      "https://publisher.example/",
+      "--skills",
+      "all",
+      "--non-interactive",
+    ],
+    environment,
+  );
+  assert.equal(upgrade.status, 0, upgrade.stderr);
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.1.0",
+  );
+  const config = JSON.parse(
+    (
+      await execFileAsync(launcher, ["config", "get", "api-url", "--json"], {
+        env: environment,
+      })
+    ).stdout,
+  );
+  assert.deepEqual(config.data, {
+    key: "api-url",
+    value: "https://publisher.example",
+    source: "user",
+  });
+  for (const skillRoot of [
+    path.join(codexHome, "skills"),
+    path.join(home, ".claude", "skills"),
+  ]) {
+    for (const skill of ["openpage-admin", "openpage-publish"]) {
+      assert.match(
+        await readFile(path.join(skillRoot, skill, "SKILL.md"), "utf8"),
+        new RegExp(`name: ${skill}`),
+      );
+    }
+  }
+
+  const uninstall = await invoke(
+    ["--uninstall", "--prefix", prefix, "--skills", "all", "--non-interactive"],
+    environment,
+  );
+  assert.equal(uninstall.status, 0, uninstall.stderr);
+  await assert.rejects(readlink(launcher), { code: "ENOENT" });
+  for (const skillRoot of [
+    path.join(codexHome, "skills"),
+    path.join(home, ".claude", "skills"),
+  ]) {
+    for (const skill of ["openpage-admin", "openpage-publish"])
+      await assert.rejects(readFile(path.join(skillRoot, skill, "SKILL.md")), {
+        code: "ENOENT",
+      });
+  }
+  const configPath =
+    process.platform === "darwin"
+      ? path.join(
+          home,
+          "Library",
+          "Preferences",
+          "openpage-nodejs",
+          "config.json",
+        )
+      : path.join(home, ".config", "openpage-nodejs", "config.json");
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), {
+    apiUrl: "https://publisher.example",
+  });
+});
+
+test("a foreign Skill collision aborts without changing the existing directory", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-foreign-skill-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+  });
+  const home = path.join(root, "home");
+  const codexHome = path.join(root, "codex-home");
+  const foreign = path.join(codexHome, "skills", "openpage-admin");
+  await mkdir(foreign, { recursive: true });
+  await writeFile(path.join(foreign, "user.txt"), "keep me\n");
+  const result = await invoke(
+    [
+      "--version",
+      "0.1.0",
+      "--prefix",
+      path.join(root, "prefix"),
+      "--skills",
+      "codex",
+      "--non-interactive",
+    ],
+    { HOME: home, CODEX_HOME: codexHome, PATH: commandPath },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /foreign Skill target/);
+  assert.equal(
+    await readFile(path.join(foreign, "user.txt"), "utf8"),
+    "keep me\n",
+  );
+  await assert.rejects(readlink(path.join(root, "prefix", "bin", "page")), {
+    code: "ENOENT",
+  });
+});
+
+test("purge-config removes the stored API URL only when explicitly requested", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-purge-config-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+  });
+  const home = path.join(root, "home");
+  const prefix = path.join(root, "prefix");
+  const environment = {
+    HOME: home,
+    CODEX_HOME: path.join(root, "codex-home"),
+    PATH: commandPath,
+  };
+  const installed = await invoke(
+    [
+      "--version",
+      "0.1.0",
+      "--prefix",
+      prefix,
+      "--api-url",
+      "https://purge.example",
+      "--non-interactive",
+    ],
+    environment,
+  );
+  assert.equal(installed.status, 0, installed.stderr);
+
+  const removed = await invoke(
+    ["--uninstall", "--purge-config", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.equal(removed.status, 0, removed.stderr);
+  const configPath =
+    process.platform === "darwin"
+      ? path.join(
+          home,
+          "Library",
+          "Preferences",
+          "openpage-nodejs",
+          "config.json",
+        )
+      : path.join(home, ".config", "openpage-nodejs", "config.json");
+  await assert.rejects(readFile(configPath), { code: "ENOENT" });
+});
+
+test("confirmed TTY answers install the chosen prefix, API URL, and both Skills", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-interactive-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+  });
+  const home = path.join(root, "home");
+  const prefix = path.join(root, "interactive prefix");
+  const codexHome = path.join(root, "codex-home");
+  const environment = { HOME: home, CODEX_HOME: codexHome, PATH: commandPath };
+  const result = await invokeInteractive(
+    [
+      "--interactive",
+      "--version",
+      "0.1.0",
+      "--prefix",
+      prefix,
+      "--api-url",
+      "https://interactive.example/",
+      "--skills",
+      "all",
+    ],
+    "y\n",
+    environment,
+  );
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /Openpage install summary/);
+  const launcher = path.join(prefix, "bin", "page");
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.1.0",
+  );
+  const config = JSON.parse(
+    (
+      await execFileAsync(launcher, ["config", "get", "api-url", "--json"], {
+        env: environment,
+      })
+    ).stdout,
+  );
+  assert.equal(config.data.value, "https://interactive.example");
+  for (const skillRoot of [
+    path.join(codexHome, "skills"),
+    path.join(home, ".claude", "skills"),
+  ]) {
+    for (const skill of ["openpage-admin", "openpage-publish"]) {
+      assert.match(
+        await readFile(path.join(skillRoot, skill, "SKILL.md"), "utf8"),
+        new RegExp(`name: ${skill}`),
+      );
+    }
+  }
+});
+
+test("piped defaults install only the CLI without changing config or Skills", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-piped-defaults-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+  });
+  const home = path.join(root, "home");
+  const prefix = path.join(root, "prefix");
+  const codexHome = path.join(root, "codex-home");
+  const environment = { HOME: home, CODEX_HOME: codexHome, PATH: commandPath };
+  const result = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix],
+    environment,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    (
+      await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], {
+        env: environment,
+      })
+    ).stdout.trim(),
+    "0.1.0",
+  );
+  const configPath =
+    process.platform === "darwin"
+      ? path.join(
+          home,
+          "Library",
+          "Preferences",
+          "openpage-nodejs",
+          "config.json",
+        )
+      : path.join(home, ".config", "openpage-nodejs", "config.json");
+  await assert.rejects(readFile(configPath), { code: "ENOENT" });
+  await assert.rejects(
+    readFile(path.join(codexHome, "skills", "openpage-admin", "SKILL.md")),
+    {
+      code: "ENOENT",
+    },
+  );
+  await assert.rejects(
+    readFile(
+      path.join(home, ".claude", "skills", "openpage-admin", "SKILL.md"),
+    ),
+    {
+      code: "ENOENT",
+    },
+  );
+});
+
+test("foreign launcher and foreign Skill uninstall targets remain byte-for-byte unchanged", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-foreign-targets-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, {
+    bootstrap: candidate,
+    candidate,
+  });
+  const home = path.join(root, "home");
+  const codexHome = path.join(root, "codex-home");
+  const environment = { HOME: home, CODEX_HOME: codexHome, PATH: commandPath };
+  const occupiedPrefix = path.join(root, "occupied");
+  const foreignLauncher = path.join(occupiedPrefix, "bin", "page");
+  await mkdir(path.dirname(foreignLauncher), { recursive: true });
+  await writeFile(foreignLauncher, "user binary\n");
+  const collision = await invoke(
+    ["--version", "0.1.0", "--prefix", occupiedPrefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(collision.status, 0);
+  assert.equal(await readFile(foreignLauncher, "utf8"), "user binary\n");
+
+  const prefix = path.join(root, "installed");
+  const installed = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.equal(installed.status, 0, installed.stderr);
+  const foreignSkill = path.join(codexHome, "skills", "openpage-admin");
+  await mkdir(foreignSkill, { recursive: true });
+  await writeFile(path.join(foreignSkill, "user.txt"), "user skill\n");
+  const refusedUninstall = await invoke(
+    [
+      "--uninstall",
+      "--prefix",
+      prefix,
+      "--skills",
+      "codex",
+      "--non-interactive",
+    ],
+    environment,
+  );
+  assert.notEqual(refusedUninstall.status, 0);
+  assert.equal(
+    await readFile(path.join(foreignSkill, "user.txt"), "utf8"),
+    "user skill\n",
+  );
+  assert.equal(
+    (
+      await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], {
+        env: environment,
+      })
+    ).stdout.trim(),
+    "0.1.0",
+  );
+});
+
+test("download, archive, and staged smoke failures each preserve the installed version", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-failure-matrix-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const brokenSmoke = await buildReleaseAssets(
+    path.join(root, "broken-smoke-assets"),
+    "0.1.0",
+    { failHelp: true },
+  );
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const home = path.join(root, "home");
+  const prefix = path.join(root, "prefix");
+  const environment = {
+    HOME: home,
+    CODEX_HOME: path.join(root, "codex-home"),
+    PATH: commandPath,
+  };
+  const installed = await invoke(
+    ["--version", "0.0.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.equal(installed.status, 0, installed.stderr);
+  const launcher = path.join(prefix, "bin", "page");
+  const candidateArchive = path.join(candidate, "openpage-page-cli.tar.gz");
+  const validCandidate = await readFile(candidateArchive);
+
+  await rm(candidateArchive);
+  const downloadFailure = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(downloadFailure.status, 0);
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+
+  await writeFile(candidateArchive, "not a gzip archive");
+  await writeReleaseChecksums(candidate);
+  const archiveFailure = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(archiveFailure.status, 0);
+  assert.match(archiveFailure.stderr, /Invalid Openpage archive/);
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+
+  await cp(
+    path.join(brokenSmoke, "openpage-page-cli.tar.gz"),
+    candidateArchive,
+  );
+  await writeReleaseChecksums(candidate);
+  const smokeFailure = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(smokeFailure.status, 0);
+  assert.match(smokeFailure.stderr, /fixture help failure/);
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+  await writeFile(candidateArchive, validCandidate);
+});
+
+test("manifest and filesystem rename failures reject the candidate and preserve the installed version", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-manifest-rename-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const home = path.join(root, "home");
+  const prefix = path.join(root, "prefix");
+  const environment = {
+    HOME: home,
+    CODEX_HOME: path.join(root, "codex-home"),
+    PATH: commandPath,
+  };
+  const first = await invoke(
+    ["--version", "0.0.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.equal(first.status, 0, first.stderr);
+  const launcher = path.join(prefix, "bin", "page");
+  const archive = path.join(candidate, "openpage-page-cli.tar.gz");
+  const validArchive = await readFile(archive);
+  const manifestPath = path.join(
+    candidate,
+    "cli-tree",
+    "openpage-page-cli",
+    "manifest.json",
+  );
+  const validManifest = await readFile(manifestPath, "utf8");
+  const invalidManifest = JSON.parse(validManifest);
+  invalidManifest.version = "9.9.9";
+  await writeFile(
+    manifestPath,
+    `${JSON.stringify(invalidManifest, null, 2)}\n`,
+  );
+  await writeArchive(
+    path.join(candidate, "cli-tree"),
+    "openpage-page-cli",
+    archive,
+  );
+  await writeReleaseChecksums(candidate);
+  const manifestFailure = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    environment,
+  );
+  assert.notEqual(manifestFailure.status, 0);
+  assert.match(
+    manifestFailure.stderr,
+    /archive version 9\.9\.9 does not match/,
+  );
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+  await writeFile(manifestPath, validManifest);
+  await writeFile(archive, validArchive);
+  await writeReleaseChecksums(candidate);
+
+  const injector = await createFaultInjector(root);
+  const renameFailure = await invoke(
+    ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+    {
+      ...environment,
+      NODE_OPTIONS: `--require=${injector}`,
+      OPENPAGE_THROW_RENAME_SUFFIX: "/current",
+    },
+  );
+  assert.notEqual(renameFailure.status, 0);
+  assert.match(renameFailure.stderr, /injected rename failure/);
+  assert.equal(
+    (
+      await execFileAsync(launcher, ["--version"], { env: environment })
+    ).stdout.trim(),
+    "0.0.0",
+  );
+});
+
+test("every persisted install and uninstall phase recovers by rollback or committed roll-forward", async () => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-installer-crash-matrix-"),
+  );
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0");
+  const candidate = await buildReleaseAssets(assets, "0.1.0");
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const injector = await createFaultInjector(root);
+  const candidateArchive = path.join(candidate, "openpage-page-cli.tar.gz");
+  const candidateBytes = await readFile(candidateArchive);
+  const phases = [
+    "prepared",
+    "payload-installed",
+    "links-switched",
+    "state-written",
+    "side-effects-written",
+    "committed",
+  ];
+
+  async function recoverThenFailDownload(prefix, environment) {
+    await rm(candidateArchive);
+    const result = await invoke(
+      ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+      environment,
+    );
+    assert.notEqual(result.status, 0);
+    await writeFile(candidateArchive, candidateBytes);
+  }
+
+  for (const phase of phases) {
+    const scenario = path.join(root, `first-${phase}`);
+    const prefix = path.join(scenario, "prefix");
+    const environment = {
+      HOME: path.join(scenario, "home"),
+      CODEX_HOME: path.join(scenario, "codex"),
+      PATH: commandPath,
+    };
+    await mkdir(environment.HOME, { recursive: true });
+    await invokeKilledAtPhase(
+      ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+      environment,
+      injector,
+      "install",
+      phase,
+    );
+    await recoverThenFailDownload(prefix, environment);
+    const launcher = path.join(prefix, "bin", "page");
+    if (phase === "committed") {
+      assert.equal(
+        (
+          await execFileAsync(launcher, ["--version"], { env: environment })
+        ).stdout.trim(),
+        "0.1.0",
+      );
+    } else {
+      await assert.rejects(readlink(launcher), { code: "ENOENT" });
+    }
+  }
+
+  for (const phase of phases) {
+    const scenario = path.join(root, `upgrade-${phase}`);
+    const prefix = path.join(scenario, "prefix");
+    const environment = {
+      HOME: path.join(scenario, "home"),
+      CODEX_HOME: path.join(scenario, "codex"),
+      PATH: commandPath,
+    };
+    await mkdir(environment.HOME, { recursive: true });
+    const initial = await invoke(
+      ["--version", "0.0.0", "--prefix", prefix, "--non-interactive"],
+      environment,
+    );
+    assert.equal(initial.status, 0, initial.stderr);
+    await invokeKilledAtPhase(
+      ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+      environment,
+      injector,
+      "install",
+      phase,
+    );
+    await recoverThenFailDownload(prefix, environment);
+    const version = (
+      await execFileAsync(path.join(prefix, "bin", "page"), ["--version"], {
+        env: environment,
+      })
+    ).stdout.trim();
+    assert.equal(version, phase === "committed" ? "0.1.0" : "0.0.0");
+  }
+
+  for (const phase of ["prepared", "side-effects-written", "committed"]) {
+    const scenario = path.join(root, `uninstall-${phase}`);
+    const prefix = path.join(scenario, "prefix");
+    const environment = {
+      HOME: path.join(scenario, "home"),
+      CODEX_HOME: path.join(scenario, "codex"),
+      PATH: commandPath,
+    };
+    await mkdir(environment.HOME, { recursive: true });
+    const initial = await invoke(
+      ["--version", "0.1.0", "--prefix", prefix, "--non-interactive"],
+      environment,
+    );
+    assert.equal(initial.status, 0, initial.stderr);
+    await invokeKilledAtPhase(
+      ["--uninstall", "--prefix", prefix, "--non-interactive"],
+      environment,
+      injector,
+      "uninstall",
+      phase,
+    );
+    await recoverThenFailDownload(prefix, environment);
+    const launcher = path.join(prefix, "bin", "page");
+    if (phase === "committed") {
+      await assert.rejects(readlink(launcher), { code: "ENOENT" });
+    } else {
+      assert.equal(
+        (
+          await execFileAsync(launcher, ["--version"], { env: environment })
+        ).stdout.trim(),
+        "0.1.0",
+      );
+    }
+  }
+});

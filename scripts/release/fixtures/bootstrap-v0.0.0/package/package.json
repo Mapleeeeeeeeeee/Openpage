@@ -1,0 +1,9 @@
+{
+  "name": "openpage-bootstrap-cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "page": "dist/main.js"
+  }
+}
