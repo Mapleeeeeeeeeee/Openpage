@@ -46,6 +46,13 @@ class MutableClock {
 }
 
 const workspaceDirectory = fileURLToPath(new URL("../", import.meta.url));
+const cliPackage = JSON.parse(
+  await readFile(
+    path.join(workspaceDirectory, "apps/cli/package.json"),
+    "utf8",
+  ),
+);
+const cliVersion = cliPackage.version;
 const execFileAsync = promisify(execFile);
 const builtDriver = path.join(
   workspaceDirectory,
@@ -662,7 +669,7 @@ async function installCliPackage() {
   assert.deepEqual(version, {
     status: 0,
     signal: null,
-    stdout: "0.1.0\n",
+    stdout: `${cliVersion}\n`,
     stderr: "",
   });
   return { shimPath, packageDirectory };
