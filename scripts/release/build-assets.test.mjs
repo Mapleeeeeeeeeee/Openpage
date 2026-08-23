@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   chmod,
   cp,
+  link,
   mkdtemp,
   mkdir,
   readFile,
@@ -175,8 +176,13 @@ test("dependency source modes normalize to one deterministic CLI archive", async
         path.join(root, "package", "dist", "main.js"),
         "#!/usr/bin/env node\n",
       );
-      await writeFile(path.join(dependency, "cli.js"), "#!/usr/bin/env node\n");
-      await chmod(path.join(dependency, "cli.js"), dependencyMode);
+      const dependencySource = path.join(
+        temporary,
+        `${fixtureName}-dependency-cli.js`,
+      );
+      await writeFile(dependencySource, "#!/usr/bin/env node\n");
+      await chmod(dependencySource, dependencyMode);
+      await link(dependencySource, path.join(dependency, "cli.js"));
       await symlink("cli.js", path.join(dependency, "cli-link.js"));
 
       await normalizeDeployedTree(root, new Set(["package/dist/main.js"]));
@@ -184,6 +190,7 @@ test("dependency source modes normalize to one deterministic CLI archive", async
         (await stat(path.join(dependency, "cli.js"))).mode & 0o777,
         0o644,
       );
+      assert.equal((await stat(dependencySource)).mode & 0o777, dependencyMode);
       assert.equal(
         (await stat(path.join(root, "package", "dist", "main.js"))).mode &
           0o777,
