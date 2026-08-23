@@ -5,7 +5,6 @@ import {
   createAuditAttemptInput,
   type AuditAttemptIntent,
   type AuditIdentity,
-  DEFAULT_SITE_RETENTION_DAYS,
   deploymentLabelInputSchema,
   retentionPolicySchema,
   type RetentionPolicy,
@@ -65,7 +64,7 @@ export type PublishingServiceOptions = {
   idGenerator?: IdGenerator;
   logger?: ServiceLogger;
   mutationCoordinator?: DataMutationCoordinator;
-  defaultSiteRetentionDays?: number;
+  defaultRetentionPolicy: RetentionPolicy;
   operationObserver?: PublishingOperationObserver;
   operationContextStore?: OperationContextStore;
   auditAttemptObserver: Pick<AuditAttemptObserver, "recordOnce">;
@@ -107,10 +106,9 @@ export class PublishingService {
     this.#mutationCoordinator =
       options.mutationCoordinator ??
       new InProcessDataMutationCoordinator(options.metrics);
-    this.#defaultRetentionPolicy = retentionPolicySchema.parse({
-      mode: "finite",
-      days: options.defaultSiteRetentionDays ?? DEFAULT_SITE_RETENTION_DAYS,
-    });
+    this.#defaultRetentionPolicy = retentionPolicySchema.parse(
+      options.defaultRetentionPolicy,
+    );
     this.#operationObserver = options.operationObserver ?? {
       deploymentPublishFailed: () => undefined,
     };

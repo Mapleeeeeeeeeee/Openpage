@@ -188,6 +188,8 @@ async function exerciseBuiltCli() {
   assert.match(directory.id, /^[0-9a-f-]{36}$/u);
   assert.equal(directory.id, directory.name);
   assert.equal(directory.id, directory.slug);
+  assert.deepEqual(directory.retention, { mode: "forever" });
+  assert.equal(directory.lifecycle.expiresAt, null);
   assert.notEqual(directory.id, named.id);
   assert.notEqual(directory.id, forever.id);
   assert.equal(

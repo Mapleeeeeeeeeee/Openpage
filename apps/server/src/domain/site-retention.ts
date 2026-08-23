@@ -6,7 +6,6 @@ import {
 } from "@static-html-publishing/contracts";
 
 export {
-  DEFAULT_SITE_RETENTION_DAYS,
   RETENTION_GRACE_DAYS,
   type RetentionPolicy,
 } from "@static-html-publishing/contracts";

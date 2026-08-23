@@ -68,8 +68,8 @@ Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monor
 
 1. 使用者選擇 Codex、Claude Code或兩者。
 2. Installer 驗證 Skills asset checksum與固定 manifest。
-3. Installer 將 `openpage-publish`、`openpage-admin` 安裝至各平台正式 personal skills目錄。
-4. Skill 指示 Agent 只使用 `page --json`，不啟動 Server、不直接存取 SQLite或 HTTP、不讀寫 token。
+3. Installer 將 `openpage` 安裝至各平台正式 personal skills目錄。
+4. Skill 介紹 Client 支援的操作，指令參數以 installed CLI help 為準；不啟動 Server、不直接存取 SQLite或 HTTP、不讀寫 token。
 5. 遇到既有非 Openpage-owned 同名 Skill 時停止並保留原檔。
 
 ### Journey 5：維護者發布版本

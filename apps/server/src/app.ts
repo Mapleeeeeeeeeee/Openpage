@@ -245,7 +245,7 @@ export async function createApplicationResources(
       artifactPublicBaseUrl: config.artifactPublicBaseUrl,
       mutationCoordinator,
       clock,
-      defaultSiteRetentionDays: config.defaultSiteRetentionDays,
+      defaultRetentionPolicy: config.defaultSiteRetentionPolicy,
       logger: operationalLogger.publishing,
       operationObserver: operationalLogger.publishingOperations,
       operationContextStore,

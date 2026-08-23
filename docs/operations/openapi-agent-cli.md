@@ -51,7 +51,7 @@ page deploy ./dist --name "Security Report" --label "Initial report" --days 30
 page deploy ./dist --forever
 ```
 
-未指定名稱時，Server 產生的 UUID 同時作為 Site ID、slug 與名稱。未指定 retention 時使用 14 天。
+未指定名稱時，Server 產生的 UUID 同時作為 Site ID、slug 與名稱。未指定 retention 時使用 Server 預設；未調整環境設定時永久保留。
 
 成功後會顯示固定 Artifact URL：
 

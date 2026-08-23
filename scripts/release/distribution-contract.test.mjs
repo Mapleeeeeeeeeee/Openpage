@@ -70,7 +70,7 @@ test("distribution contract exposes the complete fixed release surface", () => {
     "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
   );
   assert.equal(OWNER_IDENTITY, "github.com/Mapleeeeeeeeeee/Openpage");
-  assert.deepEqual(SKILL_NAMES, ["openpage-admin", "openpage-publish"]);
+  assert.deepEqual(SKILL_NAMES, ["openpage"]);
   assert.deepEqual(CHECKSUM_TARGETS, [
     "LICENSE",
     "install-page.sh",

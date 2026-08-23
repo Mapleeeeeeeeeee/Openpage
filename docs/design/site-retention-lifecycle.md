@@ -27,7 +27,7 @@ System Demo 是服務提供的固定範例，不屬於一般 Site 的保留流�
 ## 設計意圖
 
 - 保留期限套用在整個 Site，不套用在個別 deployment → 因為固定網址、current deployment 與 rollback 歷史共同構成一個可管理內容；個別版本分別到期會讓 rollback 結果不可預期。
-- 預設 14 天無活動才過期 → 因為短期分享內容不應永久佔用空間，同時要給一般使用週期足夠時間。
+- 一般 Site 預設永不過期 → 因為發布成功後，使用者預期固定網址持續存在；短期內容由建立者明確設定期限。
 - 過期後保留 3 天恢復期 → 因為直接刪除無法挽回，短期寬限能避免排程或誤判造成不可逆損失。
 - 過期期間保留全部內容，但 artifact URL 統一回 404 → 因為 owner 要能直接恢復原版本，而外部瀏覽者不應得知 Site 是過期、未授權或不存在。
 - 成功閱讀也算活動 → 因為內容即使沒有重新發布，只要仍有人閱讀就有保留價值。
@@ -95,7 +95,7 @@ Expired Site 超過 3 天仍未恢復後，System 永久刪除：
 
 ## 保留期限
 
-- 一般 Site 預設為 14 天。
+- 一般 Site 預設為永不過期。
 - Owner 可為每個 Site 設定 1 至 365 的整數天數。
 - Owner 可將 Site 設定為永不過期。
 - 修改保留期限本身算有效活動，因此會從修改時間重新計算。
@@ -108,7 +108,7 @@ Expired Site 超過 3 天仍未恢復後，System 永久刪除：
 
 前置條件：使用者有權管理該 Site。
 
-1. Owner 建立 Site → 系統套用 14 天預設保留期限，顯示最後活動時間與預計到期時間。
+1. Owner 建立 Site → 系統預設為永不過期，顯示最後活動時間且不顯示預計到期時間。
 2. Owner 將期限改為 1 至 365 天的整數或永不過期 → 系統保存新設定，並以修改時間作為最新活動時間。
 3. Owner 回到 Dashboard 或透過 CLI 查詢 → 系統顯示目前 retention、最後活動時間與預計到期時間；永不過期的 Site 不顯示到期倒數。
 
@@ -195,13 +195,13 @@ Expired Site 超過 3 天仍未恢復後，System 永久刪除：
 - Publishing lifecycle：create、deploy、rollback、設定修改與 restore 都會更新 Site activity。
 - System Demo：既有 system marker 用來排除自動過期與刪除。
 - Storage cleanup：永久刪除會移除 SQLite metadata、deployment history 與 filesystem artifacts，並與同時發生的發布、讀取及恢復協調。
-- Configuration：服務提供 14 天預設 retention 與固定 3 天恢復期；環境設定的具體名稱與排程方式由架構階段決定。
+- Configuration：服務預設使用 forever retention，並提供固定 3 天恢復期；環境設定的具體名稱與排程方式由架構階段決定。
 
 ## Acceptance Criteria
 
 - Given Owner 建立一般 Site 且沒有指定 retention
   When 建立完成
-  Then 系統顯示 14 天保留期限，並以建立時間計算預計到期時間
+  Then 系統顯示永不過期，且預計到期時間是 null
 
 - Given Owner 管理一個 Active Site
   When Owner 將 retention 設為 1 至 365 天的整數

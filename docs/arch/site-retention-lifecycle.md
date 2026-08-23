@@ -73,21 +73,21 @@ apps/web/src/test-fixtures.ts
 
 ## Responsibility Map
 
-| 元件 | 責任 | 不負責 |
-|---|---|---|
-| Shared contracts | Retention request、lifecycle response、error code 的 Zod schema 與 inferred type | DB row、日期計算、UI 文案 |
-| `site-retention.ts` | 3 天 grace constant、以 UTC clock 計算 expiry/purge timestamp、retention domain type | DB、timer、HTTP |
-| `SqliteSiteRepository` | Site 與 retention row mapping；create/publish/rollback/touch/expire/restore/purge 的 conditional transaction | filesystem cleanup、timer、HTTP response |
-| `ArtifactAccessService` | 依序找 active candidate、確認實體檔案存在、記錄 activity；任一步失敗就不提供內容 | route parsing、header、streaming、AuthZ policy |
-| `SiteRetentionService` | 修改 policy、restore、執行一次 sweep；協調 repository、storage、mutation coordinator | 自己建立 timer、UI countdown、通知 |
-| `RetentionScheduler` | startup sweep、periodic non-overlap、stop 並等待 in-flight sweep | lifecycle SQL、filesystem deletion |
-| `PublishingService` | create/publish/rollback/delete 時維持 retention invariant，所有 mutation 經 coordinator | artifact read activity、排程 |
-| Artifact controller | 解析 raw artifact path、redirect/headers/GET/HEAD、統一 404 | 直接查 repository 或自行寫 activity |
-| Site controller | 驗證 PATCH/restore request，把 domain error 映射 HTTP | lifecycle state transition、SQL |
-| Query service | 把 repository aggregate 映射成 shared response | 自行推算或改寫 lifecycle |
-| Web API client | 呼叫新 endpoint 並 parse shared response schema | 畫面 state、權限判斷 |
-| ViewModel | async request ownership、單一 mutation pending state、成功後以 API response 取代 Site state | 複製一份可由 response 推導的 expired/forever boolean |
-| View | 顯示 retention/lifecycle、expired recovery UI 與適用操作 | `fetch`、自行假設 Owner/AuthZ |
+| 元件                    | 責任                                                                                                         | 不負責                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| Shared contracts        | Retention request、lifecycle response、error code 的 Zod schema 與 inferred type                             | DB row、日期計算、UI 文案                            |
+| `site-retention.ts`     | 3 天 grace constant、以 UTC clock 計算 expiry/purge timestamp、retention domain type                         | DB、timer、HTTP                                      |
+| `SqliteSiteRepository`  | Site 與 retention row mapping；create/publish/rollback/touch/expire/restore/purge 的 conditional transaction | filesystem cleanup、timer、HTTP response             |
+| `ArtifactAccessService` | 依序找 active candidate、確認實體檔案存在、記錄 activity；任一步失敗就不提供內容                             | route parsing、header、streaming、AuthZ policy       |
+| `SiteRetentionService`  | 修改 policy、restore、執行一次 sweep；協調 repository、storage、mutation coordinator                         | 自己建立 timer、UI countdown、通知                   |
+| `RetentionScheduler`    | startup sweep、periodic non-overlap、stop 並等待 in-flight sweep                                             | lifecycle SQL、filesystem deletion                   |
+| `PublishingService`     | create/publish/rollback/delete 時維持 retention invariant，所有 mutation 經 coordinator                      | artifact read activity、排程                         |
+| Artifact controller     | 解析 raw artifact path、redirect/headers/GET/HEAD、統一 404                                                  | 直接查 repository 或自行寫 activity                  |
+| Site controller         | 驗證 PATCH/restore request，把 domain error 映射 HTTP                                                        | lifecycle state transition、SQL                      |
+| Query service           | 把 repository aggregate 映射成 shared response                                                               | 自行推算或改寫 lifecycle                             |
+| Web API client          | 呼叫新 endpoint 並 parse shared response schema                                                              | 畫面 state、權限判斷                                 |
+| ViewModel               | async request ownership、單一 mutation pending state、成功後以 API response 取代 Site state                  | 複製一份可由 response 推導的 expired/forever boolean |
+| View                    | 顯示 retention/lifecycle、expired recovery UI 與適用操作                                                     | `fetch`、自行假設 Owner/AuthZ                        |
 
 `ArtifactReader` 維持純 filesystem boundary。它只回答指定 `(siteId, deploymentId, rawPath)` 是否可安全讀取；它不知道 lifecycle，也不更新 DB。
 
@@ -97,7 +97,12 @@ apps/web/src/test-fixtures.ts
 
 ```ts
 const retentionPolicySchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("finite"), days: z.number().int().min(1).max(365) }).strict(),
+  z
+    .object({
+      mode: z.literal("finite"),
+      days: z.number().int().min(1).max(365),
+    })
+    .strict(),
   z.object({ mode: z.literal("forever") }).strict(),
 ]);
 
@@ -146,14 +151,14 @@ Forever Site 的 `expiresAt` 固定為 `null`。Expired response 不再另外回
 
 ## Management API
 
-| Method and path | Input | Success | Errors |
-|---|---|---|---|
-| `PATCH /api/sites/:siteId/retention` | strict `RetentionPolicy` JSON | `200 SiteDetailResponse`；修改時間成為 activity | `400 INVALID_INPUT`、`404 SITE_NOT_FOUND`、`409 SITE_EXPIRED`、`409 SYSTEM_SITE_IMMUTABLE` |
-| `POST /api/sites/:siteId/restore` | 無 body | `200 SiteDetailResponse`；僅限 `now < purgeAfter`，沿用 current deployment 與 slug | `404 SITE_NOT_FOUND`、`409 SITE_NOT_EXPIRED`、`409 SYSTEM_SITE_IMMUTABLE` |
+| Method and path                      | Input                         | Success                                                                            | Errors                                                                                     |
+| ------------------------------------ | ----------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `PATCH /api/sites/:siteId/retention` | strict `RetentionPolicy` JSON | `200 SiteDetailResponse`；修改時間成為 activity                                    | `400 INVALID_INPUT`、`404 SITE_NOT_FOUND`、`409 SITE_EXPIRED`、`409 SYSTEM_SITE_IMMUTABLE` |
+| `POST /api/sites/:siteId/restore`    | 無 body                       | `200 SiteDetailResponse`；僅限 `now < purgeAfter`，沿用 current deployment 與 slug | `404 SITE_NOT_FOUND`、`409 SITE_NOT_EXPIRED`、`409 SYSTEM_SITE_IMMUTABLE`                  |
 
 既有 endpoint 的新增規則：
 
-- `POST /api/sites` 建立一般 Site 時固定採用 config 的預設值，MVP 預設 14 天；create multipart 不增加 retention 欄位。
+- `POST /api/sites` 建立一般 Site時，request未指定retention便採用config的預設值；目前預設為forever。
 - `GET /api/sites` 與 `GET /api/sites/:siteId` 同時列出 Active 與 Expired Site，並回 retention/lifecycle。
 - Expired Site 呼叫 publish 或 rollback 回 `409 SITE_EXPIRED`；這些操作不能隱式恢復。
 - Expired Site 仍可 manual delete。
@@ -227,9 +232,7 @@ SQLite 無法用同 table `CHECK` 讀 `sites.is_system`。System Demo forever �
 Retention row 與 Site row 一起 map 成 aggregate：
 
 ```ts
-type RetentionPolicy =
-  | { mode: "finite"; days: number }
-  | { mode: "forever" };
+type RetentionPolicy = { mode: "finite"; days: number } | { mode: "forever" };
 
 type SiteLifecycle =
   | { status: "active"; lastActivityAt: string; expiresAt: string | null }
@@ -268,7 +271,10 @@ interface SiteRepository {
     activityAt: string;
   }): ActiveMutationResult | { kind: "system" };
 
-  restore(siteId: string, restoredAt: string):
+  restore(
+    siteId: string,
+    restoredAt: string,
+  ):
     | { kind: "restored"; site: SiteDetail }
     | { kind: "missing" }
     | { kind: "graceElapsed" }
@@ -363,7 +369,7 @@ interface SchedulerTimer {
 
 class RetentionScheduler {
   start(): Promise<void>; // 先 await startup sweep，再建立 interval
-  stop(): Promise<void>;  // clear interval，await in-flight sweep
+  stop(): Promise<void>; // clear interval，await in-flight sweep
 }
 ```
 
@@ -373,10 +379,10 @@ Interval callback 若上一輪仍在執行就不開第二輪；不排隊累積 m
 
 新增集中設定：
 
-| Environment variable | Default | Validation |
-|---|---:|---|
-| `DEFAULT_SITE_RETENTION_DAYS` | `14` | integer，1–365 |
-| `RETENTION_SWEEP_INTERVAL_SECONDS` | `60` | positive integer，最大 86400 |
+| Environment variable               | Default | Validation                   |
+| ---------------------------------- | ------: | ---------------------------- |
+| `DEFAULT_SITE_RETENTION_DAYS`      |    `-1` | `-1`，或integer 1–365        |
+| `RETENTION_SWEEP_INTERVAL_SECONDS` |    `60` | positive integer，最大 86400 |
 
 3 天 grace 是已確認的產品規則，定義在 `site-retention.ts`，不增加 optional environment variable。兩個新 env 若存在但空白、非整數或超出範圍，`loadConfig` 在開 DB 前直接失敗；未提供時使用表中明確 default。
 
@@ -410,8 +416,8 @@ ViewModel 不把 `isExpired`、`isForever` 或 `expiresAt` 複製進 React state
 ### Journey 1：建立或調整保留期限
 
 1. Create multipart 經 `PublishingService.createSite`，在 coordinator 內 prepare/promote artifact。
-2. `createWithInitialDeployment` 的同一 transaction 寫 site、deployment 與 finite default retention，activity/expires 取同一 timestamp。
-3. API detail response 帶 14 天 policy、last activity 與 expires；Dashboard 直接 parse shared schema。
+2. `createWithInitialDeployment` 的同一 transaction 寫 site、deployment 與 default retention；forever policy的expires為NULL。
+3. API detail response 帶 forever policy、last activity 與 null expires；Dashboard 直接 parse shared schema。
 4. Owner PATCH retention；controller 驗證 strict union，`SiteRetentionService` 在 coordinator 內 conditional update policy、`sites.updated_at`、activity 及下一個 expiry。
 5. Forever policy 把 `retention_days`/`expires_at` 設為 NULL；query 回 `mode: forever` 與 `expiresAt: null`。
 
@@ -448,14 +454,14 @@ ViewModel 不把 `isExpired`、`isForever` 或 `expiresAt` 複製進 React state
 
 ## Error Semantics
 
-| Code | Status | Trigger |
-|---|---:|---|
-| `INVALID_INPUT` | 400 | retention union、days 或 path param 不合法 |
-| `SITE_NOT_FOUND` | 404 | Management 指定 Site 不存在、grace deadline 已到，或已 purge；restore 不區分這三種情況 |
-| `SITE_EXPIRED` | 409 | 對 Expired Site 執行 retention update、publish 或 rollback |
-| `SITE_NOT_EXPIRED` | 409 | 對 Active Site 執行 restore |
-| `SYSTEM_SITE_IMMUTABLE` | 409 | 修改 System Demo retention、restore 或 delete |
-| `INTERNAL_ERROR` | 500 | migration invariant、database/filesystem/programming error |
+| Code                    | Status | Trigger                                                                                |
+| ----------------------- | -----: | -------------------------------------------------------------------------------------- |
+| `INVALID_INPUT`         |    400 | retention union、days 或 path param 不合法                                             |
+| `SITE_NOT_FOUND`        |    404 | Management 指定 Site 不存在、grace deadline 已到，或已 purge；restore 不區分這三種情況 |
+| `SITE_EXPIRED`          |    409 | 對 Expired Site 執行 retention update、publish 或 rollback                             |
+| `SITE_NOT_EXPIRED`      |    409 | 對 Active Site 執行 restore                                                            |
+| `SYSTEM_SITE_IMMUTABLE` |    409 | 修改 System Demo retention、restore 或 delete                                          |
+| `INTERNAL_ERROR`        |    500 | migration invariant、database/filesystem/programming error                             |
 
 Artifact service 不回這些 JSON domain errors。Lifecycle、slug、path 或未來 AuthZ 哪一步失敗都回空 body 404；未預期程式錯誤仍由既有 error handler 記錄 request ID 並回 500。
 
@@ -501,7 +507,7 @@ IT 使用 real temporary SQLite file、real temporary artifact filesystem、real
 
 ### Journey Causal Chains
 
-- **Journey 1**：POST create → GET detail 驗證 default 14 → PATCH finite 1 day → GET list 看到同一 policy/activity → PATCH forever → 推進 clock+sweep 仍 Active。
+- **Journey 1**：POST create → GET detail 驗證default forever → PATCH finite 1 day → GET list 看到同一policy/activity → PATCH forever → 推進clock+sweep仍Active。
 - **Journey 2**：建立 nested ZIP → GET root redirect → GET HTML → GET asset → 每一步帶固定 clock 前進 → GET management detail 的 `lastActivityAt` 等於最後 asset 且 expiry 是完整 retention；missing asset 不改時間。
 - **Journey 3**：建立 finite Site → 推進到 threshold → sweep → GET detail 顯示 Expired/purgeAfter → artifact root/file 的 GET/HEAD 全 404 →再次 detail 確認 deadline/activity 未變。
 - **Journey 4**：承接 Expired Site → 在 deadline 前 POST restore → response current deployment ID 不變 → artifact GET 回原 marker → detail expiry 從 restore time 重算。另建立 deadline 已到但 scheduler 尚未 sweep 的 Expired row：在 `restoredAt == purgeAfter` 及 `restoredAt > purgeAfter` POST restore 都回 404，metadata/files 暫時保留；執行 sweep 後兩者被 purge。
@@ -552,7 +558,7 @@ Access token 只保存 identity、tenant、client、scopes 與 global roles，�
 
 ## Architecture Acceptance Criteria
 
-- 每個一般 Site 有 finite 1–365 或 forever retention；normal create default 14，System Demo 固定 forever。
+- 每個一般 Site 有 finite 1–365 或 forever retention；normal create default forever，System Demo 固定 forever。
 - Migration 不重建 circular-FK tables，legacy normal Site 不因 upgrade 立即過期。
 - Artifact root redirect、HTML、asset 的 GET/HEAD 只有在 active candidate、有效 file 和 atomic activity update 全成功時才提供；其他狀況統一 404 且不更新 activity。
 - Access/expiry、restore/purge、publish/expiry 的結果由 conditional transaction/coordinator 排序，測試不靠 sleep。

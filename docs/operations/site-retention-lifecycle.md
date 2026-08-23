@@ -103,9 +103,9 @@ MANAGEMENT_URL="${MANAGEMENT_URL:-http://localhost:3000}"
 ARTIFACT_URL="${ARTIFACT_URL:-http://127.0.0.1:3001}"
 ```
 
-## 一般 Site 預設保留 14 天
+## 一般 Site 預設永久保留
 
-一般 Site 建立後是 `active`，預設在最後一次有效活動後保留 14 天。每個 Site 可以改成 1 至 365 天，或設成永不過期。
+一般 Site 建立後是 `active`，預設永不過期。每個 Site 可以改成最後一次有效活動後保留 1 至 365 天，也可再改回永不過期。
 
 以下操作會更新 `lastActivityAt`，並從該時間重新計算完整保留期限：
 
@@ -120,15 +120,15 @@ ARTIFACT_URL="${ARTIFACT_URL:-http://127.0.0.1:3001}"
 
 Base URL：`$MANAGEMENT_URL`（預設為 `http://localhost:3000`）
 
-| Method | Endpoint | 說明 |
-|---|---|---|
-| `POST` | `/api/sites` | 建立 Site；套用 `DEFAULT_SITE_RETENTION_DAYS` |
-| `GET` | `/api/sites` | 列出 Active 與 Expired Site 的 retention 與 lifecycle |
-| `GET` | `/api/sites/{siteId}` | 查詢 retention、lifecycle 與版本紀錄 |
-| `PATCH` | `/api/sites/{siteId}/retention` | 將 Active Site 設成有限期限或永不過期 |
-| `POST` | `/api/sites/{siteId}/restore` | 在 3 天恢復期結束前恢復 Expired Site |
+| Method  | Endpoint                        | 說明                                                  |
+| ------- | ------------------------------- | ----------------------------------------------------- |
+| `POST`  | `/api/sites`                    | 建立 Site；套用 `DEFAULT_SITE_RETENTION_DAYS`         |
+| `GET`   | `/api/sites`                    | 列出 Active 與 Expired Site 的 retention 與 lifecycle |
+| `GET`   | `/api/sites/{siteId}`           | 查詢 retention、lifecycle 與版本紀錄                  |
+| `PATCH` | `/api/sites/{siteId}/retention` | 將 Active Site 設成有限期限或永不過期                 |
+| `POST`  | `/api/sites/{siteId}/restore`   | 在 3 天恢復期結束前恢復 Expired Site                  |
 
-### 建立並查詢預設期限
+### 建立並查詢預設保留政策
 
 先準備入口 HTML：
 
@@ -157,11 +157,11 @@ curl -sS "$MANAGEMENT_URL/api/sites/$SITE_ID"
 
 ```json
 {
-  "retention": { "mode": "finite", "days": 14 },
+  "retention": { "mode": "forever" },
   "lifecycle": {
     "status": "active",
     "lastActivityAt": "<UTC timestamp>",
-    "expiresAt": "<lastActivityAt + 14 days>"
+    "expiresAt": null
   }
 }
 ```
@@ -231,12 +231,12 @@ Server 啟動時會先完成一次 retention sweep，成功後才啟動 Manageme
 
 ## 兩個設定值在開啟資料庫前完成驗證
 
-| Variable | Default | 有效範圍 |
-|---|---:|---|
-| `DEFAULT_SITE_RETENTION_DAYS` | `14` | 1–365 的整數 |
-| `RETENTION_SWEEP_INTERVAL_SECONDS` | `60` | 1–86400 的整數秒 |
+| Variable                           | Default | 有效範圍              |
+| ---------------------------------- | ------: | --------------------- |
+| `DEFAULT_SITE_RETENTION_DAYS`      |    `-1` | `-1`，或 1–365 的整數 |
+| `RETENTION_SWEEP_INTERVAL_SECONDS` |    `60` | 1–86400 的整數秒      |
 
-未設定時使用 default。設定為空字串、非整數或超出範圍時，程序會在開啟資料庫前停止。3 天恢復期是固定產品規則，沒有環境變數。
+未設定或設為 `-1` 時，新 Site 預設永不過期。設為 1 至 365 時，新 Site 使用對應的有限期限。空字串、其他負數、`0`、小數、超出範圍或非數字都會讓程序在開啟資料庫前停止。這項設定只影響之後建立的 Site，不修改既有資料。3 天恢復期是固定產品規則，沒有環境變數。
 
 例如將一般 Site 的預設期限改成 30 天，並每 5 分鐘執行 sweep：
 

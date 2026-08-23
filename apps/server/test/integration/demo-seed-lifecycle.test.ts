@@ -146,7 +146,8 @@ describe("Demo seed lifecycle", () => {
       resources.database.close();
       await rm(rootDirectory, { recursive: true, force: true });
     }
-  }, 20_000);
+    // Building three ZIPs can exceed 20s when parallel CI gates contend for CPU and I/O.
+  }, 60_000);
 });
 
 function requireSiteBySlug(

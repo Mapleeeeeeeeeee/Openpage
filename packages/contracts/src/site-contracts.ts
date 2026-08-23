@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const MIN_SITE_RETENTION_DAYS = 1;
 export const MAX_SITE_RETENTION_DAYS = 365;
-export const DEFAULT_SITE_RETENTION_DAYS = 14;
+export const SUGGESTED_SITE_RETENTION_DAYS = 14;
 export const RETENTION_GRACE_DAYS = 3;
 
 export const sourceKindSchema = z.enum(["html", "zip"]);

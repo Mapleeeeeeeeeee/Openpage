@@ -123,8 +123,8 @@ jobs:
           test "$(HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" --version)" = "${RELEASE_TAG#v}"
           HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" --help >/dev/null
           HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" config get api-url --json | grep -F 'publisher.example.test' >/dev/null
-          test -f "$work/home/.codex/skills/openpage-publish/SKILL.md"
-          test -f "$work/home/.claude/skills/openpage-admin/SKILL.md"
+          test -f "$work/home/.codex/skills/openpage/SKILL.md"
+          test -f "$work/home/.claude/skills/openpage/SKILL.md"
           after=$(shasum -a 256 "release-assets/$OPENPAGE_INSTALLER_ASSET" | awk '{print $1}')
           test "$after" = "$before"
           case "$(uname -s)" in
@@ -137,10 +137,8 @@ jobs:
             sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --uninstall \
             --prefix "$work/prefix with spaces" --skills all --non-interactive
           test ! -e "$page" && test ! -L "$page"
-          test ! -e "$work/home/.codex/skills/openpage-publish"
-          test ! -e "$work/home/.codex/skills/openpage-admin"
-          test ! -e "$work/home/.claude/skills/openpage-publish"
-          test ! -e "$work/home/.claude/skills/openpage-admin"
+          test ! -e "$work/home/.codex/skills/openpage"
+          test ! -e "$work/home/.claude/skills/openpage"
           test "$(shasum -a 256 "$config" | awk '{print $1}')" = "$config_before"
           test "$(shasum -a 256 "$work/prefix with spaces/bin/foreign-client" | awk '{print $1}')" = "$foreign_before"
 

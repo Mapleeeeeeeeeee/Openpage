@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  DEFAULT_SITE_RETENTION_DAYS,
   MAX_SITE_RETENTION_DAYS,
   MIN_SITE_RETENTION_DAYS,
   RETENTION_GRACE_DAYS,
+  SUGGESTED_SITE_RETENTION_DAYS,
   activeLifecycleSchema,
   createDeploymentFieldsSchema,
   createSiteFieldsSchema,
@@ -60,9 +60,14 @@ describe("retentionPolicySchema", () => {
     expect({
       minimum: MIN_SITE_RETENTION_DAYS,
       maximum: MAX_SITE_RETENTION_DAYS,
-      default: DEFAULT_SITE_RETENTION_DAYS,
+      suggestedFiniteInput: SUGGESTED_SITE_RETENTION_DAYS,
       grace: RETENTION_GRACE_DAYS,
-    }).toEqual({ minimum: 1, maximum: 365, default: 14, grace: 3 });
+    }).toEqual({
+      minimum: 1,
+      maximum: 365,
+      suggestedFiniteInput: 14,
+      grace: 3,
+    });
   });
 
   it.each([MIN_SITE_RETENTION_DAYS, MAX_SITE_RETENTION_DAYS])(

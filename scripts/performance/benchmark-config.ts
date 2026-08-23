@@ -25,7 +25,7 @@ export function buildBenchmarkConfig(input: BenchmarkConfigInput): AppConfig {
     maxArchiveEntries: input.maxArchiveEntries ?? 2_000,
     maxPathBytes: 1_024,
     maxPathDepth: 32,
-    defaultSiteRetentionDays: 14,
+    defaultSiteRetentionPolicy: { mode: "finite", days: 14 },
     retentionSweepIntervalSeconds: 86_400,
     auditRetentionDays: 90,
     metricsEnabled: input.metricsEnabled,

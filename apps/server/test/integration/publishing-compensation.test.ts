@@ -67,6 +67,7 @@ describe("publishing compensation", () => {
         repository,
         storage,
         artifactPublicBaseUrl: "http://127.0.0.1:3001",
+        defaultRetentionPolicy: { mode: "forever" },
         auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
         metrics: NOOP_METRICS,
         idGenerator: {
@@ -166,6 +167,7 @@ describe("publishing compensation", () => {
         repository: initialResources.repository,
         storage: new RemoveSiteFailureStorage(realStorage),
         artifactPublicBaseUrl: config.artifactPublicBaseUrl,
+        defaultRetentionPolicy: config.defaultSiteRetentionPolicy,
         logger: { warn: () => undefined },
         auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
         metrics: NOOP_METRICS,

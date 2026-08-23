@@ -159,7 +159,8 @@ describe("publishing journeys", () => {
     expect(defaults).toMatchObject({
       name: defaults.id,
       slug: defaults.id,
-      retention: { mode: "finite", days: 14 },
+      retention: { mode: "forever" },
+      lifecycle: { status: "active", expiresAt: null },
       deployments: [expect.objectContaining({ label: "Initial deployment" })],
     });
 
@@ -280,7 +281,9 @@ describe("publishing journeys", () => {
   });
 
   it("rejects stale HTTP updates without residue and lets force bypass only CAS", async () => {
-    const harness = await startHarness();
+    const harness = await startHarness(undefined, undefined, {
+      DEFAULT_SITE_RETENTION_DAYS: "14",
+    });
     const created = await createHtmlSite(harness, "journey-cas", "v1");
     const staleExpected = created.activeDeploymentId;
 

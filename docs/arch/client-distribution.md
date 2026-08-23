@@ -63,9 +63,8 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 | `scripts/release/archive-memory-probe.mjs`             | 在受限Node process中驗證指定archive並回報memory usage，供archive policy test判定streaming resource gate。                                                  |
 | `scripts/release/installer-options.test.mjs`           | 驗證 TTY／pipe／flags 的決策表與參數衝突。                                                                                                                 |
 | `scripts/release/workflow-bootstrap-upgrade-smoke.sh`  | 串接首版bootstrap到exact candidate的workflow journey；版本與asset輸入仍委派canonical JS validator。                                                        |
-| `skills/openpage-publish/SKILL.md`                     | 供 Agent 發布、更新、查看頁面；只使用 `page --json`。                                                                                                      |
-| `skills/openpage-admin/SKILL.md`                       | 供 Agent rollback、retention、restore、delete 與 Audit 查詢；只使用 `page --json`。                                                                        |
-| `scripts/release/skills-policy.test.mjs`               | 驗證兩個 Skills 的 manifest、名稱、禁止能力與 CLI JSON contract。                                                                                          |
+| `skills/openpage/SKILL.md`                             | 供 Agent 發布、查看及管理頁面；參數以 installed CLI help 為準。                                                                                            |
+| `scripts/release/skills-policy.test.mjs`               | 驗證單一 Skill 的 manifest、支援操作、預設行為、確認規則與 Client 邊界。                                                                                   |
 | `docs/operations/client-installation.md`               | 說明互動／非互動安裝、PATH、升級、解除安裝與 config 保留政策。                                                                                             |
 
 ### 修改
@@ -126,8 +125,7 @@ Skills archive 的唯一 root 是：
 openpage-skills/
   LICENSE
   manifest.json
-  openpage-publish/SKILL.md
-  openpage-admin/SKILL.md
+  openpage/SKILL.md
 ```
 
 Skills archive 不接受 symlink、hard link、額外檔案或 executable bit。若 Skill 後續需要 supporting files，必須先修改 schema allowlist與測試，不能只把檔案塞進 archive。
@@ -167,7 +165,7 @@ Installer 是 POSIX `sh`，需要 Node.js 24、`curl` 與 `tar`，不需要 git�
 
 Prefix 必須是正規化後的 absolute path；installer 不用 `eval` 展開 `~` 或環境字串。API URL 不由 shell 自訂第二套 parser，會在寫入前以 staged `page config set api-url` 搭配隔離 HOME 做預驗證。Shell arguments 全部以獨立 argv 傳遞，不把 prefix、URL、version 或 target 放進 `sh -c`。
 
-解除安裝時 `--skills` 表示一併移除哪些平台的兩個 Skills，省略即不碰 Skills。`--purge-config` 必須明確指定，且透過尚可執行的 `page config unset api-url` 執行；預設保留 config。`--yes` 只省略互動模式的最後確認，不會放寬 ownership、checksum 或 archive policy。
+解除安裝時 `--skills` 表示一併移除哪些平台的 `openpage` Skill，省略即不碰 Skills。`--purge-config` 必須明確指定，且透過尚可執行的 `page config unset api-url` 執行；預設保留 config。`--yes` 只省略互動模式的最後確認，不會放寬 ownership、checksum 或 archive policy。
 
 ## CLI 以 version directory 與固定 symlink 原子切換
 
@@ -218,24 +216,23 @@ Installer 在 mutation前以 `page config list --json` 將 `stored` value或 `nu
 
 解除安裝也先在 durable control root寫完整 journal；`--purge-config` 在 payload仍可執行時進行並記錄前後值。驗證 markers後，將整個 `openpage` payload rename到 control root的 transaction quarantine，將 `bin/page` rename成 transaction backup，再處理所選 Skills。Phase進入 `committed` 前 crash會把 quarantined payload與 page link rename回原位，`install-state.json` 因 payload整體恢復而逐 byte回到原值；commit後 crash只會完成 quarantine與backup刪除。最後僅在 journal、quarantine與其他 managed install都不存在時移除空的 owned control root；若清理中斷，留下的 owner marker不影響已完成的 uninstall，下一次 invocation會安全收尾。Installer只刪除 manifest／marker列出的 paths，不遞迴刪除無法證明由 installer 建立的 prefix、`bin` 或 personal skills root。
 
-## Skills 各自限制可做的工作與需要確認的動作
+## 單一 Skill 說明 Client 操作與需要確認的動作
 
 Installer 只在使用者選擇後下載 `openpage-skills.tar.gz`。正式 personal target 固定為：
 
 - Codex：`${CODEX_HOME:-$HOME/.codex}/skills`
 - Claude Code：`$HOME/.claude/skills`
 
-`CODEX_HOME` 若存在必須是 absolute path。每個 `openpage-publish`／`openpage-admin` directory 都加入 installer 產生的 `.openpage-owner.json`，記錄 repository identity、skill name、version與 asset SHA-256。更新用相鄰 staging directory與 backup rename；同名 foreign directory、marker不符或同名 symlink一律停止。解除安裝也只移除 marker與 identity皆相符的兩個 directory，不移除平台 skills root。
+`CODEX_HOME` 若存在必須是 absolute path。`openpage` directory 會加入 installer 產生的 `.openpage-owner.json`，記錄 repository identity、skill name、version與 asset SHA-256。更新用相鄰 staging directory與 backup rename；同名 foreign directory、marker不符或同名 symlink一律停止。解除安裝也只移除 marker與 identity皆相符的 directory，不移除平台 skills root。
 
-兩個 Skill 的共同 contract：
+Skill 的 contract：
 
-- 先執行 `page --version`，再以 `page ... --json` 呼叫 CLI；不解析 human output。
+- 先執行 `page --version`。指令或參數不確定時，查看 `page --help` 或 `page <command> --help`。
 - 使用既有 config或 command-level `--api-url`；不自行保存 URL以外的資料。
 - 不啟動或部署 Server，不直接呼叫 Management HTTP、不存取 SQLite、不讀寫 token。
-- CLI 回傳非 0 或 JSON `ok: false` 時保留 error code、details與 request ID供除錯，不猜測成功。
 - 不自行加 `--force`，也不替使用者確認 delete、rollback或 retention 變更。
 
-`openpage-publish` 僅涵蓋 deploy、更新、list、show、history與取得 Artifact URL。`openpage-admin` 涵蓋 rollback、retention、restore、delete與 Audit 查詢；可能移除內容或改變 active deployment 的 command 必須先取得使用者明確確認。Skills 不複製 CLI 的參數 parser或 API schema，讓 `page --json` 保持唯一 machine contract。
+`openpage` 涵蓋 deploy、list、show、history、open、rollback、retention、restore、delete 與 config。它說明新 Site 預設永久，以及有限期限 Site 的 expiry、3 天恢復期與 purge 定義。可能移除內容或改變 active deployment 的 command 必須先取得使用者明確確認。Skill 不包含 Audit，也不複製 CLI 的參數 parser或 API schema。
 
 ## 一般 CI 與 Tag Release 使用不同權限
 
@@ -283,7 +280,7 @@ Workflow在 mapping前記錄 candidate installer SHA-256，執行 `sh <workflow-
 | Tar policy      | `../`、absolute path、PAX path覆寫、duplicate、hard link、device、escaping／cyclic symlink、manifest遺漏／多列、hash／mode／size不符、壓縮上限。                         |
 | Installer mode  | stdin/stdout TTY四種組合、forced modes、`--yes`、API URL省略、Skills省略、互斥或重複 flags。                                                                             |
 | Ownership       | foreign file／symlink／directory、marker identity錯誤、prefix改變、完整同版本 idempotency、first install／upgrade／uninstall各phase中斷、`install-state.json` rollback。 |
-| Skills policy   | 恰好兩個 Skills、正確 frontmatter、只用 `page --json`、沒有 HTTP／SQLite／Server／token 指令、destructive操作要求確認。                                                  |
+| Skills policy   | 恰好一個 `openpage` Skill、正確 frontmatter、支援操作與永久預設、沒有 Audit／HTTP／SQLite／Server 指令、destructive 操作要求確認。                                       |
 | Workflow policy | PR token唯讀、只有 publish job可寫、tag-only publish、actions SHA pin、publish job不 checkout／不執行 repo code、candidate installer hash不變、沒有origin override。     |
 
 測試 archive parser 時使用手工建立且 expected entry明確的最小 tar fixtures，不讓產生器與驗證器共用同一個 path normalization函式，否則同一個 bug 會同時產生與接受錯誤 archive。
@@ -293,7 +290,7 @@ Workflow在 mapping前記錄 candidate installer SHA-256，執行 `sh <workflow-
 - Journey 1：pseudo-TTY 回答 prefix、API URL、Codex／Claude選項，確認摘要前無寫入、確認後四個 target與 config皆正確。
 - Journey 2：以隔離 PATH 只提供 `sh`、Node.js 24、`curl`、`tar`及必要 OS utilities；不提供 git/npm/pnpm。Piped installer 不讀 stdin，預設只安裝 CLI。
 - Journey 3：先安裝 N，再對 N+1 分別注入 download、checksum、tar、manifest、smoke、rename失敗；每次都執行舊 `page --version`並確認 config未變。
-- Journey 4：在 Codex、Claude與 all 三種 target安裝兩個 Skills；foreign同名 directory時原內容逐 byte不變，已更新的平台依 journal復原。
+- Journey 4：在 Codex、Claude與 all 三種 target安裝 `openpage` Skill；foreign同名 directory時原內容逐 byte不變，已更新的平台依 journal復原。
 - Journey 5：從 workspace deploy到五個 assets完整執行，確認Release與兩份archive的`LICENSE`，再將 CLI archive搬到另一個 absolute directory後執行 `page --version`／`--help`，證明沒有 workspace path runtime dependency。
 - Uninstall：預設保留 config與未選 Skills；`--purge-config`才讓`page config get`回到非 user source；foreign path與額外 user file不刪除。
 - Crash recovery：在 first install、upgrade、uninstall的每個 journal phase 強制終止 process；下次執行依 commit phase rollback或roll forward，並逐 byte驗證 `install-state.json`，不留下指向不存在 version的 `current`。
@@ -324,7 +321,7 @@ ARM64 acceptance 不能只靠「JavaScript應可攜」推論。第一個公開 R
 1. **一般 CI**：新增唯讀 `ci.yml` 與對應 root aggregate script，不含 release權限。Commit：`ci: verify pull requests and main`。
 2. **Release policy與deterministic assets**：新增 version、archive、manifest、asset builder／verifier及其測試。Commit：`feat(release): build deterministic client assets`。
 3. **Installer**：新增 template、renderer、tracked `install-page.sh`、ownership／journal實作與 black-box acceptance。Commit：`feat(installer): install the page client safely`。
-4. **Agent Skills**：使用 prompt-writing流程建立兩個 Skills，加入 policy test與跨 Codex／Claude安裝 journey。Commit：`feat(skills): distribute Openpage agent workflows`。
+4. **Agent Skill**：使用 prompt-writing流程建立單一 `openpage` Skill，加入 policy test與跨 Codex／Claude安裝 journey。Commit：`feat(skills): distribute Openpage agent workflow`。
 5. **Tag release**：新增 read-only package、cross-OS smoke及最小 write publish jobs；在 repository rules要求 CI成功後才允許 tag。Commit：`ci: publish verified client releases`。
 6. **使用者文件**：加入安裝、升級、解除安裝、checksum與Server分離部署說明。Commit：`docs: document client installation`。
 

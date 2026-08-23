@@ -111,8 +111,8 @@ describe("page CLI real user journeys", () => {
       id: site.id,
       name: site.id,
       slug: site.id,
-      retention: { mode: "finite", days: 14 },
-      lifecycle: { status: "active" },
+      retention: { mode: "forever" },
+      lifecycle: { status: "active", expiresAt: null },
       deployments: [
         expect.objectContaining({
           versionNumber: 1,
@@ -336,6 +336,8 @@ describe("page CLI real user journeys", () => {
       await run([
         "deploy",
         firstPath,
+        "--days",
+        "14",
         "--json",
         "--api-url",
         harness.managementOrigin,

@@ -2,9 +2,10 @@ import path from "node:path";
 import { isIP } from "node:net";
 
 import {
-  DEFAULT_SITE_RETENTION_DAYS,
   MAX_SITE_RETENTION_DAYS,
   MIN_SITE_RETENTION_DAYS,
+  retentionPolicySchema,
+  type RetentionPolicy,
 } from "@static-html-publishing/contracts";
 import { z } from "zod";
 
@@ -32,6 +33,27 @@ const positiveInteger = (
     (value) => value ?? defaultValue,
     z.coerce.number().int().min(minimum).max(maximum),
   );
+
+const defaultSiteRetentionPolicy = z
+  .preprocess(
+    (value) => value ?? -1,
+    z.coerce
+      .number()
+      .int()
+      .refine(
+        (value) =>
+          value === -1 ||
+          (value >= MIN_SITE_RETENTION_DAYS &&
+            value <= MAX_SITE_RETENTION_DAYS),
+        {
+          message: `Must be -1 or between ${MIN_SITE_RETENTION_DAYS} and ${MAX_SITE_RETENTION_DAYS}`,
+        },
+      ),
+  )
+  .transform((days): RetentionPolicy =>
+    days === -1 ? { mode: "forever" } : { mode: "finite", days },
+  )
+  .pipe(retentionPolicySchema);
 
 const originRootPattern = /^https?:\/\/[^/?#@]+\/?$/iu;
 const whitespacePattern = /\s/u;
@@ -129,11 +151,7 @@ const environmentSchema = z
     ),
     MAX_PATH_BYTES: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathBytes),
     MAX_PATH_DEPTH: positiveInteger(DEFAULT_UPLOAD_POLICY.maxPathDepth),
-    DEFAULT_SITE_RETENTION_DAYS: positiveInteger(
-      DEFAULT_SITE_RETENTION_DAYS,
-      MAX_SITE_RETENTION_DAYS,
-      MIN_SITE_RETENTION_DAYS,
-    ),
+    DEFAULT_SITE_RETENTION_DAYS: defaultSiteRetentionPolicy,
     RETENTION_SWEEP_INTERVAL_SECONDS: positiveInteger(
       DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS,
       86_400,
@@ -212,7 +230,7 @@ export type AppConfig = {
   maxArchiveEntries: number;
   maxPathBytes: number;
   maxPathDepth: number;
-  defaultSiteRetentionDays: number;
+  defaultSiteRetentionPolicy: RetentionPolicy;
   retentionSweepIntervalSeconds: number;
   auditRetentionDays: number;
   metricsEnabled: boolean;
@@ -244,7 +262,7 @@ export function loadConfig(
     maxArchiveEntries: parsed.MAX_ARCHIVE_ENTRIES,
     maxPathBytes: parsed.MAX_PATH_BYTES,
     maxPathDepth: parsed.MAX_PATH_DEPTH,
-    defaultSiteRetentionDays: parsed.DEFAULT_SITE_RETENTION_DAYS,
+    defaultSiteRetentionPolicy: parsed.DEFAULT_SITE_RETENTION_DAYS,
     retentionSweepIntervalSeconds: parsed.RETENTION_SWEEP_INTERVAL_SECONDS,
     auditRetentionDays: parsed.AUDIT_RETENTION_DAYS,
     metricsEnabled: parsed.METRICS_ENABLED,

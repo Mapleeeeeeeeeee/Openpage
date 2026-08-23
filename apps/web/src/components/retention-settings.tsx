@@ -1,9 +1,9 @@
 import { useId, useState } from "react";
 import {
-  DEFAULT_SITE_RETENTION_DAYS,
   MAX_SITE_RETENTION_DAYS,
   MIN_SITE_RETENTION_DAYS,
   RETENTION_GRACE_DAYS,
+  SUGGESTED_SITE_RETENTION_DAYS,
   type RetentionPolicy,
 } from "@static-html-publishing/contracts";
 
@@ -28,7 +28,7 @@ export function RetentionSettings({
   const [days, setDays] = useState(
     retention.mode === "finite"
       ? String(retention.days)
-      : String(DEFAULT_SITE_RETENTION_DAYS),
+      : String(SUGGESTED_SITE_RETENTION_DAYS),
   );
   const [validationError, setValidationError] = useState<string | null>(null);
 

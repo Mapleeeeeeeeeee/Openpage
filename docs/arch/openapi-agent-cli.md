@@ -331,7 +331,7 @@ type CreateSystemSiteInput = {
 
 `PublishingService`先完成artifact prepare，再產生`siteId`與`deploymentId`。External create用`name ?? siteId`與`slug ?? siteId`；不從HTML title、filename或cwd推導。System create維持明確name/slug、forever retention與system mutation guard。
 
-Repository create record的`retentionPolicy`與`label`是required domain fields；label可為`null`，但不能以optional表示呼叫者忘記決策。Service將未指定retention解析成config default（目前14天），再把明確policy交給Repository，使自訂30天、forever與default只有一條transaction寫入路徑。
+Repository create record的`retentionPolicy`與`label`是required domain fields；label可為`null`，但不能以optional表示呼叫者忘記決策。Service將未指定retention解析成config default（目前為forever），再把明確policy交給Repository，使自訂30天、forever與default只有一條transaction寫入路徑。
 
 ### Deployment label migration
 

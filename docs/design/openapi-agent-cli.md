@@ -84,7 +84,7 @@ page restore <url-or-uuid> [--api-url <url>] [--json]
 page delete <url-or-uuid> --yes [--api-url <url>] [--json]
 ```
 
-未指定 retention 時沿用一般 Site 的 14 天預設。`--days` 與 `--forever` 互斥。Delete 只有明確帶 `--yes` 才執行，避免人類或 Agent 誤刪。
+未指定 retention 時沿用 Server 預設；未調整環境設定時永久保留。`--days` 與 `--forever` 互斥。Delete 只有明確帶 `--yes` 才執行，避免人類或 Agent 誤刪。
 
 ### API 位置
 
@@ -266,17 +266,17 @@ Human output 可改善排版與文字，不作為 machine contract。
 
 CLI exit code分類如下：
 
-| Exit code | 分類 |
-|---:|---|
-| 0 | 成功 |
-| 1 | CLI內部非預期錯誤 |
-| 2 | Command用法或本機輸入錯誤 |
-| 3 | Site不存在或已永久刪除 |
-| 4 | Stale update conflict |
-| 5 | 尚未選定Site前即可判定的登入失敗或token失效；保留給Auth功能 |
-| 6 | API無法連線、timeout或傳輸中斷 |
-| 7 | Server拒絕操作或response不符合contract |
-| 8 | 本機OS整合失敗，例如無法啟動預設瀏覽器 |
+| Exit code | 分類                                                        |
+| --------: | ----------------------------------------------------------- |
+|         0 | 成功                                                        |
+|         1 | CLI內部非預期錯誤                                           |
+|         2 | Command用法或本機輸入錯誤                                   |
+|         3 | Site不存在或已永久刪除                                      |
+|         4 | Stale update conflict                                       |
+|         5 | 尚未選定Site前即可判定的登入失敗或token失效；保留給Auth功能 |
+|         6 | API無法連線、timeout或傳輸中斷                              |
+|         7 | Server拒絕操作或response不符合contract                      |
+|         8 | 本機OS整合失敗，例如無法啟動預設瀏覽器                      |
 
 JSON的`error.code`提供細部原因；exit code只負責讓shell與Agent選擇處理類別。
 
@@ -338,7 +338,7 @@ Auth 上線後：
 
 - Given 使用者未提供name、label或retention
   When 新Site建立成功
-  Then Site的ID、slug與顯示名稱使用同一個系統產生UUID，Version 1顯示初始label，並套用14天預設期限
+  Then Site的ID、slug與顯示名稱使用同一個系統產生UUID，Version 1顯示初始label，並套用Server預設的永久保留政策
 
 - Given 使用者提供有效的name、label與retention選項
   When CLI完成首次發布

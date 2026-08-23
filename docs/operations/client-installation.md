@@ -98,14 +98,14 @@ sh install-page.sh --prefix /opt/openpage-client --non-interactive
 
 這個目錄必須可由目前使用者寫入。Installer 不會要求或執行 `sudo`。
 
-## Skills 只呼叫已安裝的 `page --json`
+## Skills 使用已安裝的 `page`
 
-選擇 Skills 後會安裝 `openpage-publish` 與 `openpage-admin`：
+選擇 Skills 後會安裝一份 `openpage` Skill：
 
 - Codex：`${CODEX_HOME:-$HOME/.codex}/skills`
 - Claude Code：`$HOME/.claude/skills`
 
-Skills 只使用 `page --json` 與既有 config。它們不會啟動 Server、直接呼叫 Management HTTP、存取 SQLite 或保存 token。若同名 Skill 不是 Openpage installer 所管理，安裝會停止且不覆寫原檔。
+Skill 會介紹 `page` 支援的發布與管理操作；指令與參數以 installed CLI help 為準。它不會啟動 Server、直接呼叫 Management HTTP、存取 SQLite 或保存 token。若同名 Skill 不是 Openpage installer 所管理，安裝會停止且不覆寫原檔。
 
 ## 重跑 installer 即可升級或固定版本
 

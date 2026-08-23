@@ -57,7 +57,7 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 
 const INSTALLER_VERSION = "0.1.0";
-const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","archiveSchemaVersion":1,"stableVersionPatternSource":"(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)","safeAssetNamePatternSource":"[A-Za-z0-9._-]+","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","licenseAsset":"LICENSE","licenseIdentifier":"Apache-2.0","licenseSha256":"cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30","checksumsAsset":"checksums.txt","checksumTargets":["LICENSE","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["LICENSE","checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"LICENSE":65536,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
+const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","archiveSchemaVersion":1,"stableVersionPatternSource":"(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)","safeAssetNamePatternSource":"[A-Za-z0-9._-]+","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","licenseAsset":"LICENSE","licenseIdentifier":"Apache-2.0","licenseSha256":"cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30","checksumsAsset":"checksums.txt","checksumTargets":["LICENSE","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["LICENSE","checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"LICENSE":65536,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
 const OWNER_IDENTITY = DISTRIBUTION_CONTRACT.ownerIdentity;
 const API_ORIGIN = "https://api.github.com";
 const DOWNLOAD_ORIGIN = `https://${OWNER_IDENTITY}`;
@@ -1472,10 +1472,7 @@ export const ASSET_NAMES = Object.freeze(
   [CHECKSUMS_ASSET, ...CHECKSUM_TARGETS].sort(),
 );
 
-export const SKILL_NAMES = Object.freeze([
-  "openpage-admin",
-  "openpage-publish",
-]);
+export const SKILL_NAMES = Object.freeze(["openpage"]);
 
 export const ARCHIVE_LIMITS = Object.freeze({
   compressedBytes: 128 * 1024 * 1024,

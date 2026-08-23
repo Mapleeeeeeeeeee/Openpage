@@ -1366,6 +1366,14 @@ describe("runtime composition", () => {
         days: 30,
       },
     );
+    const foreverSite = await firstApplication.publishingService.createSite({
+      name: "Persistent forever fixture",
+      slug: "persistent-forever-fixture",
+      upload: {
+        filename: "forever.html",
+        stream: Readable.from("<h1>persistent forever marker</h1>"),
+      },
+    });
     await firstApplication.close();
 
     clock.set("2026-08-17T00:00:00.000Z");
@@ -1384,6 +1392,18 @@ describe("runtime composition", () => {
           lastActivityAt: retained.lifecycle.lastActivityAt,
           expiresAt: "2026-09-15T00:00:00.000Z",
         },
+      });
+      expect(
+        restartedApplication.queryService.getSite(foreverSite.id),
+      ).toMatchObject({
+        slug: "persistent-forever-fixture",
+        retention: { mode: "forever" },
+        lifecycle: {
+          status: "active",
+          lastActivityAt: foreverSite.lifecycle.lastActivityAt,
+          expiresAt: null,
+        },
+        activeDeploymentId: foreverSite.activeDeploymentId,
       });
       const artifact = await fetch(
         `${artifactListenerOrigin(restartedApplication.artifactServer)}/s/persistent-fixture/`,

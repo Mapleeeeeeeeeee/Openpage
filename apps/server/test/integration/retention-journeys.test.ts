@@ -907,6 +907,7 @@ async function startHarness(
       ARTIFACT_HOST: "127.0.0.1",
       ARTIFACT_PORT: "3001",
       ARTIFACT_PUBLIC_BASE_URL: artifactPublicBaseUrl,
+      DEFAULT_SITE_RETENTION_DAYS: "14",
       RETENTION_SWEEP_INTERVAL_SECONDS: "86400",
     },
     rootDirectory,

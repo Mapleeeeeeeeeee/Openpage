@@ -81,6 +81,7 @@ describe("Audit journeys", () => {
       repository,
       storage,
       artifactPublicBaseUrl: "http://artifact.test",
+      defaultRetentionPolicy: { mode: "forever" },
       mutationCoordinator,
       operationContextStore: contextStore,
       auditAttemptObserver: auditObserver,

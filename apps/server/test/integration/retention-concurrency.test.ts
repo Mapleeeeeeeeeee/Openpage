@@ -594,6 +594,7 @@ async function createHarness(): Promise<Harness> {
     repository,
     storage,
     artifactPublicBaseUrl,
+    defaultRetentionPolicy: { mode: "finite", days: 14 },
     mutationCoordinator: coordinator,
     clock,
     idGenerator: new SequentialIdGenerator(),

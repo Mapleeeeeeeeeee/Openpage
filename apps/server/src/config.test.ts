@@ -1,7 +1,6 @@
 import path from "node:path";
 
 import {
-  DEFAULT_SITE_RETENTION_DAYS,
   MAX_SITE_RETENTION_DAYS,
   MIN_SITE_RETENTION_DAYS,
 } from "@static-html-publishing/contracts";
@@ -31,7 +30,7 @@ describe("loadConfig", () => {
       maxArchiveEntries: DEFAULT_UPLOAD_POLICY.maxArchiveEntries,
       maxPathBytes: DEFAULT_UPLOAD_POLICY.maxPathBytes,
       maxPathDepth: DEFAULT_UPLOAD_POLICY.maxPathDepth,
-      defaultSiteRetentionDays: DEFAULT_SITE_RETENTION_DAYS,
+      defaultSiteRetentionPolicy: { mode: "forever" },
       retentionSweepIntervalSeconds: 60,
       auditRetentionDays: 90,
       metricsEnabled: false,
@@ -41,18 +40,15 @@ describe("loadConfig", () => {
   });
 
   it.each([
-    ["DEFAULT_SITE_RETENTION_DAYS", "", "too_small"],
+    ["DEFAULT_SITE_RETENTION_DAYS", "", "custom"],
     ["DEFAULT_SITE_RETENTION_DAYS", "not-a-number", "invalid_type"],
-    [
-      "DEFAULT_SITE_RETENTION_DAYS",
-      String(MIN_SITE_RETENTION_DAYS - 1),
-      "too_small",
-    ],
+    ["DEFAULT_SITE_RETENTION_DAYS", "-2", "custom"],
+    ["DEFAULT_SITE_RETENTION_DAYS", "0", "custom"],
     ["DEFAULT_SITE_RETENTION_DAYS", "1.5", "invalid_type"],
     [
       "DEFAULT_SITE_RETENTION_DAYS",
       String(MAX_SITE_RETENTION_DAYS + 1),
-      "too_big",
+      "custom",
     ],
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "", "too_small"],
     ["RETENTION_SWEEP_INTERVAL_SECONDS", "not-a-number", "invalid_type"],
@@ -142,17 +138,28 @@ describe("loadConfig", () => {
   });
 
   it.each([
-    [String(MIN_SITE_RETENTION_DAYS), "1", MIN_SITE_RETENTION_DAYS, 1],
-    [String(MAX_SITE_RETENTION_DAYS), "86400", MAX_SITE_RETENTION_DAYS, 86_400],
+    ["-1", "1", { mode: "forever" }, 1],
+    [
+      String(MIN_SITE_RETENTION_DAYS),
+      "1",
+      { mode: "finite", days: MIN_SITE_RETENTION_DAYS },
+      1,
+    ],
+    [
+      String(MAX_SITE_RETENTION_DAYS),
+      "86400",
+      { mode: "finite", days: MAX_SITE_RETENTION_DAYS },
+      86_400,
+    ],
   ])(
     "accepts retention boundaries days=%s and interval=%s",
-    (days, interval, expectedDays, expectedInterval) => {
+    (days, interval, expectedPolicy, expectedInterval) => {
       const config = loadConfig({
         DEFAULT_SITE_RETENTION_DAYS: days,
         RETENTION_SWEEP_INTERVAL_SECONDS: interval,
       });
 
-      expect(config.defaultSiteRetentionDays).toBe(expectedDays);
+      expect(config.defaultSiteRetentionPolicy).toEqual(expectedPolicy);
       expect(config.retentionSweepIntervalSeconds).toBe(expectedInterval);
     },
   );

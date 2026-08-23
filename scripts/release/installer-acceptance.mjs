@@ -26,6 +26,7 @@ import {
   createArchiveManifest,
   serializeArchiveManifest,
 } from "./archive-manifest.mjs";
+import { SKILL_NAMES } from "./distribution-contract.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -183,7 +184,7 @@ async function buildReleaseAssets(root, version, options = {}) {
   );
 
   const skillsRoot = path.join(release, "skills-tree", "openpage-skills");
-  for (const name of ["openpage-admin", "openpage-publish"]) {
+  for (const name of SKILL_NAMES) {
     await mkdir(path.join(skillsRoot, name), { recursive: true, mode: 0o755 });
     await writeFile(
       path.join(skillsRoot, name, "SKILL.md"),
@@ -815,7 +816,7 @@ test("invalid API URLs report a safe actionable diagnostic without changing clie
     await assert.rejects(readFile(path.join(prefix, "bin", "page")), { code: "ENOENT" });
     await assert.rejects(readFile(path.join(prefix, "share", "openpage", "install-state.json")), { code: "ENOENT" });
     for (const skillRoot of [path.join(codexHome, "skills"), path.join(home, ".claude", "skills")]) {
-      for (const skill of ["openpage-admin", "openpage-publish"]) {
+      for (const skill of SKILL_NAMES) {
         await assert.rejects(readFile(path.join(skillRoot, skill, "SKILL.md")), { code: "ENOENT" });
       }
     }
@@ -891,7 +892,7 @@ test("a config commit error reports safe CLI context and rolls back CLI and Skil
     "0.0.0",
   );
   for (const skillRoot of [path.join(codexHome, "skills"), path.join(home, ".claude", "skills")]) {
-    for (const skill of ["openpage-admin", "openpage-publish"]) {
+    for (const skill of SKILL_NAMES) {
       await assert.rejects(readFile(path.join(skillRoot, skill, "SKILL.md")), { code: "ENOENT" });
     }
   }
@@ -1032,7 +1033,7 @@ test("client journey installs, survives a corrupt upgrade, upgrades with Skills,
     path.join(codexHome, "skills"),
     path.join(home, ".claude", "skills"),
   ]) {
-    for (const skill of ["openpage-admin", "openpage-publish"]) {
+    for (const skill of SKILL_NAMES) {
       assert.match(
         await readFile(path.join(skillRoot, skill, "SKILL.md"), "utf8"),
         new RegExp(`name: ${skill}`),
@@ -1050,7 +1051,7 @@ test("client journey installs, survives a corrupt upgrade, upgrades with Skills,
     path.join(codexHome, "skills"),
     path.join(home, ".claude", "skills"),
   ]) {
-    for (const skill of ["openpage-admin", "openpage-publish"])
+    for (const skill of SKILL_NAMES)
       await assert.rejects(readFile(path.join(skillRoot, skill, "SKILL.md")), {
         code: "ENOENT",
       });
@@ -1083,7 +1084,7 @@ test("a foreign Skill collision aborts without changing the existing directory",
   });
   const home = path.join(root, "home");
   const codexHome = path.join(root, "codex-home");
-  const foreign = path.join(codexHome, "skills", "openpage-admin");
+  const foreign = path.join(codexHome, "skills", "openpage");
   await mkdir(foreign, { recursive: true });
   await writeFile(path.join(foreign, "user.txt"), "keep me\n");
   const result = await invoke(
@@ -1159,7 +1160,7 @@ test("purge-config removes the stored API URL only when explicitly requested", a
   await assert.rejects(readFile(configPath), { code: "ENOENT" });
 });
 
-test("confirmed TTY answers install the chosen prefix, API URL, and both Skills", async () => {
+test("confirmed TTY answers install the chosen prefix, API URL, and Skill on both platforms", async () => {
   const root = await mkdtemp(
     path.join(os.tmpdir(), "openpage-installer-interactive-"),
   );
@@ -1210,7 +1211,7 @@ test("confirmed TTY answers install the chosen prefix, API URL, and both Skills"
     path.join(codexHome, "skills"),
     path.join(home, ".claude", "skills"),
   ]) {
-    for (const skill of ["openpage-admin", "openpage-publish"]) {
+    for (const skill of SKILL_NAMES) {
       assert.match(
         await readFile(path.join(skillRoot, skill, "SKILL.md"), "utf8"),
         new RegExp(`name: ${skill}`),
@@ -1259,14 +1260,14 @@ test("piped defaults install only the CLI without changing config or Skills", as
       : path.join(home, ".config", "openpage-nodejs", "config.json");
   await assert.rejects(readFile(configPath), { code: "ENOENT" });
   await assert.rejects(
-    readFile(path.join(codexHome, "skills", "openpage-admin", "SKILL.md")),
+    readFile(path.join(codexHome, "skills", "openpage", "SKILL.md")),
     {
       code: "ENOENT",
     },
   );
   await assert.rejects(
     readFile(
-      path.join(home, ".claude", "skills", "openpage-admin", "SKILL.md"),
+      path.join(home, ".claude", "skills", "openpage", "SKILL.md"),
     ),
     {
       code: "ENOENT",
@@ -1305,7 +1306,7 @@ test("foreign launcher and foreign Skill uninstall targets remain byte-for-byte 
     environment,
   );
   assert.equal(installed.status, 0, installed.stderr);
-  const foreignSkill = path.join(codexHome, "skills", "openpage-admin");
+  const foreignSkill = path.join(codexHome, "skills", "openpage");
   await mkdir(foreignSkill, { recursive: true });
   await writeFile(path.join(foreignSkill, "user.txt"), "user skill\n");
   const refusedUninstall = await invoke(
@@ -1783,14 +1784,14 @@ test("extra files in Codex or Claude Skills block updates and uninstall without 
   const codexExtra = path.join(
     codexHome,
     "skills",
-    "openpage-admin",
+    "openpage",
     "user.txt",
   );
   const claudeExtra = path.join(
     home,
     ".claude",
     "skills",
-    "openpage-publish",
+    "openpage",
     "user.txt",
   );
   await writeFile(codexExtra, "keep Codex file\n");
@@ -1845,14 +1846,14 @@ test("extra files in Codex or Claude Skills block updates and uninstall without 
   const codexSkillFile = path.join(
     codexHome,
     "skills",
-    "openpage-admin",
+    "openpage",
     "SKILL.md",
   );
   const claudeSkillFile = path.join(
     home,
     ".claude",
     "skills",
-    "openpage-publish",
+    "openpage",
     "SKILL.md",
   );
   const modifiedCodexSkill = `${await readFile(codexSkillFile, "utf8")}\nuser edit\n`;
@@ -2456,9 +2457,9 @@ test("dangling Skill symlinks are foreign and leave the CLI and symlink untouche
   );
   assert.equal(initial.status, 0, initial.stderr);
   const skillRoot = path.join(codexHome, "skills");
-  const dangling = path.join(skillRoot, "openpage-admin");
+  const dangling = path.join(skillRoot, "openpage");
   await mkdir(skillRoot, { recursive: true });
-  await symlink("missing-openpage-admin", dangling);
+  await symlink("missing-openpage", dangling);
   const launcher = path.join(prefix, "bin", "page");
 
   for (const args of [
@@ -2483,7 +2484,7 @@ test("dangling Skill symlinks are foreign and leave the CLI and symlink untouche
     const result = await invoke(args, environment);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /foreign Skill target/);
-    assert.equal(await readlink(dangling), "missing-openpage-admin");
+    assert.equal(await readlink(dangling), "missing-openpage");
     assert.equal(
       (
         await execFileAsync(launcher, ["--version"], { env: environment })
@@ -2543,7 +2544,7 @@ test("installer piped on stdin accepts flags and installs CLI, API URL, and Skil
   );
   assert.equal(config.data.value, "https://publisher.example");
   await readFile(
-    path.join(codexHome, "skills", "openpage-admin", "SKILL.md"),
+    path.join(codexHome, "skills", "openpage", "SKILL.md"),
     "utf8",
   );
 });

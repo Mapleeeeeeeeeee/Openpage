@@ -50,10 +50,7 @@ export const ASSET_NAMES = Object.freeze(
   [CHECKSUMS_ASSET, ...CHECKSUM_TARGETS].sort(),
 );
 
-export const SKILL_NAMES = Object.freeze([
-  "openpage-admin",
-  "openpage-publish",
-]);
+export const SKILL_NAMES = Object.freeze(["openpage"]);
 
 export const ARCHIVE_LIMITS = Object.freeze({
   compressedBytes: 128 * 1024 * 1024,

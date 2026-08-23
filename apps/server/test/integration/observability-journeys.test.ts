@@ -111,6 +111,7 @@ describe("observability journeys", () => {
       repository,
       storage,
       artifactPublicBaseUrl: "http://pages.localhost:3001",
+      defaultRetentionPolicy: { mode: "forever" },
       mutationCoordinator,
       operationObserver: {
         deploymentPublishFailed(input) {

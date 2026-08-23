@@ -640,18 +640,37 @@ describe("page config", () => {
 
 describe("page bootstrap", () => {
   it("connects remote commands and classifies an unreachable API as transport failure", async () => {
-    const result = await runCli(["list", "--json"], {
-      stdout: buffer().output,
-      stderr: buffer().output,
+    const stdout = buffer();
+    const stderr = buffer();
+    const configRoot = await mkdtemp(path.join(tmpdir(), "page-unwired-"));
+    temporaryDirectories.push(configRoot);
+    const fetchTransport = vi.fn<
+      NonNullable<RunCliDependencies["fetchTransport"]>
+    >(async () => {
+      throw new TypeError("simulated connection refusal");
+    });
+
+    const exitCode = await runCli(["list", "--json"], {
+      stdout: stdout.output,
+      stderr: stderr.output,
       environment: {},
       configStore: new ConfigStore({
-        configDirectory: path.join(
-          tmpdir(),
-          `page-unwired-${crypto.randomUUID()}`,
-        ),
+        configDirectory: path.join(configRoot, "config"),
       }),
+      fetchTransport,
     });
-    expect(result).toBe(6);
+
+    expect(fetchTransport).toHaveBeenCalledOnce();
+    expect(exitCode).toBe(6);
+    expect(stderr.text()).toBe("");
+    expect(JSON.parse(stdout.text())).toEqual({
+      ok: false,
+      error: {
+        code: "NETWORK_ERROR",
+        message: "The Management API could not be reached.",
+        details: { apiUrl: "http://localhost:3000" },
+      },
+    });
   });
 
   it("shows help without invoking handlers or config", async () => {

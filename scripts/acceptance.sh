@@ -273,7 +273,7 @@ artifact_url="$(json_value "$create_body" artifactUrl)"
 [[ "$artifact_url" == "$artifact_public_base_url/s/acceptance-site/" ]] || fail "create response did not preserve the configured public artifact URL"
 artifact_request_url="$(map_artifact_url "$artifact_url" "$artifact_origin")"
 assert_json "$create_body" 'document.deployments.length === 1 && document.deployments[0].versionNumber === 1 && document.deployments[0].isActive === true' "create response did not contain active version 1"
-assert_finite_retention "$create_body" 14 "create site"
+assert_forever_retention "$create_body" "create site"
 
 retention_365_body="$temporary_directory/retention-365.json"
 retention_365_status="$(curl -sS -o "$retention_365_body" -w '%{http_code}' \

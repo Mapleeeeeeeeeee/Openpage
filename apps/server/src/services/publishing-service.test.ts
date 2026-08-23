@@ -49,6 +49,25 @@ const NOW = new Date("2026-08-14T04:00:00.000Z");
 const LATER = new Date("2026-08-15T05:30:00.000Z");
 
 describe("PublishingService", () => {
+  it("uses an injected forever policy when create omits retention", async () => {
+    const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID], undefined, {
+      mode: "forever",
+    });
+
+    const result = await context.service.createSite({
+      name: "Handbook",
+      slug: "handbook",
+      upload: htmlUpload(),
+    });
+
+    expect(result.retention).toEqual({ mode: "forever" });
+    expect(result.lifecycle).toEqual({
+      status: "active",
+      lastActivityAt: NOW.toISOString(),
+      expiresAt: null,
+    });
+  });
+
   it("creates a site whose first immutable deployment is active", async () => {
     const context = createContext([SITE_ID, FIRST_DEPLOYMENT_ID]);
 
@@ -783,6 +802,7 @@ describe("PublishingService", () => {
       repository,
       storage: new ObservedArtifactStorage(storage, NOOP_METRICS),
       artifactPublicBaseUrl: "http://127.0.0.1:3001",
+      defaultRetentionPolicy: { mode: "forever" },
       auditAttemptObserver: NOOP_AUDIT_ATTEMPT_OBSERVER,
       metrics: NOOP_METRICS,
     });
@@ -835,6 +855,7 @@ type TestContext = ReturnType<typeof createContext>;
 function createContext(
   ids: string[],
   mutationCoordinator?: DataMutationCoordinator,
+  defaultRetentionPolicy: RetentionPolicy = { mode: "finite", days: 14 },
 ) {
   const repository = new InMemorySiteRepository();
   const storage = new InMemoryArtifactStorage();
@@ -851,6 +872,7 @@ function createContext(
     repository,
     storage: new ObservedArtifactStorage(storage, metrics),
     artifactPublicBaseUrl: "http://127.0.0.1:3001",
+    defaultRetentionPolicy,
     clock: { now: () => now },
     idGenerator: {
       generate() {

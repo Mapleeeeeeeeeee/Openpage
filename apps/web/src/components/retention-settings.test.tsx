@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
-  DEFAULT_SITE_RETENTION_DAYS,
   MAX_SITE_RETENTION_DAYS,
   MIN_SITE_RETENTION_DAYS,
   RETENTION_GRACE_DAYS,
+  SUGGESTED_SITE_RETENTION_DAYS,
 } from "@static-html-publishing/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -75,7 +75,7 @@ describe("RetentionSettings", () => {
 
     const daysInput = screen.getByLabelText("保留天數");
     expect(daysInput.getAttribute("value")).toBe(
-      String(DEFAULT_SITE_RETENTION_DAYS),
+      String(SUGGESTED_SITE_RETENTION_DAYS),
     );
     expect(daysInput.getAttribute("min")).toBe(String(MIN_SITE_RETENTION_DAYS));
     expect(daysInput.getAttribute("max")).toBe(String(MAX_SITE_RETENTION_DAYS));

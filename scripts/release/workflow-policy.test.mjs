@@ -937,8 +937,8 @@ test("policy rejects a floating macOS runner or incomplete candidate uninstall s
     ["--uninstall", "--help"],
     ['test ! -e "$page" && test ! -L "$page"', 'test -n "$page"'],
     [
-      'test ! -e "$work/home/.codex/skills/openpage-publish"',
-      'test -n "$work/home/.codex/skills/openpage-publish"',
+      'test ! -e "$work/home/.codex/skills/openpage"',
+      'test -n "$work/home/.codex/skills/openpage"',
     ],
     ["config_before=$(shasum", "config_before=$(printf"],
     ["foreign_before=$(shasum", "foreign_before=$(printf"],
