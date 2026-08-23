@@ -114,13 +114,15 @@ jobs:
           sudo "$node_path" scripts/release/github-origin-harness.mjs \
             --assets "$PWD/release-assets" --tag "$RELEASE_TAG" \
             --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
-            sudo -u "$runner_user" env HOME="$work/home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
+            sudo -u "$runner_user" env HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" \
+              XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" \
+              PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
             sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG" --prefix "$work/prefix with spaces" \
               --api-url https://publisher.example.test --skills all --non-interactive
           page="$work/prefix with spaces/bin/page"
-          test "$("$page" --version)" = "${RELEASE_TAG#v}"
-          "$page" --help >/dev/null
-          "$page" config get api-url --json | grep -F 'publisher.example.test' >/dev/null
+          test "$(HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" --version)" = "${RELEASE_TAG#v}"
+          HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" --help >/dev/null
+          HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" config get api-url --json | grep -F 'publisher.example.test' >/dev/null
           test -f "$work/home/.codex/skills/openpage-publish/SKILL.md"
           test -f "$work/home/.claude/skills/openpage-admin/SKILL.md"
           after=$(shasum -a 256 "release-assets/$OPENPAGE_INSTALLER_ASSET" | awk '{print $1}')
@@ -131,7 +133,8 @@ jobs:
             *) echo 'unsupported smoke platform' >&2; exit 1 ;;
           esac
           config_before=$(shasum -a 256 "$config" | awk '{print $1}')
-          HOME="$work/home" sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --uninstall \
+          HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" \
+            sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --uninstall \
             --prefix "$work/prefix with spaces" --skills all --non-interactive
           test ! -e "$page" && test ! -L "$page"
           test ! -e "$work/home/.codex/skills/openpage-publish"
@@ -207,7 +210,9 @@ jobs:
           while IFS= read -r asset; do
             gh release download "$PREVIOUS_TAG" --repo "${{ github.repository }}" --pattern "$asset" --dir "$RUNNER_TEMP/previous-assets"
           done < "$OPENPAGE_ASSET_NAMES_FILE"
-          HOME="$RUNNER_TEMP/upgrade-home" sh "$RUNNER_TEMP/previous-assets/$OPENPAGE_INSTALLER_ASSET" \
+          HOME="$RUNNER_TEMP/upgrade-home" XDG_CONFIG_HOME="$RUNNER_TEMP/upgrade-home/.config" XDG_DATA_HOME="$RUNNER_TEMP/upgrade-home/.local/share" \
+            XDG_CACHE_HOME="$RUNNER_TEMP/upgrade-home/.cache" XDG_STATE_HOME="$RUNNER_TEMP/upgrade-home/.local/state" CODEX_HOME="$RUNNER_TEMP/upgrade-home/.codex" \
+            sh "$RUNNER_TEMP/previous-assets/$OPENPAGE_INSTALLER_ASSET" \
             --version "$PREVIOUS_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
       - name: Upgrade to the exact candidate and reject corrupted bytes
         env:
@@ -225,20 +230,24 @@ jobs:
           sudo "$node_path" scripts/release/github-origin-harness.mjs \
             --assets "$PWD/release-assets" --tag "$RELEASE_TAG" \
             --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
-            sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
+            sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" XDG_CONFIG_HOME="$RUNNER_TEMP/upgrade-home/.config" XDG_DATA_HOME="$RUNNER_TEMP/upgrade-home/.local/share" \
+              XDG_CACHE_HOME="$RUNNER_TEMP/upgrade-home/.cache" XDG_STATE_HOME="$RUNNER_TEMP/upgrade-home/.local/state" CODEX_HOME="$RUNNER_TEMP/upgrade-home/.codex" \
+              PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
             sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
-          test "$("$RUNNER_TEMP/upgrade-prefix/bin/page" --version)" = "${RELEASE_TAG#v}"
+          test "$(HOME="$RUNNER_TEMP/upgrade-home" XDG_CONFIG_HOME="$RUNNER_TEMP/upgrade-home/.config" XDG_DATA_HOME="$RUNNER_TEMP/upgrade-home/.local/share" XDG_CACHE_HOME="$RUNNER_TEMP/upgrade-home/.cache" XDG_STATE_HOME="$RUNNER_TEMP/upgrade-home/.local/state" CODEX_HOME="$RUNNER_TEMP/upgrade-home/.codex" "$RUNNER_TEMP/upgrade-prefix/bin/page" --version)" = "${RELEASE_TAG#v}"
           cp -R release-assets "$work/corrupt-assets"
           printf x >> "$work/corrupt-assets/$OPENPAGE_CLI_ASSET"
           if sudo "$node_path" scripts/release/github-origin-harness.mjs \
             --assets "$work/corrupt-assets" --tag "$RELEASE_TAG" \
             --certificate "$work/server.pem" --key "$work/server.key" --ca "$work/ca.pem" -- \
-            sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
+            sudo -u "$runner_user" env HOME="$RUNNER_TEMP/upgrade-home" XDG_CONFIG_HOME="$RUNNER_TEMP/upgrade-home/.config" XDG_DATA_HOME="$RUNNER_TEMP/upgrade-home/.local/share" \
+              XDG_CACHE_HOME="$RUNNER_TEMP/upgrade-home/.cache" XDG_STATE_HOME="$RUNNER_TEMP/upgrade-home/.local/state" CODEX_HOME="$RUNNER_TEMP/upgrade-home/.codex" \
+              PATH="$PATH" NODE_EXTRA_CA_CERTS="$work/ca.pem" CURL_CA_BUNDLE="$work/ca.pem" \
             sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive; then
             echo 'corrupted archive was accepted' >&2
             exit 1
           fi
-          test "$("$RUNNER_TEMP/upgrade-prefix/bin/page" --version)" = "${RELEASE_TAG#v}"
+          test "$(HOME="$RUNNER_TEMP/upgrade-home" XDG_CONFIG_HOME="$RUNNER_TEMP/upgrade-home/.config" XDG_DATA_HOME="$RUNNER_TEMP/upgrade-home/.local/share" XDG_CACHE_HOME="$RUNNER_TEMP/upgrade-home/.cache" XDG_STATE_HOME="$RUNNER_TEMP/upgrade-home/.local/state" CODEX_HOME="$RUNNER_TEMP/upgrade-home/.codex" "$RUNNER_TEMP/upgrade-prefix/bin/page" --version)" = "${RELEASE_TAG#v}"
 
   publish:
     needs: [verify-and-package, install-smoke, upgrade-smoke]
