@@ -67,6 +67,79 @@ function assertVerifiedMetadataConsumption(job) {
   assert.doesNotMatch(job, /jq\s+-e?r[^\n]*\.distribution/u);
 }
 
+function isolatedClientEnvironment(home) {
+  return String.raw`HOME="${home}"\s+XDG_CONFIG_HOME="${home}/\.config"\s+XDG_DATA_HOME="${home}/\.local/share"\s+XDG_CACHE_HOME="${home}/\.cache"\s+XDG_STATE_HOME="${home}/\.local/state"\s+CODEX_HOME="${home}/\.codex"`;
+}
+
+const isolatedInstallSmokeEnvironment = isolatedClientEnvironment(
+  String.raw`\$work/home`,
+);
+
+function assertEveryClientExecutionIsIsolated(
+  source,
+  environment,
+  execution,
+  label,
+) {
+  const normalized = source.replace(/\\\r?\n/gu, " ");
+  const executions = normalized.match(new RegExp(execution, "gu")) ?? [];
+  assert.ok(executions.length > 0, `${label} must execute the client`);
+  const isolatedExecutions =
+    normalized.match(
+      new RegExp(
+        `${environment}(?:\\s+(?:PATH|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE)="[^"]*")*\\s+${execution}`,
+        "gu",
+      ),
+    ) ?? [];
+  assert.equal(
+    isolatedExecutions.length,
+    executions.length,
+    `${label} must isolate every installer and page execution`,
+  );
+}
+
+function assertInstallSmokeEnvironmentIsolation(job) {
+  const normalized = job.replace(/\\\r?\n/gu, " ");
+  assertEveryClientExecutionIsIsolated(
+    job,
+    isolatedInstallSmokeEnvironment,
+    String.raw`(?:sh "\$PWD/release-assets/\$OPENPAGE_INSTALLER_ASSET"|"\$page")\s+(?:--|config\s+)`,
+    "install smoke",
+  );
+  for (const command of [
+    String.raw`"\$page" --version`,
+    String.raw`"\$page" --help`,
+    String.raw`"\$page" config get api-url --json`,
+  ]) {
+    assert.match(
+      normalized,
+      new RegExp(`${isolatedInstallSmokeEnvironment}\\s+${command}`, "u"),
+      `install smoke command must use the isolated client environment: ${command}`,
+    );
+  }
+  assert.match(
+    normalized,
+    new RegExp(
+      `${isolatedInstallSmokeEnvironment}\\s+sh "\\$PWD/release-assets/\\$OPENPAGE_INSTALLER_ASSET" --uninstall`,
+      "u",
+    ),
+    "candidate uninstall must use the same isolated client environment",
+  );
+  const pageCommands = normalized.match(/"\$page"\s+(?:--|config\s+)/gu) ?? [];
+  const isolatedPageCommands =
+    normalized.match(
+      new RegExp(
+        `${isolatedInstallSmokeEnvironment}\\s+"\\$page"\\s+(?:--|config\\s+)`,
+        "gu",
+      ),
+    ) ?? [];
+  assert.equal(
+    isolatedPageCommands.length,
+    pageCommands.length,
+    "every post-install page command must use the isolated client environment",
+  );
+}
+
 function assertProjectPnpmActivation(job) {
   assert.equal(
     job.match(/run: sh scripts\/activate-pnpm\.sh/gu)?.length,
@@ -396,6 +469,29 @@ function replaceInPublish(source, target, replacement) {
   return `${source.slice(0, publishOffset)}${mutation}`;
 }
 
+function removeEnvironmentBindingBeforeExecution(source, marker, variable) {
+  const execution = source.indexOf(marker);
+  assert.notEqual(execution, -1, `missing execution fixture: ${marker}`);
+  const searchStart = Math.max(0, execution - 1_000);
+  const beforeExecution = source.slice(searchStart, execution);
+  let environment = -1;
+  for (const match of beforeExecution.matchAll(/(?:^|[^A-Z_])HOME="/gmu))
+    environment = searchStart + match.index + match[0].length - 'HOME="'.length;
+  assert.ok(
+    environment >= searchStart,
+    `missing client environment before: ${marker}`,
+  );
+  const prefix = source.slice(environment, execution);
+  const binding = new RegExp(`${variable}="[^"]*"\\s*`, "u");
+  const mutation = prefix.replace(binding, "");
+  assert.notEqual(
+    mutation,
+    prefix,
+    `missing ${variable} fixture before: ${marker}`,
+  );
+  return `${source.slice(0, environment)}${mutation}${source.slice(execution)}`;
+}
+
 export function assertCiPolicy(source) {
   assert.match(
     source,
@@ -495,6 +591,13 @@ export function assertReleasePolicy(source) {
   const installSmoke = jobSource(source, "install-smoke");
   const verifyAndPackage = jobSource(source, "verify-and-package");
   const upgrade = jobSource(source, "upgrade-smoke");
+  assertInstallSmokeEnvironmentIsolation(installSmoke);
+  assertEveryClientExecutionIsIsolated(
+    upgrade,
+    isolatedClientEnvironment(String.raw`\$RUNNER_TEMP/upgrade-home`),
+    String.raw`(?:sh "(?:\$RUNNER_TEMP/previous-assets|\$PWD/release-assets)/\$OPENPAGE_INSTALLER_ASSET"|"\$RUNNER_TEMP/upgrade-prefix/bin/page")\s+--`,
+    "upgrade smoke",
+  );
   assertProjectPnpmActivation(verifyAndPackage);
   assertProjectPnpmActivation(upgrade);
   for (const job of [verifyAndPackage, installSmoke, upgrade, publish])
@@ -599,6 +702,12 @@ export function assertBootstrapUpgradeScript(source) {
   assert.doesNotMatch(
     source,
     /OPENPAGE_(?:API|DOWNLOAD)_ORIGIN|origin override/i,
+  );
+  assertEveryClientExecutionIsIsolated(
+    source,
+    isolatedClientEnvironment(String.raw`\$client_home`),
+    String.raw`(?:sh "\$assets/\$installer_asset"|"\$prefix/bin/page")\s+--`,
+    "bootstrap upgrade smoke",
   );
 }
 
@@ -842,6 +951,82 @@ test("policy rejects a floating macOS runner or incomplete candidate uninstall s
     assert.throws(() =>
       assertReleasePolicy(source.replace(required, replacement)),
     );
+  }
+});
+
+test("policy rejects candidate config and uninstall commands without isolated HOME", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  const configWithoutHome = source.replace(
+    'HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" config get api-url --json',
+    'XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share" XDG_CACHE_HOME="$work/home/.cache" XDG_STATE_HOME="$work/home/.local/state" CODEX_HOME="$work/home/.codex" "$page" config get api-url --json',
+  );
+  assert.notEqual(configWithoutHome, source, "missing config-get fixture");
+  assert.throws(() => assertReleasePolicy(configWithoutHome));
+
+  const uninstallWithoutHome = source.replace(
+    /HOME="\$work\/home" (?=XDG_CONFIG_HOME="\$work\/home\/\.config"[^\n]*\n\s+sh "\$PWD\/release-assets\/\$OPENPAGE_INSTALLER_ASSET" --uninstall)/u,
+    "",
+  );
+  assert.notEqual(uninstallWithoutHome, source, "missing uninstall fixture");
+  assert.throws(() => assertReleasePolicy(uninstallWithoutHome));
+});
+
+test("policy rejects incomplete upgrade installer and page environments", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  const upgrade = jobSource(source, "upgrade-smoke");
+  for (const variable of [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "CODEX_HOME",
+  ]) {
+    for (const marker of [
+      'sh "$PWD/release-assets/$OPENPAGE_INSTALLER_ASSET" --version "$RELEASE_TAG"',
+      '"$RUNNER_TEMP/upgrade-prefix/bin/page" --version',
+    ]) {
+      const mutatedUpgrade = removeEnvironmentBindingBeforeExecution(
+        upgrade,
+        marker,
+        variable,
+      );
+      assert.throws(() =>
+        assertReleasePolicy(source.replace(upgrade, mutatedUpgrade)),
+      );
+    }
+  }
+});
+
+test("bootstrap policy rejects incomplete candidate and page environments", async () => {
+  const source = await readFile(
+    path.join(root, "scripts/release/workflow-bootstrap-upgrade-smoke.sh"),
+    "utf8",
+  );
+  for (const variable of [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "CODEX_HOME",
+  ]) {
+    for (const marker of [
+      'sh "$assets/$installer_asset" --version "$tag"',
+      '"$prefix/bin/page" --version)',
+    ]) {
+      assert.throws(() =>
+        assertBootstrapUpgradeScript(
+          removeEnvironmentBindingBeforeExecution(source, marker, variable),
+        ),
+      );
+    }
   }
 });
 

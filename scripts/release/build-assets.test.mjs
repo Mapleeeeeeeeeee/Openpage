@@ -1,13 +1,33 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdtemp, mkdir, readFile, readdir, rm } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { buildReleaseAssets } from "./build-assets.mjs";
+import {
+  buildReleaseAssets,
+  createDeterministicArchive,
+  normalizeDeployedTree,
+} from "./build-assets.mjs";
+import {
+  createArchiveManifest,
+  serializeArchiveManifest,
+} from "./archive-manifest.mjs";
 import { smokeCandidateCli } from "./candidate-cli-smoke.mjs";
 import { readAndValidateArchive } from "./archive-policy.mjs";
 import {
@@ -118,6 +138,82 @@ test("a clean checkout build packages and runs the relocated CLI without path-de
       );
     }
     assert.deepEqual(entryIdentities[0], entryIdentities[1]);
+    assert.equal(hashes[0], hashes[1]);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("dependency source modes normalize to one deterministic CLI archive", async () => {
+  const temporary = await mkdtemp(
+    path.join(tmpdir(), "openpage-mode-normalize-"),
+  );
+  try {
+    const hashes = [];
+    for (const [fixtureName, dependencyMode] of [
+      ["posix-source", 0o755],
+      ["non-posix-source", 0o644],
+    ]) {
+      const root = path.join(temporary, fixtureName, "openpage-page-cli");
+      const dependency = path.join(
+        root,
+        "package",
+        "node_modules",
+        "fixture-dependency",
+      );
+      await mkdir(path.join(root, "package", "dist"), { recursive: true });
+      await mkdir(dependency, { recursive: true });
+      await cp(
+        path.join(sourceWorkspace, "LICENSE"),
+        path.join(root, "LICENSE"),
+      );
+      await writeFile(
+        path.join(root, "package", "package.json"),
+        '{"name":"fixture","version":"1.2.3","license":"Apache-2.0","bin":{"page":"./dist/main.js"}}\n',
+      );
+      await writeFile(
+        path.join(root, "package", "dist", "main.js"),
+        "#!/usr/bin/env node\n",
+      );
+      await writeFile(path.join(dependency, "cli.js"), "#!/usr/bin/env node\n");
+      await chmod(path.join(dependency, "cli.js"), dependencyMode);
+      await symlink("cli.js", path.join(dependency, "cli-link.js"));
+
+      await normalizeDeployedTree(root, new Set(["package/dist/main.js"]));
+      assert.equal(
+        (await stat(path.join(dependency, "cli.js"))).mode & 0o777,
+        0o644,
+      );
+      assert.equal(
+        (await stat(path.join(root, "package", "dist", "main.js"))).mode &
+          0o777,
+        0o755,
+      );
+      assert.equal(
+        await readlink(path.join(dependency, "cli-link.js")),
+        "cli.js",
+      );
+
+      const manifest = await createArchiveManifest({
+        rootDirectory: root,
+        product: "cli",
+        version: "1.2.3",
+      });
+      await writeFile(
+        path.join(root, "manifest.json"),
+        serializeArchiveManifest(manifest),
+        { mode: 0o644 },
+      );
+      const archive = path.join(temporary, `${fixtureName}.tar.gz`);
+      await createDeterministicArchive({
+        sourceDirectory: root,
+        rootName: "openpage-page-cli",
+        outputPath: archive,
+        epoch: 0,
+      });
+      await readAndValidateArchive(archive, "cli");
+      hashes.push(await digest(archive));
+    }
     assert.equal(hashes[0], hashes[1]);
   } finally {
     await rm(temporary, { recursive: true, force: true });
