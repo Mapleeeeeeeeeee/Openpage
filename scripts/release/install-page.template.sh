@@ -963,7 +963,8 @@ function assertVersionTree(target, version, expectedAssetSha256) {
     const file = path.join(target, ...expected.path.split("/"));
     const stat = lstatSync(file);
     const type = stat.isDirectory() ? "directory" : stat.isFile() ? "file" : stat.isSymbolicLink() ? "symlink" : "other";
-    if (!Number.isInteger(expected.mode) || type !== expected.type || (stat.mode & 0o777) !== expected.mode) fail(`managed version entry differs from manifest: ${expected.path}`);
+    const expectedKeys = expected.type === "file" ? ["path", "type", "mode", "size", "sha256"] : expected.type === "directory" ? ["path", "type", "mode"] : expected.type === "symlink" ? ["path", "type", "target"] : [];
+    if (expectedKeys.length === 0 || !hasExactKeys(expected, expectedKeys) || type !== expected.type || (type !== "symlink" && (!Number.isInteger(expected.mode) || (stat.mode & 0o777) !== expected.mode))) fail(`managed version entry differs from manifest: ${expected.path}`);
     if (type === "file" && (stat.size !== expected.size || sha256(file) !== expected.sha256)) fail(`managed version file differs from manifest: ${expected.path}`);
     if (type === "symlink" && readlinkSync(file) !== expected.target) fail(`managed version symlink differs from manifest: ${expected.path}`);
   }

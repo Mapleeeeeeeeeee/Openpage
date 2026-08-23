@@ -103,7 +103,7 @@ function cliParsedEntries(
   const manifestEntries = payload.map((entry) => ({
     path: entry.path,
     type: entry.type,
-    mode: entry.mode,
+    ...(entry.type !== "symlink" ? { mode: entry.mode } : {}),
     ...(entry.type === "file"
       ? {
           size: entry.size,
@@ -496,6 +496,48 @@ test("CLI archive rejects escaping and cyclic symlinks before extraction", () =>
         "cli",
       ),
     /cyclic symlink/u,
+  );
+});
+
+test("symlink manifest identity is target-only while tar mode stays canonical", () => {
+  const valid = cliParsedEntries([
+    {
+      path: "package/node_modules/runtime-link",
+      type: "symlink",
+      mode: 0o777,
+      target: "../dist",
+    },
+  ]);
+  assert.doesNotThrow(() => validateParsedArchive(valid, "cli"));
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        mutateManifest(valid, (manifest) => {
+          manifest.entries.find((entry) => entry.type === "symlink").mode = 0o777;
+        }),
+        "cli",
+      ),
+    /unexpected fields/u,
+  );
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        valid.map((entry) =>
+          entry.type === "symlink" ? { ...entry, mode: 0o755 } : entry,
+        ),
+        "cli",
+      ),
+    /manifest mismatch/u,
+  );
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        mutateManifest(valid, (manifest) => {
+          manifest.entries.find((entry) => entry.type === "symlink").target = "../package.json";
+        }),
+        "cli",
+      ),
+    /symlink identity mismatch/u,
   );
 });
 
