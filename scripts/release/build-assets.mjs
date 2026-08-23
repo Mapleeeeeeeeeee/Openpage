@@ -198,7 +198,10 @@ export async function createDeterministicArchive({
   );
 }
 
-async function normalizeTree(rootDirectory, executableRelativePaths) {
+export async function normalizeDeployedTree(
+  rootDirectory,
+  executableRelativePaths,
+) {
   async function visit(directory, relative = "") {
     for (const name of await readdir(directory)) {
       const childRelative = relative ? `${relative}/${name}` : name;
@@ -317,7 +320,6 @@ async function buildCli({
       errorOnExist: true,
     },
   );
-  await normalizeTree(packageDirectory, new Set(["dist/main.js"]));
   const packageJson = JSON.parse(
     await readFile(path.join(packageDirectory, "package.json"), "utf8"),
   );
@@ -336,6 +338,7 @@ async function buildCli({
     throw new Error(
       `Deployed page --version mismatch: ${JSON.stringify(stdout.trim())}`,
     );
+  await normalizeDeployedTree(root, new Set(["package/dist/main.js"]));
   await addManifest(root, "cli", version);
   const outputPath = path.join(outputDirectory, ARCHIVE_ASSETS.cli);
   await createDeterministicArchive({
@@ -371,7 +374,7 @@ async function buildSkills({
       errorOnExist: true,
     },
   );
-  await normalizeTree(root, new Set());
+  await normalizeDeployedTree(root, new Set());
   await addManifest(root, "skills", version);
   const outputPath = path.join(outputDirectory, ARCHIVE_ASSETS.skills);
   await createDeterministicArchive({
