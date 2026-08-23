@@ -2,7 +2,7 @@
 
 ## 容器沿用同一個 production entrypoint
 
-本功能新增單機、單 replica 的 Docker 部署方式，不建立第二套 Server 啟動流程。Image 使用 Node.js 24 Debian slim multi-stage build；builder 透過 pnpm workspace 完成 build 與 production deploy，runtime 只保留可執行檔、production dependencies、migrations 與 web assets。Container 以 non-root user 執行，`/data` 是唯一需要持久化的目錄。
+本功能新增單機、單 replica 的 Docker 部署方式，不建立第二套 Server 啟動流程。Image 使用 Node.js 24 Debian slim multi-stage build；builder 透過 pnpm workspace 完成 build 與 production deploy，runtime 只保留可執行檔、production dependencies、migrations、web assets 與 Apache-2.0 `LICENSE`。Container 以 non-root user 執行，`/data` 是唯一需要持久化的目錄。
 
 Docker Compose 在 container 內啟用 Management、Artifact、Metrics 三個 listener，對 host 則預設全部只綁 `127.0.0.1`。公開流量仍由 reverse proxy 提供 TLS；Management 需要另加 SSO、Basic Auth、IP allowlist 或 private network 保護。這一版不發布 GHCR image，也不支援多 replica。
 
@@ -12,6 +12,7 @@ Docker Compose 在 container 內啟用 Management、Artifact、Metrics 三個 li
 
 ```text
 /opt/openpage/
+├── LICENSE
 ├── apps/
 │   ├── server/
 │   │   ├── dist/

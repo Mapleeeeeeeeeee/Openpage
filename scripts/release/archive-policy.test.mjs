@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip, gunzipSync, gzipSync } from "node:zlib";
@@ -38,6 +38,7 @@ import {
 } from "./archive-policy.mjs";
 
 const execFileAsync = promisify(execFile);
+const licenseBytes = readFileSync(new URL("../../LICENSE", import.meta.url));
 
 function field(header, offset, length, value) {
   Buffer.from(value).copy(header, offset, 0, length);
@@ -89,6 +90,7 @@ function cliParsedEntries(
     content,
   });
   const payload = [
+    file("LICENSE", licenseBytes),
     { path: "package", type: "directory", mode: 0o755 },
     { path: "package/dist", type: "directory", mode: 0o755 },
     file("package/dist/main.js", Buffer.from("#!/usr/bin/env node\n"), 0o755),
@@ -120,7 +122,64 @@ function cliParsedEntries(
       ...entry,
       path: `${ARCHIVE_ROOTS.cli}/${entry.path}`,
     })),
-  ];
+  ].sort((left, right) =>
+    Buffer.from(left.path).compare(Buffer.from(right.path)),
+  );
+}
+
+function skillsParsedEntries({
+  includeLicense = true,
+  actualLicenseBytes = licenseBytes,
+  manifestLicenseBytes = actualLicenseBytes,
+  actualLicenseMode = 0o644,
+  manifestLicenseMode = actualLicenseMode,
+} = {}) {
+  const file = (entryPath, content, mode = 0o644) => ({
+    path: entryPath,
+    type: "file",
+    mode,
+    size: content.length,
+    content,
+  });
+  const payload = [
+    ...(includeLicense
+      ? [file("LICENSE", actualLicenseBytes, actualLicenseMode)]
+      : []),
+    ...SKILL_NAMES.flatMap((name) => [
+      { path: name, type: "directory", mode: 0o755 },
+      file(`${name}/SKILL.md`, Buffer.from(`---\nname: ${name}\n---\n`)),
+    ]),
+  ].sort((left, right) =>
+    Buffer.from(left.path).compare(Buffer.from(right.path)),
+  );
+  const manifestEntries = payload.map((entry) => {
+    const manifestContent =
+      entry.path === "LICENSE" ? manifestLicenseBytes : entry.content;
+    return {
+      path: entry.path,
+      type: entry.type,
+      mode: entry.path === "LICENSE" ? manifestLicenseMode : entry.mode,
+      ...(entry.type === "file"
+        ? {
+            size: manifestContent.length,
+            sha256: createHash("sha256").update(manifestContent).digest("hex"),
+          }
+        : {}),
+    };
+  });
+  const manifest = Buffer.from(
+    `${JSON.stringify({ schemaVersion: ARCHIVE_SCHEMA_VERSION, product: "skills", version: "1.2.3", entries: manifestEntries })}\n`,
+  );
+  return [
+    { path: ARCHIVE_ROOTS.skills, type: "directory", mode: 0o755 },
+    file(`${ARCHIVE_ROOTS.skills}/manifest.json`, manifest),
+    ...payload.map((entry) => ({
+      ...entry,
+      path: `${ARCHIVE_ROOTS.skills}/${entry.path}`,
+    })),
+  ].sort((left, right) =>
+    Buffer.from(left.path).compare(Buffer.from(right.path)),
+  );
 }
 
 function mutateManifest(entries, mutate) {
@@ -238,6 +297,80 @@ test("manifest policy rejects missing or extra rows and every file identity mism
         ),
       expectedError,
       `mutating ${fieldName} must fail validation`,
+    );
+  }
+});
+
+test("both distribution archives require the unmodified Apache License 2.0 text", () => {
+  const withoutLicense = cliParsedEntries([]).filter(
+    (entry) => !entry.path.endsWith("/LICENSE"),
+  );
+  const manifestEntry = withoutLicense.find((entry) =>
+    entry.path.endsWith("/manifest.json"),
+  );
+  const manifest = JSON.parse(manifestEntry.content.toString("utf8"));
+  manifest.entries = manifest.entries.filter(
+    (entry) => entry.path !== "LICENSE",
+  );
+  manifestEntry.content = Buffer.from(`${JSON.stringify(manifest)}\n`);
+  manifestEntry.size = manifestEntry.content.length;
+  assert.throws(
+    () => validateParsedArchive(withoutLicense, "cli"),
+    /LICENSE is missing/u,
+  );
+
+  assert.throws(
+    () =>
+      validateParsedArchive(
+        mutateManifest(cliParsedEntries([]), (candidate) => {
+          const license = candidate.entries.find(
+            (entry) => entry.path === "LICENSE",
+          );
+          license.sha256 = "0".repeat(64);
+        }),
+        "cli",
+      ),
+    /does not match the Apache License 2\.0 text/u,
+  );
+});
+
+test("Skills archive reports every LICENSE identity failure at the license boundary", () => {
+  const cases = [
+    {
+      label: "missing LICENSE",
+      entries: skillsParsedEntries({ includeLicense: false }),
+      expected: /LICENSE is missing from the skills archive/u,
+    },
+    {
+      label: "modified LICENSE manifest hash",
+      entries: mutateManifest(skillsParsedEntries(), (manifest) => {
+        manifest.entries.find((entry) => entry.path === "LICENSE").sha256 =
+          "0".repeat(64);
+      }),
+      expected: /LICENSE does not match the Apache License 2\.0 text/u,
+    },
+    {
+      label: "modified LICENSE bytes",
+      entries: skillsParsedEntries({
+        actualLicenseBytes: Buffer.from("modified license\n"),
+        manifestLicenseBytes: licenseBytes,
+      }),
+      expected: /LICENSE does not match the Apache License 2\.0 text/u,
+    },
+    {
+      label: "wrong LICENSE mode",
+      entries: skillsParsedEntries({
+        actualLicenseMode: 0o600,
+        manifestLicenseMode: 0o644,
+      }),
+      expected: /LICENSE does not match the Apache License 2\.0 text/u,
+    },
+  ];
+  for (const { label, entries, expected } of cases) {
+    assert.throws(
+      () => validateParsedArchive(entries, "skills"),
+      expected,
+      label,
     );
   }
 });
@@ -382,7 +515,18 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
       );
       await chmod(path.join(source, skill, "SKILL.md"), 0o644);
     }
-    const entries = [];
+    await writeFile(path.join(source, "LICENSE"), licenseBytes, {
+      mode: 0o644,
+    });
+    const entries = [
+      {
+        path: "LICENSE",
+        type: "file",
+        mode: 0o644,
+        size: licenseBytes.length,
+        sha256: createHash("sha256").update(licenseBytes).digest("hex"),
+      },
+    ];
     for (const skill of SKILL_NAMES) {
       const bytes = await readFile(path.join(source, skill, "SKILL.md"));
       entries.push({ path: skill, type: "directory", mode: 0o755 });
@@ -437,9 +581,13 @@ test("Skills archive round trip validates manifest, modes, hashes, and extractio
       tar([
         { name: ARCHIVE_ROOTS.skills, type: "5", mode: 0o755 },
         {
+          name: `${ARCHIVE_ROOTS.skills}/LICENSE`,
+          content: licenseBytes,
+        },
+        {
           name: `${ARCHIVE_ROOTS.skills}/manifest.json`,
           content: Buffer.from(
-            `${JSON.stringify({ schemaVersion: ARCHIVE_SCHEMA_VERSION, product: "skills", version: "1.2.3", entries: [] })}\n`,
+            `${JSON.stringify({ schemaVersion: ARCHIVE_SCHEMA_VERSION, product: "skills", version: "1.2.3", entries: [{ path: "LICENSE", type: "file", mode: 0o644, size: licenseBytes.length, sha256: createHash("sha256").update(licenseBytes).digest("hex") }] })}\n`,
           ),
         },
       ]),
@@ -463,6 +611,10 @@ test("streaming validation stays within a bounded RSS for a near-limit file", as
   );
   try {
     const source = path.join(temporary, "source");
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(source, "LICENSE"), licenseBytes, {
+      mode: 0o644,
+    });
     await mkdir(path.join(source, "package", "dist"), { recursive: true });
     await mkdir(path.join(source, "package", "node_modules"));
     await writeFile(

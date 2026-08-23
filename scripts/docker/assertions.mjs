@@ -1,4 +1,5 @@
 import path from "node:path";
+import { LICENSE_SHA256 } from "../release/distribution-contract.mjs";
 
 const DEPLOYMENT_FIELDS = [
   "createdAt",
@@ -15,6 +16,12 @@ const CANONICAL_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const EMBEDDED_ABSOLUTE_PATH =
   /(?:file:\/\/\/|(?:^|[\s"'(])\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+)/u;
 const SERVER_PORTS = ["3000/tcp", "3001/tcp", "9464/tcp"];
+export function assertRuntimeLicenseDigest(digest) {
+  assert(
+    digest === LICENSE_SHA256,
+    "Runtime image is missing the unmodified Apache License 2.0 text",
+  );
+}
 
 export function assertExactDeploymentHistory(site, expected) {
   assert(

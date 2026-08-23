@@ -116,7 +116,7 @@ Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monor
 - Installer不部署或啟動Openpage Server。
 - 不發布至npm registry，也不要求private workspace packages獨立公開。
 - Skills不代替使用者確認destructive delete或stale `--force`。
-- 本功能不建立第一個Git tag；公開授權條款由repository owner另行決定。
+- 本功能不建立第一個Git tag。
 
 ## 整合點
 
@@ -161,12 +161,8 @@ Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monor
 
 - Given tag為`vX.Y.Z`且與所有canonical package version一致
   When Release workflow執行
-  Then建立包含固定命名CLI bundle、Skills bundle、installer與checksums的GitHub Release。
+  Then建立包含固定命名CLI bundle、Skills bundle、installer、Apache-2.0 `LICENSE`與checksums的GitHub Release。
 
 - Given tag或package versions不一致或任一發布gate失敗
   When 維護者觸發tag發布
   Then不建立或更新GitHub Release。
-
-## 開放問題
-
-- Repository尚未選定公開授權條款。這不阻擋CI與workflow實作，但第一個公開Release前必須由owner決定。

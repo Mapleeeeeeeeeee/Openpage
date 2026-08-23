@@ -10,6 +10,10 @@ export const ARCHIVE_ROOTS = Object.freeze({
 
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
+export const LICENSE_ASSET = "LICENSE";
+export const LICENSE_IDENTIFIER = "Apache-2.0";
+export const LICENSE_SHA256 =
+  "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30";
 export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
 export const ARCHIVE_SCHEMA_VERSION = 1;
 export const STABLE_VERSION_PATTERN_SOURCE =
@@ -34,7 +38,12 @@ export function githubRepositoryFromOwnerIdentity(
 }
 
 export const CHECKSUM_TARGETS = Object.freeze(
-  [ARCHIVE_ASSETS.cli, ARCHIVE_ASSETS.skills, INSTALLER_ASSET].sort(),
+  [
+    ARCHIVE_ASSETS.cli,
+    ARCHIVE_ASSETS.skills,
+    INSTALLER_ASSET,
+    LICENSE_ASSET,
+  ].sort(),
 );
 
 export const ASSET_NAMES = Object.freeze(
@@ -60,6 +69,7 @@ export const ARCHIVE_LIMITS = Object.freeze({
 export const ASSET_SIZE_LIMITS = Object.freeze({
   [CHECKSUMS_ASSET]: 64 * 1024,
   [INSTALLER_ASSET]: 4 * 1024 * 1024,
+  [LICENSE_ASSET]: 64 * 1024,
   [ARCHIVE_ASSETS.cli]: ARCHIVE_LIMITS.compressedBytes,
   [ARCHIVE_ASSETS.skills]: ARCHIVE_LIMITS.compressedBytes,
 });
@@ -74,6 +84,9 @@ export const DISTRIBUTION_CONTRACT = Object.freeze({
   archiveAssets: ARCHIVE_ASSETS,
   archiveRoots: ARCHIVE_ROOTS,
   installerAsset: INSTALLER_ASSET,
+  licenseAsset: LICENSE_ASSET,
+  licenseIdentifier: LICENSE_IDENTIFIER,
+  licenseSha256: LICENSE_SHA256,
   checksumsAsset: CHECKSUMS_ASSET,
   checksumTargets: CHECKSUM_TARGETS,
   assetNames: ASSET_NAMES,

@@ -13,6 +13,9 @@ import {
   CHECKSUM_TARGETS,
   DISTRIBUTION_CONTRACT,
   INSTALLER_ASSET,
+  LICENSE_ASSET,
+  LICENSE_IDENTIFIER,
+  LICENSE_SHA256,
   LATEST_METADATA_MAX_BYTES,
   OWNER_IDENTITY,
   SAFE_ASSET_NAME_PATTERN,
@@ -60,14 +63,22 @@ test("distribution contract exposes the complete fixed release surface", () => {
   });
   assert.equal(INSTALLER_ASSET, "install-page.sh");
   assert.equal(CHECKSUMS_ASSET, "checksums.txt");
+  assert.equal(LICENSE_ASSET, "LICENSE");
+  assert.equal(LICENSE_IDENTIFIER, "Apache-2.0");
+  assert.equal(
+    LICENSE_SHA256,
+    "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+  );
   assert.equal(OWNER_IDENTITY, "github.com/Mapleeeeeeeeeee/Openpage");
   assert.deepEqual(SKILL_NAMES, ["openpage-admin", "openpage-publish"]);
   assert.deepEqual(CHECKSUM_TARGETS, [
+    "LICENSE",
     "install-page.sh",
     "openpage-page-cli.tar.gz",
     "openpage-skills.tar.gz",
   ]);
   assert.deepEqual(ASSET_NAMES, [
+    "LICENSE",
     "checksums.txt",
     "install-page.sh",
     "openpage-page-cli.tar.gz",
@@ -81,6 +92,9 @@ test("distribution contract exposes the complete fixed release surface", () => {
     archiveAssets: ARCHIVE_ASSETS,
     archiveRoots: ARCHIVE_ROOTS,
     installerAsset: INSTALLER_ASSET,
+    licenseAsset: LICENSE_ASSET,
+    licenseIdentifier: LICENSE_IDENTIFIER,
+    licenseSha256: LICENSE_SHA256,
     checksumsAsset: CHECKSUMS_ASSET,
     checksumTargets: CHECKSUM_TARGETS,
     assetNames: ASSET_NAMES,

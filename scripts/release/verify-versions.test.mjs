@@ -58,7 +58,10 @@ test("seven canonical manifests and release tag must agree exactly", async () =>
   try {
     for (const manifest of VERSION_MANIFESTS) {
       await mkdir(path.dirname(path.join(root, manifest)), { recursive: true });
-      await writeFile(path.join(root, manifest), '{"version":"1.2.3"}\n');
+      await writeFile(
+        path.join(root, manifest),
+        '{"version":"1.2.3","license":"Apache-2.0"}\n',
+      );
     }
     assert.equal(
       (await verifyVersions({ workspaceDirectory: root, tag: "v1.2.3" }))
@@ -66,15 +69,20 @@ test("seven canonical manifests and release tag must agree exactly", async () =>
       "1.2.3",
     );
     const mismatch = path.join(root, VERSION_MANIFESTS.at(-1));
-    await writeFile(mismatch, '{"version":"1.2.4"}\n');
+    await writeFile(mismatch, '{"version":"1.2.4","license":"Apache-2.0"}\n');
     await assert.rejects(
       verifyVersions({ workspaceDirectory: root }),
       /versions differ/u,
     );
-    await writeFile(mismatch, '{"version":"1.2.3"}\n');
+    await writeFile(mismatch, '{"version":"1.2.3","license":"Apache-2.0"}\n');
     await assert.rejects(
       verifyVersions({ workspaceDirectory: root, tag: "1.2.3" }),
       /exactly v1\.2\.3/u,
+    );
+    await writeFile(mismatch, '{"version":"1.2.3","license":"MIT"}\n');
+    await assert.rejects(
+      verifyVersions({ workspaceDirectory: root }),
+      /licenses must all be Apache-2\.0/u,
     );
   } finally {
     await rm(root, { recursive: true, force: true });

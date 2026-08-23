@@ -2,7 +2,10 @@
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { STABLE_VERSION_PATTERN } from "./distribution-contract.mjs";
+import {
+  LICENSE_IDENTIFIER,
+  STABLE_VERSION_PATTERN,
+} from "./distribution-contract.mjs";
 
 export const VERSION_MANIFESTS = Object.freeze([
   "package.json",
@@ -92,6 +95,7 @@ export async function verifyVersions({ workspaceDirectory, tag } = {}) {
     manifests.push({
       path: relativePath,
       version: assertStableVersion(parsed.version, `${relativePath} version`),
+      license: parsed.license,
     });
   }
   const version = manifests[0].version;
@@ -101,6 +105,14 @@ export async function verifyVersions({ workspaceDirectory, tag } = {}) {
   if (mismatches.length > 0) {
     throw new Error(
       `Canonical package versions differ from ${version}: ${mismatches.map((item) => `${item.path}=${item.version}`).join(", ")}`,
+    );
+  }
+  const licenseMismatches = manifests.filter(
+    (manifest) => manifest.license !== LICENSE_IDENTIFIER,
+  );
+  if (licenseMismatches.length > 0) {
+    throw new Error(
+      `Canonical package licenses must all be ${LICENSE_IDENTIFIER}: ${licenseMismatches.map((item) => `${item.path}=${JSON.stringify(item.license)}`).join(", ")}`,
     );
   }
   if (tag !== undefined && tag !== `v${version}`) {

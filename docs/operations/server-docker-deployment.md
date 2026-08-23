@@ -1,6 +1,7 @@
 # 用 Docker Compose 部署 Openpage Server
 
 Openpage Server 可以用 repository 內的 `Dockerfile` 與 `compose.yaml` 部署。這個部署方式支援單一 Linux 主機、單一 Server replica；主機不需要安裝 Node.js 或 pnpm。
+Runtime image的`/opt/openpage/LICENSE`包含Apache License 2.0完整條款。
 
 ## 部署前先準備兩個 DNS 名稱
 

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertExactDeploymentHistory,
+  assertRuntimeLicenseDigest,
   assertSanitizedFatalRecords,
   stoppedContainerLoopbackOrigins,
 } from "./assertions.mjs";
@@ -174,6 +175,14 @@ async function assertRuntimeBoundary(container) {
     "process.stdout.write(String(process.getuid?.()))",
   ]);
   assert(identity.stdout.trim() !== "0", "Server process UID is root");
+  const licenseDigest = await runDocker([
+    "exec",
+    container,
+    "node",
+    "-e",
+    "const fs=require('node:fs');const crypto=require('node:crypto');process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync('/opt/openpage/LICENSE')).digest('hex'))",
+  ]);
+  assertRuntimeLicenseDigest(licenseDigest.stdout.trim());
   const rootWrite = await runDocker(
     [
       "exec",

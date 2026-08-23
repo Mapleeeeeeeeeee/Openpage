@@ -17,6 +17,8 @@ import {
   ARCHIVE_SCHEMA_VERSION,
   ARCHIVE_LIMITS as LIMITS,
   ARCHIVE_ROOTS,
+  LICENSE_ASSET,
+  LICENSE_SHA256,
   SKILL_NAMES,
   STABLE_VERSION_PATTERN,
 } from "./distribution-contract.mjs";
@@ -543,6 +545,15 @@ function validateManifestEntry(entry, previousPath) {
 }
 
 function validateProductPath(product, entry) {
+  if (entry.path === LICENSE_ASSET) {
+    if (
+      entry.type !== "file" ||
+      entry.mode !== 0o644 ||
+      entry.sha256 !== LICENSE_SHA256
+    )
+      fail(`${LICENSE_ASSET} does not match the Apache License 2.0 text`);
+    return;
+  }
   if (product === "skills") {
     const allowed = new Map(
       SKILL_NAMES.flatMap((name) => [
@@ -680,6 +691,8 @@ export function validateParsedArchive(entries, product) {
     validateProductPath(product, entry);
     previousPath = entry.path;
   }
+  if (!manifest.entries.some((entry) => entry.path === LICENSE_ASSET))
+    fail(`${LICENSE_ASSET} is missing from the ${product} archive`);
   const actualPayload = entries
     .filter(
       (entry) => entry.path !== root && entry.path !== `${root}/manifest.json`,
@@ -704,14 +717,20 @@ export function validateParsedArchive(entries, product) {
       actual === undefined ||
       actual.type !== expected.type ||
       actual.mode !== expected.mode
-    )
+    ) {
+      if (expected.path === LICENSE_ASSET)
+        fail(`${LICENSE_ASSET} does not match the Apache License 2.0 text`);
       fail(`manifest mismatch: ${expected.path}`);
+    }
     if (expected.type === "file") {
       const digest =
         actual.sha256 ??
         createHash("sha256").update(actual.content).digest("hex");
-      if (actual.size !== expected.size || digest !== expected.sha256)
+      if (actual.size !== expected.size || digest !== expected.sha256) {
+        if (expected.path === LICENSE_ASSET)
+          fail(`${LICENSE_ASSET} does not match the Apache License 2.0 text`);
         fail(`file identity mismatch: ${expected.path}`);
+      }
       const magic =
         actual.magic ?? actual.content.subarray(0, 4).toString("hex");
       if (

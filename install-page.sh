@@ -57,7 +57,7 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 
 const INSTALLER_VERSION = "0.1.0";
-const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","archiveSchemaVersion":1,"stableVersionPatternSource":"(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)","safeAssetNamePatternSource":"[A-Za-z0-9._-]+","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","checksumsAsset":"checksums.txt","checksumTargets":["install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
+const DISTRIBUTION_CONTRACT = {"ownerIdentity":"github.com/Mapleeeeeeeeeee/Openpage","archiveSchemaVersion":1,"stableVersionPatternSource":"(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)","safeAssetNamePatternSource":"[A-Za-z0-9._-]+","archiveAssets":{"cli":"openpage-page-cli.tar.gz","skills":"openpage-skills.tar.gz"},"archiveRoots":{"cli":"openpage-page-cli","skills":"openpage-skills"},"installerAsset":"install-page.sh","licenseAsset":"LICENSE","licenseIdentifier":"Apache-2.0","licenseSha256":"cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30","checksumsAsset":"checksums.txt","checksumTargets":["LICENSE","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"assetNames":["LICENSE","checksums.txt","install-page.sh","openpage-page-cli.tar.gz","openpage-skills.tar.gz"],"skillNames":["openpage-admin","openpage-publish"],"archiveLimits":{"compressedBytes":134217728,"uncompressedBytes":536870912,"fileBytes":100663296,"entries":50000,"pathBytes":4096,"pathSegmentBytes":255,"paxBytes":16384,"manifestBytes":16777216},"assetSizeLimits":{"checksums.txt":65536,"install-page.sh":4194304,"LICENSE":65536,"openpage-page-cli.tar.gz":134217728,"openpage-skills.tar.gz":134217728},"latestMetadataMaxBytes":1048576};
 const OWNER_IDENTITY = DISTRIBUTION_CONTRACT.ownerIdentity;
 const API_ORIGIN = "https://api.github.com";
 const DOWNLOAD_ORIGIN = `https://${OWNER_IDENTITY}`;
@@ -1431,6 +1431,10 @@ export const ARCHIVE_ROOTS = Object.freeze({
 
 export const INSTALLER_ASSET = "install-page.sh";
 export const CHECKSUMS_ASSET = "checksums.txt";
+export const LICENSE_ASSET = "LICENSE";
+export const LICENSE_IDENTIFIER = "Apache-2.0";
+export const LICENSE_SHA256 =
+  "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30";
 export const OWNER_IDENTITY = "github.com/Mapleeeeeeeeeee/Openpage";
 export const ARCHIVE_SCHEMA_VERSION = 1;
 export const STABLE_VERSION_PATTERN_SOURCE =
@@ -1455,7 +1459,12 @@ export function githubRepositoryFromOwnerIdentity(
 }
 
 export const CHECKSUM_TARGETS = Object.freeze(
-  [ARCHIVE_ASSETS.cli, ARCHIVE_ASSETS.skills, INSTALLER_ASSET].sort(),
+  [
+    ARCHIVE_ASSETS.cli,
+    ARCHIVE_ASSETS.skills,
+    INSTALLER_ASSET,
+    LICENSE_ASSET,
+  ].sort(),
 );
 
 export const ASSET_NAMES = Object.freeze(
@@ -1481,6 +1490,7 @@ export const ARCHIVE_LIMITS = Object.freeze({
 export const ASSET_SIZE_LIMITS = Object.freeze({
   [CHECKSUMS_ASSET]: 64 * 1024,
   [INSTALLER_ASSET]: 4 * 1024 * 1024,
+  [LICENSE_ASSET]: 64 * 1024,
   [ARCHIVE_ASSETS.cli]: ARCHIVE_LIMITS.compressedBytes,
   [ARCHIVE_ASSETS.skills]: ARCHIVE_LIMITS.compressedBytes,
 });
@@ -1495,6 +1505,9 @@ export const DISTRIBUTION_CONTRACT = Object.freeze({
   archiveAssets: ARCHIVE_ASSETS,
   archiveRoots: ARCHIVE_ROOTS,
   installerAsset: INSTALLER_ASSET,
+  licenseAsset: LICENSE_ASSET,
+  licenseIdentifier: LICENSE_IDENTIFIER,
+  licenseSha256: LICENSE_SHA256,
   checksumsAsset: CHECKSUMS_ASSET,
   checksumTargets: CHECKSUM_TARGETS,
   assetNames: ASSET_NAMES,
@@ -1524,6 +1537,8 @@ import {
   ARCHIVE_SCHEMA_VERSION,
   ARCHIVE_LIMITS as LIMITS,
   ARCHIVE_ROOTS,
+  LICENSE_ASSET,
+  LICENSE_SHA256,
   SKILL_NAMES,
   STABLE_VERSION_PATTERN,
 } from "./distribution-contract.mjs";
@@ -2050,6 +2065,15 @@ function validateManifestEntry(entry, previousPath) {
 }
 
 function validateProductPath(product, entry) {
+  if (entry.path === LICENSE_ASSET) {
+    if (
+      entry.type !== "file" ||
+      entry.mode !== 0o644 ||
+      entry.sha256 !== LICENSE_SHA256
+    )
+      fail(`${LICENSE_ASSET} does not match the Apache License 2.0 text`);
+    return;
+  }
   if (product === "skills") {
     const allowed = new Map(
       SKILL_NAMES.flatMap((name) => [
@@ -2187,6 +2211,8 @@ export function validateParsedArchive(entries, product) {
     validateProductPath(product, entry);
     previousPath = entry.path;
   }
+  if (!manifest.entries.some((entry) => entry.path === LICENSE_ASSET))
+    fail(`${LICENSE_ASSET} is missing from the ${product} archive`);
   const actualPayload = entries
     .filter(
       (entry) => entry.path !== root && entry.path !== `${root}/manifest.json`,
@@ -2211,14 +2237,20 @@ export function validateParsedArchive(entries, product) {
       actual === undefined ||
       actual.type !== expected.type ||
       actual.mode !== expected.mode
-    )
+    ) {
+      if (expected.path === LICENSE_ASSET)
+        fail(`${LICENSE_ASSET} does not match the Apache License 2.0 text`);
       fail(`manifest mismatch: ${expected.path}`);
+    }
     if (expected.type === "file") {
       const digest =
         actual.sha256 ??
         createHash("sha256").update(actual.content).digest("hex");
-      if (actual.size !== expected.size || digest !== expected.sha256)
+      if (actual.size !== expected.size || digest !== expected.sha256) {
+        if (expected.path === LICENSE_ASSET)
+          fail(`${LICENSE_ASSET} does not match the Apache License 2.0 text`);
         fail(`file identity mismatch: ${expected.path}`);
+      }
       const magic =
         actual.magic ?? actual.content.subarray(0, 4).toString("hex");
       if (

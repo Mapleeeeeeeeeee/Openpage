@@ -105,6 +105,7 @@ async function writeArchive(rootParent, rootName, destination) {
 
 async function writeReleaseChecksums(release) {
   const checksums = [
+    [sha256(await readFile(path.join(release, "LICENSE"))), "LICENSE"],
     [sha256(await readFile(installer)), "install-page.sh"],
     [
       sha256(await readFile(path.join(release, "openpage-page-cli.tar.gz"))),
@@ -159,6 +160,7 @@ async function buildReleaseAssets(root, version, options = {}) {
   await chmod(manifestFile, 0o644);
   await chmod(path.join(packageRoot, "dist"), 0o755);
   await chmod(packageRoot, 0o755);
+  await cp(path.join(repositoryRoot, "LICENSE"), path.join(cliRoot, "LICENSE"));
   const cliManifest = await createArchiveManifest({
     rootDirectory: cliRoot,
     product: "cli",
@@ -179,6 +181,10 @@ async function buildReleaseAssets(root, version, options = {}) {
       { mode: 0o644 },
     );
   }
+  await cp(
+    path.join(repositoryRoot, "LICENSE"),
+    path.join(skillsRoot, "LICENSE"),
+  );
   const skillsManifest = await createArchiveManifest({
     rootDirectory: skillsRoot,
     product: "skills",
@@ -192,6 +198,7 @@ async function buildReleaseAssets(root, version, options = {}) {
 
   const cliArchive = path.join(release, "openpage-page-cli.tar.gz");
   const skillsArchive = path.join(release, "openpage-skills.tar.gz");
+  await cp(path.join(repositoryRoot, "LICENSE"), path.join(release, "LICENSE"));
   await writeArchive(path.dirname(cliRoot), "openpage-page-cli", cliArchive);
   await writeArchive(
     path.dirname(skillsRoot),
@@ -901,6 +908,10 @@ test("client journey installs, survives a corrupt upgrade, upgrades with Skills,
   assert.equal(
     await readlink(launcher),
     "../share/openpage/current/package/dist/main.js",
+  );
+  assert.deepEqual(
+    await readFile(path.join(prefix, "share", "openpage", "current", "LICENSE")),
+    await readFile(path.join(repositoryRoot, "LICENSE")),
   );
 
   const blockFile = path.join(root, "installed-version-blocked");

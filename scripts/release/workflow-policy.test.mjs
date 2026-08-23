@@ -422,6 +422,11 @@ export function assertCiPolicy(source) {
     /release:verify --assets release-assets > release-metadata\/distribution\.json/,
   );
   assert.match(packageJob, /\.distribution\.assetNames\[\]/);
+  assert.doesNotMatch(
+    packageJob,
+    /assetNames[^\n]*length|length[^\n]*assetNames/u,
+    "CI must not duplicate the verifier's fixed asset count",
+  );
   assert.match(packageJob, /done < release-metadata\/release-assets\.txt/);
   for (const asset of ASSET_NAMES)
     assert.doesNotMatch(
@@ -902,6 +907,21 @@ test("CI policy rejects packaging a clean checkout before building it", async ()
           "      - name: Run the relocated packaged CLI\n",
           "      - run: pnpm build\n      - name: Run the relocated packaged CLI\n",
         ),
+    ),
+  );
+});
+
+test("CI policy rejects a duplicated hardcoded release asset count", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/ci.yml"),
+    "utf8",
+  );
+  assert.throws(() =>
+    assertCiPolicy(
+      source.replace(
+        "jq -er '.ok == true'",
+        "jq -er '.ok == true and (.distribution.assetNames | length == 5)'",
+      ),
     ),
   );
 });

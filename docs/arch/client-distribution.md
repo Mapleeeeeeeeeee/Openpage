@@ -20,7 +20,7 @@ Installer 不直接讀寫 env-paths 產生的 config 路徑。設定 API URL 時
 ```mermaid
 flowchart LR
     Tag["vX.Y.Z tag"] --> Verify["唯讀 verify-and-package job"]
-    Verify --> Assets["固定四個 Release assets"]
+    Verify --> Assets["固定五個 Release assets"]
     Assets --> OS["macOS / Linux black-box smoke"]
     OS --> Publish["contents: write publish job"]
     Publish --> Release["GitHub Release"]
@@ -41,10 +41,11 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `.github/workflows/ci.yml`                             | 對 pull request 與 `main` 執行 frozen install、build、typecheck、test、coverage、acceptance、release dry-run 與文件檢查；全 workflow 僅 `contents: read`。 |
 | `.github/workflows/release.yml`                        | 對 `v*` tag 執行版本 gate、打包、跨 OS 安裝 smoke，最後由獨立 job 建立 GitHub Release。                                                                    |
+| `LICENSE`                                              | Apache License 2.0官方全文；repository、archives、Release asset、CLI安裝目錄與Server image共用相同bytes。                                                  |
 | `install-page.sh`                                      | 產生後提交的 POSIX installer；支援互動、非互動、安裝、升級與解除安裝。                                                                                     |
 | `scripts/release/archive-policy.mjs`                   | 解析 tar header、PAX metadata、manifest 與解壓後 tree；驗證 path、entry type、mode、hash 與 symlink。                                                      |
 | `scripts/release/archive-manifest.mjs`                 | 從 staging tree 產生排序固定、含每個 entry identity 的 manifest。                                                                                          |
-| `scripts/release/distribution-contract.mjs`            | 集中owner identity、asset/Skill名稱、版本與asset grammar、archive schema與size limits，供packager、verifier、installer renderer與workflow helper共用。     |
+| `scripts/release/distribution-contract.mjs`            | 集中Apache-2.0 SPDX identifier、LICENSE digest，以及既有owner、asset、version、schema與limit contract。                                                    |
 | `scripts/release/build-assets.mjs`                     | 驗證版本、執行 workspace deploy、移除非 runtime metadata、建立 deterministic CLI／Skills archives 與 checksums。                                           |
 | `scripts/release/render-installer.mjs`                 | 將 installer template 與 canonical archive validator 組合成 `install-page.sh`；`--check` 防止生成檔漂移。                                                  |
 | `scripts/release/install-page.template.sh`             | Installer shell flow；archive validator 由 renderer 注入，不手動複製兩份政策。                                                                             |
@@ -75,9 +76,9 @@ GitHub Release 是下載來源；`checksums.txt` 是資產完整性來源；arch
 | `.gitignore`   | 忽略本機 release staging／output，不忽略 tracked installer。                                                   |
 | `README.md`    | 加入下載後檢閱再安裝、`curl \| sh`、non-interactive 與 Server 分離部署的入口。                                 |
 
-## `vX.Y.Z` 與七份 package manifest 必須完全一致
+## `vX.Y.Z`、Apache-2.0 與七份 package manifest 必須完全一致
 
-Root `package.json` 是 canonical version。`scripts/release/verify-versions.mjs` 使用嚴格的 stable SemVer `X.Y.Z`，不接受 leading zero、pre-release、build metadata、range 或前後空白。以下七份 manifest 必須宣告相同版本：
+Root `package.json` 是 canonical version。`scripts/release/verify-versions.mjs` 使用嚴格的 stable SemVer `X.Y.Z`，不接受 leading zero、pre-release、build metadata、range 或前後空白。以下七份 manifest 必須宣告相同版本與 `license: "Apache-2.0"`：
 
 - `package.json`
 - `apps/cli/package.json`
@@ -91,23 +92,25 @@ Tag 必須逐字等於 `v${rootVersion}`。CLI 的 `page --version`、CLI archiv
 
 Installer 的 `--version` 接受 `latest`、`X.Y.Z` 或 `vX.Y.Z`，後兩者正規化成 `vX.Y.Z`。其他字元一律拒絕，不將輸入直接拼進 shell command。`latest` 透過 GitHub Releases API 取得最新非 draft、非 prerelease release 的 `tag_name`，再套用同一個 tag validator。
 
-## 每個 Release 固定只有四個上傳資產
+## 每個 Release 固定只有五個上傳資產
 
-GitHub 自動產生的 source archives 不算 uploaded assets。Publish job 只接受以下四個名稱，不能多也不能少：
+GitHub 自動產生的 source archives 不算 uploaded assets。Publish job 只接受以下五個名稱，不能多也不能少：
 
 ```text
 openpage-page-cli.tar.gz
 openpage-skills.tar.gz
 install-page.sh
+LICENSE
 checksums.txt
 ```
 
-`checksums.txt` 固定以檔名排序，使用兩個空白分隔 lowercase SHA-256 與檔名，且恰好包含前三個資產。Installer 先下載整份 checksums，拒絕重複、未知、缺少或格式不符的 row，再以 Node.js `crypto` 驗證實際 bytes。執行中的 installer 無法自我驗證；README 的安全路徑是先下載 `install-page.sh` 與 `checksums.txt`、核對後再執行。Installer 仍會驗證其後下載的兩個 archives。
+`checksums.txt` 固定以檔名排序，使用兩個空白分隔 lowercase SHA-256 與檔名，且恰好包含其他四個資產。Installer 先下載整份 checksums，拒絕重複、未知、缺少或格式不符的 row，再以 Node.js `crypto` 驗證實際 bytes。執行中的 installer 無法自我驗證；README 的安全路徑是先下載 `install-page.sh` 與 `checksums.txt`、核對後再執行。Installer 只下載 CLI archive及使用者選擇的 Skills archive；兩份 archive 內都包含相同的 Apache-2.0 `LICENSE`。
 
 所有 archive 在 Ubuntu release runner 以排序固定、`uid=0`、`gid=0`、空 owner、固定 mode 與 `mtime=SOURCE_DATE_EPOCH` 建立。同一 commit 連續打包兩次必須得到相同 SHA-256。CLI archive 的唯一 root 是：
 
 ```text
 openpage-page-cli/
+  LICENSE
   manifest.json
   package/
     package.json
@@ -115,12 +118,13 @@ openpage-page-cli/
     node_modules/**
 ```
 
-Workspace deploy 產生的 `pnpm-lock.yaml`、`pnpm-workspace.yaml`、`.modules.yaml`、`.package-map.json` 與 workspace state 不屬於 runtime allowlist，驗證 CLI 可執行後才從 staging tree 移除。`manifest.json` 使用 schema version 1，記錄 product、version，以及每個其他 entry 的相對 path、type、mode；regular file 另記 size 與 SHA-256，symlink 另記原始 relative target。Entry 以 bytewise path 排序，不能重複。
+Workspace deploy 產生的 `pnpm-lock.yaml`、`pnpm-workspace.yaml`、`.modules.yaml`、`.package-map.json` 與 workspace state 不屬於 runtime allowlist，驗證 CLI 可執行後才從 staging tree 移除。Runtime dependencies隨附的license與NOTICE檔不在移除清單。`manifest.json` 使用 schema version 1，記錄 product、version，以及每個其他 entry 的相對 path、type、mode；regular file 另記 size 與 SHA-256，symlink 另記原始 relative target。Entry 以 bytewise path 排序，不能重複。
 
 Skills archive 的唯一 root 是：
 
 ```text
 openpage-skills/
+  LICENSE
   manifest.json
   openpage-publish/SKILL.md
   openpage-admin/SKILL.md
@@ -251,12 +255,12 @@ CI使用三個可平行的jobs；branch protection要求三者全部成功：
 
 Trigger 只接受 `push.tags: ["v*"]`。Workflow-level仍是 `contents: read`：
 
-1. `verify-and-package` 在 Ubuntu x64 重新跑一般 CI全部 gates，驗證 tag後打包兩次並比較 SHA-256，輸出固定四個 assets作為 workflow artifact。
+1. `verify-and-package` 在 Ubuntu x64 重新跑一般 CI全部 gates，驗證 tag後打包兩次並比較 SHA-256，輸出固定五個 assets作為 workflow artifact。
 2. `install-smoke` matrix 下載同一個 unpublished workflow artifact，在 `ubuntu-latest` 與 `macos-14` 使用 Node.js 24 執行 candidate `install-page.sh` 的 non-interactive install、upgrade、Skills與uninstall black-box journey。Gate 另掃描 bundle沒有 native binaries；這使同一份受測 JavaScript asset可用於 x64與arm64，不假裝 GitHub hosted runner 已覆蓋所有 CPU架構。
 3. `upgrade-smoke` 依版本歷史選擇tracked bootstrap或前一個stable Release，驗證相同prefix從舊版升級到exact candidate。
 4. `publish` 需要前三個 jobs成功，environment 可選擇綁定 maintainer approval；此 job才設定 `contents: write`。它不 checkout、不執行 asset中的 installer或 JavaScript，只下載已驗證 workflow artifact與metadata，以固定 shell／`gh` 命令核對 tag、asset allowlist與 checksums。
 
-Publish job 若同 tag 已存在任何 release，直接失敗，不更新、不 clobber。它先建立新的 draft、逐一 upload 固定 assets、重新列出 asset names與 sizes；全部符合才 publish。Upload／驗證失敗時只刪除本次記錄 ID 的 draft，既有 release不受影響。Workflow取消與 timeout 的 cleanup step也執行相同 ID-scoped刪除。第一個公開 Release 前仍需 repository owner 決定 LICENSE；workflow 不自行推測授權。
+Publish job 若同 tag 已存在任何 release，直接失敗，不更新、不 clobber。它先建立新的 draft、逐一 upload 固定 assets、重新列出 asset names與 sizes；全部符合才 publish。Upload／驗證失敗時只刪除本次記錄 ID 的 draft，既有 release不受影響。Workflow取消與 timeout 的 cleanup step也執行相同 ID-scoped刪除。`LICENSE` 必須與repository root、兩份archives及七份package manifests的Apache-2.0宣告一致。
 
 ### Unpublished smoke 執行的 installer 與發布資產逐 byte 相同
 
@@ -274,7 +278,7 @@ Workflow在 mapping前記錄 candidate installer SHA-256，執行 `sh <workflow-
 
 | Contract        | Cases that must fail if the contract regresses                                                                                                                           |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Version         | 七份 manifest不一致、tag缺 `v`、leading zero、pre-release、bundle manifest與`page --version`不同。                                                                       |
+| Version/license | 七份 manifest版本或Apache-2.0宣告不一致、tag缺 `v`、leading zero、pre-release、bundle manifest與`page --version`不同。                                                   |
 | Checksums       | uppercase／長度錯誤hash、單空白、duplicate、missing、unknown filename、下載後byte改變。                                                                                  |
 | Tar policy      | `../`、absolute path、PAX path覆寫、duplicate、hard link、device、escaping／cyclic symlink、manifest遺漏／多列、hash／mode／size不符、壓縮上限。                         |
 | Installer mode  | stdin/stdout TTY四種組合、forced modes、`--yes`、API URL省略、Skills省略、互斥或重複 flags。                                                                             |
@@ -290,19 +294,19 @@ Workflow在 mapping前記錄 candidate installer SHA-256，執行 `sh <workflow-
 - Journey 2：以隔離 PATH 只提供 `sh`、Node.js 24、`curl`、`tar`及必要 OS utilities；不提供 git/npm/pnpm。Piped installer 不讀 stdin，預設只安裝 CLI。
 - Journey 3：先安裝 N，再對 N+1 分別注入 download、checksum、tar、manifest、smoke、rename失敗；每次都執行舊 `page --version`並確認 config未變。
 - Journey 4：在 Codex、Claude與 all 三種 target安裝兩個 Skills；foreign同名 directory時原內容逐 byte不變，已更新的平台依 journal復原。
-- Journey 5：從 workspace deploy到四個 assets完整執行，將 CLI archive搬到另一個 absolute directory後執行 `page --version`／`--help`，證明沒有 workspace path runtime dependency。
+- Journey 5：從 workspace deploy到五個 assets完整執行，確認Release與兩份archive的`LICENSE`，再將 CLI archive搬到另一個 absolute directory後執行 `page --version`／`--help`，證明沒有 workspace path runtime dependency。
 - Uninstall：預設保留 config與未選 Skills；`--purge-config`才讓`page config get`回到非 user source；foreign path與額外 user file不刪除。
 - Crash recovery：在 first install、upgrade、uninstall的每個 journal phase 強制終止 process；下次執行依 commit phase rollback或roll forward，並逐 byte驗證 `install-state.json`，不留下指向不存在 version的 `current`。
 
-一般 CI 的 upgrade測試由 `fixtures/bootstrap-v0.0.0` source產生完整四資產組合。Fixture含最小但可執行的 `page` stub、schema-v1 bundle manifest、installer ownership markers與固定 expected checksums；stub只實作 distribution journey需要的 `--version`、`--help`與 config commands。Fixture builder與candidate builder共用公開 archive schema，但 fixture expected paths、version `0.0.0`與hash由測試逐項手算驗證，不提交不透明的舊 binary archive。Exact candidate installer先透過 HTTPS harness安裝 fixture `0.0.0`，再安裝 candidate，讓每次 PR都會測到舊 state、symlink與marker的upgrade因果鏈。
+一般 CI 的 upgrade測試由 `fixtures/bootstrap-v0.0.0` source產生完整五資產組合。Fixture含最小但可執行的 `page` stub、schema-v1 bundle manifest、installer ownership markers與固定 expected checksums；stub只實作 distribution journey需要的 `--version`、`--help`與 config commands。Fixture builder與candidate builder共用公開 archive schema，但 fixture expected paths、version `0.0.0`與hash由測試逐項手算驗證，不提交不透明的舊 binary archive。Exact candidate installer先透過 HTTPS harness安裝 fixture `0.0.0`，再安裝 candidate，讓每次 PR都會測到舊 state、symlink與marker的upgrade因果鏈。
 
-Tag workflow另依 GitHub Release API列出 stable releases，排除 draft、prerelease與candidate tag，再以 SemVer選出最高且低於candidate的版本。若找到前一版，workflow下載前一版固定四資產、用其 `checksums.txt` 驗證後，先執行前一版的真實 `install-page.sh` 建立舊狀態，再執行逐 byte相同的candidate installer升級；前一版缺資產、checksum或安裝失敗都讓 release gate失敗，不能退回synthetic fixture。
+Tag workflow另依 GitHub Release API列出 stable releases，排除 draft、prerelease與candidate tag，再以 SemVer選出最高且低於candidate的版本。若找到前一版，workflow下載前一版固定五資產、用其 `checksums.txt` 驗證後，先執行前一版的真實 `install-page.sh` 建立舊狀態，再執行逐 byte相同的candidate installer升級；前一版缺資產、checksum或安裝失敗都讓 release gate失敗，不能退回synthetic fixture。
 
 若 repository沒有任何更早的 stable Release，這就是第一個 Release。Tag workflow明確記錄 `upgradeSource: bootstrap-v0.0.0`，執行同一個tracked synthetic fixture journey，並跳過「真實前一版」案例；它不能把candidate自身安裝兩次當成upgrade。第二個及之後的 Release 必須使用真實前一版，synthetic fixture只保留給一般 CI regression與首版bootstrap。
 
 ### Release black-box acceptance 從使用者入口驗證
 
-Release workflow matrix 與 QA 都只取得 design document、四個 candidate assets及一台乾淨環境，不讀 implementation。最低驗收為：
+Release workflow matrix 與 QA 都只取得 design document、五個 candidate assets及一台乾淨環境，不讀 implementation。最低驗收為：
 
 1. 在 macOS與Linux以 non-interactive mode 安裝到含空白的 absolute prefix。
 2. 確認 `page --version` 等於 tag，並在 PATH沒有 git/npm/pnpm時執行 `page --help`。
@@ -324,4 +328,4 @@ ARM64 acceptance 不能只靠「JavaScript應可攜」推論。第一個公開 R
 5. **Tag release**：新增 read-only package、cross-OS smoke及最小 write publish jobs；在 repository rules要求 CI成功後才允許 tag。Commit：`ci: publish verified client releases`。
 6. **使用者文件**：加入安裝、升級、解除安裝、checksum與Server分離部署說明。Commit：`docs: document client installation`。
 
-第一個 tag 必須在上述 commits 全部合併、branch protection生效、LICENSE決定且 arm64 QA完成後才建立。這個功能不代替 Server containerization；Docker部署應另有 Server image、persistent volume、healthcheck與部署文件的架構與驗收。
+第一個 tag 必須在上述 commits 全部合併、branch protection生效且 arm64 QA完成後才建立。這個功能不代替 Server containerization；Docker部署應另有 Server image、persistent volume、healthcheck與部署文件的架構與驗收。

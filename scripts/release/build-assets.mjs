@@ -38,6 +38,9 @@ import {
   CHECKSUMS_ASSET,
   CHECKSUM_TARGETS,
   INSTALLER_ASSET,
+  LICENSE_ASSET,
+  LICENSE_IDENTIFIER,
+  LICENSE_SHA256,
   SKILL_NAMES,
 } from "./distribution-contract.mjs";
 import { verifyVersions } from "./verify-versions.mjs";
@@ -306,12 +309,21 @@ async function buildCli({
     { cwd: workspaceDirectory, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 },
   );
   await canonicalizeInjectedWorkspacePackages(packageDirectory);
+  await cp(
+    path.join(workspaceDirectory, LICENSE_ASSET),
+    path.join(root, LICENSE_ASSET),
+    {
+      force: false,
+      errorOnExist: true,
+    },
+  );
   await normalizeTree(packageDirectory, new Set(["dist/main.js"]));
   const packageJson = JSON.parse(
     await readFile(path.join(packageDirectory, "package.json"), "utf8"),
   );
   if (
     packageJson.version !== version ||
+    packageJson.license !== LICENSE_IDENTIFIER ||
     packageJson.bin?.page !== "./dist/main.js"
   )
     throw new Error("Deployed CLI package identity is invalid");
@@ -351,6 +363,14 @@ async function buildSkills({
       { recursive: true, dereference: false, errorOnExist: true },
     );
   }
+  await cp(
+    path.join(workspaceDirectory, LICENSE_ASSET),
+    path.join(root, LICENSE_ASSET),
+    {
+      force: false,
+      errorOnExist: true,
+    },
+  );
   await normalizeTree(root, new Set());
   await addManifest(root, "skills", version);
   const outputPath = path.join(outputDirectory, ARCHIVE_ASSETS.skills);
@@ -402,6 +422,15 @@ export async function buildReleaseAssets({
       errorOnExist: true,
     });
     await chmod(path.join(outputDirectory, INSTALLER_ASSET), 0o755);
+    const licenseSource = path.join(workspaceDirectory, LICENSE_ASSET);
+    if ((await sha256(licenseSource)) !== LICENSE_SHA256)
+      throw new Error(
+        `${LICENSE_ASSET} does not match the Apache License 2.0 text`,
+      );
+    await cp(licenseSource, path.join(outputDirectory, LICENSE_ASSET), {
+      force: false,
+      errorOnExist: true,
+    });
     const rows = [];
     for (const name of CHECKSUM_TARGETS)
       rows.push(`${await sha256(path.join(outputDirectory, name))}  ${name}`);

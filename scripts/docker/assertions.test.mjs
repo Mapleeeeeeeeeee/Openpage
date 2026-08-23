@@ -4,8 +4,19 @@ import test from "node:test";
 import {
   assertExactDeploymentHistory,
   assertSanitizedFatalRecords,
+  assertRuntimeLicenseDigest,
   stoppedContainerLoopbackOrigins,
 } from "./assertions.mjs";
+
+test("runtime image license gate rejects a missing or modified license", () => {
+  assert.doesNotThrow(() =>
+    assertRuntimeLicenseDigest(
+      "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    ),
+  );
+  for (const digest of [undefined, "0".repeat(64)])
+    assert.throws(() => assertRuntimeLicenseDigest(digest), /Apache License/u);
+});
 
 const VERSION_ONE_ID = "11111111-1111-4111-8111-111111111111";
 const VERSION_TWO_ID = "22222222-2222-4222-8222-222222222222";

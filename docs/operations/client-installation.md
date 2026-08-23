@@ -10,6 +10,7 @@
 - 已部署 Server 的 Management API URL
 
 Release bundle 已包含 production JavaScript dependencies。安裝時不需要 git、npm、pnpm 或 `sudo`。
+安裝後的 `$PREFIX/share/openpage/current/LICENSE` 是 Apache License 2.0 完整條款。
 
 ## 先下載並核對 installer 再執行
 

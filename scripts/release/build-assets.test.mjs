@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,7 +10,12 @@ import { fileURLToPath } from "node:url";
 import { buildReleaseAssets } from "./build-assets.mjs";
 import { smokeCandidateCli } from "./candidate-cli-smoke.mjs";
 import { readAndValidateArchive } from "./archive-policy.mjs";
-import { ARCHIVE_ASSETS } from "./distribution-contract.mjs";
+import {
+  ARCHIVE_ASSETS,
+  ASSET_NAMES,
+  LICENSE_ASSET,
+  LICENSE_SHA256,
+} from "./distribution-contract.mjs";
 
 const execFileAsync = promisify(execFile);
 const sourceWorkspace = fileURLToPath(new URL("../../", import.meta.url));
@@ -67,10 +72,26 @@ test("a clean checkout build packages and runs the relocated CLI without path-de
         workspaceDirectory: workspace,
         outputDirectory: output,
       });
+      assert.deepEqual((await readdir(output)).sort(), ASSET_NAMES);
+      assert.equal(
+        await digest(path.join(output, LICENSE_ASSET)),
+        LICENSE_SHA256,
+      );
       await smokeCandidateCli(output);
       const archivePath = path.join(output, ARCHIVE_ASSETS.cli);
       hashes.push(await digest(archivePath));
       const validated = await readAndValidateArchive(archivePath, "cli");
+      const skills = await readAndValidateArchive(
+        path.join(output, ARCHIVE_ASSETS.skills),
+        "skills",
+      );
+      for (const archive of [validated, skills]) {
+        assert.equal(
+          archive.manifest.entries.find((entry) => entry.path === LICENSE_ASSET)
+            ?.sha256,
+          LICENSE_SHA256,
+        );
+      }
       entryIdentities.push(
         validated.manifest.entries.map((entry) => ({
           path: entry.path,

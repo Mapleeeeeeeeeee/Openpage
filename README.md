@@ -44,6 +44,10 @@ docker compose --env-file .env.docker up --build --detach --wait
 
 Management API 沒有內建登入機制。Management 與 Artifact 必須使用不同 hostname，並透過 private network、VPN、IP allowlist 或 reverse proxy authentication 保護 Management。完整的 reverse proxy、持久化、備份與升級步驟請見 [Server Docker 部署手冊](docs/operations/server-docker-deployment.md)。
 
+## License
+
+Openpage 使用 [Apache License 2.0](LICENSE)。CLI、Agent Skills、GitHub Release 與 Server image 都包含同一份授權條款。
+
 ## 本機啟動
 
 需求：Node.js 24、pnpm 11。

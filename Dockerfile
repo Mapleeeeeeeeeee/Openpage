@@ -27,6 +27,7 @@ RUN pnpm install --frozen-lockfile
 COPY apps ./apps
 COPY packages ./packages
 COPY migrations ./migrations
+COPY LICENSE /runtime/LICENSE
 COPY tsconfig.base.json tsconfig.scripts.json ./
 
 RUN pnpm --filter @static-html-publishing/server... \

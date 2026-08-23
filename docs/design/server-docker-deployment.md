@@ -22,6 +22,7 @@ Openpage Server 已有 production entrypoint、health check、graceful shutdown�
 
 - 使用Node.js 24 Debian slim的multi-stage build；builder與runtime採相容OS/libc/arch，避免`better-sqlite3` native binary漂移。
 - Runtime image只含server production dependencies、built server、built web與migrations，不含source、dev dependencies、pnpm store或build cache。
+- Runtime image在`/opt/openpage/LICENSE`包含Apache License 2.0完整條款。
 - Container以non-root user執行，`/data`是唯一持久化邊界；資料庫、WAL、artifacts、tmp、trash與mutation lock都位於同一filesystem。
 - Management、Artifact與Metrics在container內分別監聽固定port；Management與Artifact public URLs必須使用不同hostname。
 - 新增`METRICS_HOST`，預設`127.0.0.1`維持非container部署的安全行為。Compose明確設`0.0.0.0`，但預設只publish到host loopback。

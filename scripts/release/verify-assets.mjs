@@ -20,6 +20,9 @@ import {
   CHECKSUMS_ASSET,
   CHECKSUM_TARGETS,
   INSTALLER_ASSET,
+  LICENSE_ASSET,
+  LICENSE_IDENTIFIER,
+  LICENSE_SHA256,
   DISTRIBUTION_CONTRACT,
   ASSET_SIZE_LIMITS,
   SAFE_ASSET_NAME_PATTERN,
@@ -102,6 +105,13 @@ export async function verifyReleaseAssets({
     const actual = await sha256File(boundedAssets.get(name).filePath);
     if (actual !== expected) throw new Error(`Checksum mismatch for ${name}`);
   }
+  if (
+    (await sha256File(boundedAssets.get(LICENSE_ASSET).filePath)) !==
+    LICENSE_SHA256
+  )
+    throw new Error(
+      `${LICENSE_ASSET} does not match the Apache License 2.0 text`,
+    );
   const installer = path.join(assetsDirectory, INSTALLER_ASSET);
   const installerStats = boundedAssets.get(INSTALLER_ASSET).metadata;
   if (!installerStats.isFile() || (installerStats.mode & 0o777) !== 0o755)
@@ -139,6 +149,7 @@ export async function verifyReleaseAssets({
     );
     if (
       packageJson.version !== version ||
+      packageJson.license !== LICENSE_IDENTIFIER ||
       packageJson.bin?.page !== "./dist/main.js"
     )
       throw new Error("Extracted CLI package identity mismatch");

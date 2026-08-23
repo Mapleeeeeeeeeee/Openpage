@@ -34,6 +34,7 @@ test("Dockerfile builds with the project-pinned pnpm and a minimal Node 24 non-r
   assert.match(source, /^FROM node:24-bookworm-slim AS runtime$/mu);
   assert.match(source, /pnpm install --frozen-lockfile/u);
   assert.match(source, /deploy --prod \/runtime\/apps\/server/u);
+  assert.match(source, /^COPY LICENSE \/runtime\/LICENSE$/mu);
   assert.match(source, /^USER node$/mu);
   assert.match(source, /^VOLUME \["\/data"\]$/mu);
   assert.match(source, /^CMD \["node", "apps\/server\/dist\/main\.js"\]$/mu);

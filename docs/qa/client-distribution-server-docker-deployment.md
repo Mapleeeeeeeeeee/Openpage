@@ -6,6 +6,8 @@ Client installer 的互動與非互動安裝、Skills、升級、失敗回復及
 
 Server hostname identity 與 installer invalid API URL 的問題已在 2026-08-21 通過回歸。Hosted run [`32507341857`](https://github.com/Mapleeeeeeeeeee/Openpage/actions/runs/32507341857) 也已在 head `27e3d9f56e0cc26a942a10e20023cf50a4c37d33` 通過 package、Docker 與 quality jobs。
 
+Repository owner 後續選定 Apache License 2.0；這項決定不改變下方既有 QA 證據。
+
 ## Pre-Test Model
 
 - Roles/Permissions：Client 使用者、Codex/Claude Code Skills 使用者、Release 維護者、Docker Server 管理者、受信任 Management client、Artifact 訪客、Metrics 維運者。
