@@ -296,7 +296,7 @@ interface SiteRepository {
 
 既有 methods 的調整：
 
-- `createWithInitialDeployment` 在建立 Site/deployment 的同一 transaction insert retention row。一般 Site 使用 default finite policy；System Site 使用 forever。
+- `createWithInitialDeployment` 在建立 Site/deployment 的同一 transaction insert retention row。一般 Site 使用設定的 default policy（未設定時為 forever）；System Site 使用 forever。
 - `addAndActivateDeployment` 與 `activateDeployment` 只更新 Active Site，並在同一 transaction 更新 `updated_at`、`last_activity_at` 與下一個 `expires_at`。它們回 `ActiveMutationResult`，讓 service 區分 missing 與 expired。
 - `delete` 回傳 missing/system/deleted 的 discriminated result；Expired 一般 Site 仍可刪除。
 - 所有 list/detail query inner join retention row，response 不接受 optional retention。

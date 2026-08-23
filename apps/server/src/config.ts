@@ -12,6 +12,7 @@ import { z } from "zod";
 import { DEFAULT_UPLOAD_POLICY } from "./storage/upload-policy.js";
 
 export const DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS = 60;
+const FOREVER_RETENTION_DAYS_SENTINEL = -1;
 export const CONFIG_VALIDATION_ISSUE_IDS = {
   PUBLIC_HOST_CONFLICT: "public_host_conflict",
   METRICS_HOST_INVALID: "metrics_host_invalid",
@@ -36,22 +37,24 @@ const positiveInteger = (
 
 const defaultSiteRetentionPolicy = z
   .preprocess(
-    (value) => value ?? -1,
+    (value) => value ?? FOREVER_RETENTION_DAYS_SENTINEL,
     z.coerce
       .number()
       .int()
       .refine(
         (value) =>
-          value === -1 ||
+          value === FOREVER_RETENTION_DAYS_SENTINEL ||
           (value >= MIN_SITE_RETENTION_DAYS &&
             value <= MAX_SITE_RETENTION_DAYS),
         {
-          message: `Must be -1 or between ${MIN_SITE_RETENTION_DAYS} and ${MAX_SITE_RETENTION_DAYS}`,
+          message: `Must be ${FOREVER_RETENTION_DAYS_SENTINEL} or between ${MIN_SITE_RETENTION_DAYS} and ${MAX_SITE_RETENTION_DAYS}`,
         },
       ),
   )
   .transform((days): RetentionPolicy =>
-    days === -1 ? { mode: "forever" } : { mode: "finite", days },
+    days === FOREVER_RETENTION_DAYS_SENTINEL
+      ? { mode: "forever" }
+      : { mode: "finite", days },
   )
   .pipe(retentionPolicySchema);
 
