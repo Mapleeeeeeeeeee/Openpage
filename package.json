@@ -1,6 +1,7 @@
 {
   "name": "static-html-publishing",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,9 +15,15 @@
     "build": "pnpm -r --if-present build",
     "clean:data": "pnpm build && node --experimental-strip-types scripts/clean-data.ts",
     "coverage": "pnpm --filter @static-html-publishing/api-client build && pnpm --filter @static-html-publishing/artifact-policy coverage && pnpm --filter @static-html-publishing/server coverage && pnpm --filter @static-html-publishing/web test:coverage && pnpm --filter @static-html-publishing/cli coverage",
+    "ci": "pnpm build && pnpm typecheck && pnpm test && pnpm coverage && pnpm acceptance && pnpm docs:check && pnpm release:test",
     "demo:build": "node --experimental-strip-types scripts/build-demo-zip.ts",
     "demo:check": "node --experimental-strip-types scripts/build-demo-zip.ts --check",
     "demo:seed": "pnpm build && node --experimental-strip-types scripts/seed-demo.ts",
+    "docs:check": "prettier --check README.md docs/design/client-distribution.md docs/arch/client-distribution.md docs/operations/client-installation.md docs/design/server-docker-deployment.md docs/arch/server-docker-deployment.md docs/operations/server-docker-deployment.md",
+    "docker:build": "docker buildx build --load --platform linux/$(node -e \"const a=process.arch;if(a==='x64')process.stdout.write('amd64');else if(a==='arm64')process.stdout.write('arm64');else process.exit(1)\") -t openpage-server:local .",
+    "docker:check": "node --test scripts/docker/*.test.mjs",
+    "docker:platforms": "node scripts/docker/platforms.mjs",
+    "docker:smoke": "node scripts/docker/smoke.mjs",
     "dev": "pnpm --filter @static-html-publishing/artifact-policy build && pnpm --filter @static-html-publishing/contracts build && pnpm --filter @static-html-publishing/api-client build && pnpm --parallel --filter @static-html-publishing/server --filter @static-html-publishing/web dev",
     "pack:check": "pnpm --filter @static-html-publishing/cli build && node scripts/cli-pack-check.mjs",
     "preperf:quick": "pnpm build",
@@ -27,11 +34,17 @@
     "perf:full:verify": "exec node --experimental-strip-types scripts/performance/verify-full.ts",
     "perf:baseline:update": "node --experimental-strip-types scripts/performance/update-baseline.ts",
     "qa:retention": "pnpm build && node --experimental-strip-types scripts/retention-qa-harness.ts",
+    "release:candidate:smoke": "node scripts/release/candidate-cli-smoke.mjs",
+    "release:installer:test": "node --test scripts/release/installer-acceptance.mjs",
+    "release:package": "node scripts/release/build-assets.mjs",
+    "release:test": "node --test scripts/release/*.test.mjs scripts/release/installer-acceptance.mjs",
+    "release:verify": "node scripts/release/verify-assets.mjs",
+    "release:versions": "node scripts/release/verify-versions.mjs",
     "seed": "pnpm build && node --experimental-strip-types scripts/seed.ts",
     "start": "NODE_ENV=production node --env-file-if-exists=.env apps/server/dist/main.js",
     "typecheck": "pnpm --filter @static-html-publishing/server... build && pnpm --filter @static-html-publishing/api-client build && pnpm -r --if-present typecheck && tsc -p tsconfig.scripts.json",
-    "test": "pnpm api:check && pnpm pack:check && pnpm --filter @static-html-publishing/api-client build && pnpm -r --if-present test && pnpm test:scripts",
-    "test:scripts": "bash scripts/test/process-cleanup.test.sh && pnpm build && node --test scripts/test/api-generation.test.mjs scripts/test/cli-pack-check.test.mjs && node --experimental-strip-types --test scripts/test/retention-qa-control.test.ts scripts/test/performance-schema.test.ts scripts/test/performance-harness.test.ts scripts/test/performance-signal.test.ts scripts/test/performance-verify-full.test.ts && bash scripts/test/retention-qa-harness.test.sh"
+    "test": "pnpm api:check && pnpm pack:check && pnpm --filter @static-html-publishing/api-client build && pnpm -r --if-present test && pnpm test:scripts && pnpm docker:check",
+    "test:scripts": "bash scripts/test/process-cleanup.test.sh && pnpm build && node --test scripts/test/api-generation.test.mjs scripts/test/cli-pack-check.test.mjs scripts/test/pnpm-toolchain.test.mjs && node --experimental-strip-types --test scripts/test/retention-qa-control.test.ts scripts/test/performance-schema.test.ts scripts/test/performance-harness.test.ts scripts/test/performance-signal.test.ts scripts/test/performance-verify-full.test.ts && bash scripts/test/retention-qa-harness.test.sh"
   },
   "devDependencies": {
     "@static-html-publishing/contracts": "workspace:*",

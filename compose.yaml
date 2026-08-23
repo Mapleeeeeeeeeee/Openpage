@@ -1,0 +1,51 @@
+name: openpage
+
+services:
+  server:
+    image: ${OPENPAGE_IMAGE:-openpage-server:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    environment:
+      NODE_ENV: production
+      MANAGEMENT_HOST: 0.0.0.0
+      MANAGEMENT_PORT: 3000
+      MANAGEMENT_PUBLIC_URL: ${OPENPAGE_MANAGEMENT_PUBLIC_URL:-http://publisher.openpage.localhost}
+      ARTIFACT_HOST: 0.0.0.0
+      ARTIFACT_PORT: 3001
+      ARTIFACT_PUBLIC_BASE_URL: ${OPENPAGE_ARTIFACT_PUBLIC_BASE_URL:-http://pages.openpage.localhost}
+      APP_DATA_DIR: /data
+      METRICS_ENABLED: "true"
+      METRICS_HOST: 0.0.0.0
+      METRICS_PORT: 9464
+    ports:
+      - name: management
+        target: 3000
+        published: ${OPENPAGE_MANAGEMENT_PORT:-3000}
+        host_ip: ${OPENPAGE_MANAGEMENT_BIND:-127.0.0.1}
+        protocol: tcp
+      - name: artifact
+        target: 3001
+        published: ${OPENPAGE_ARTIFACT_PORT:-3001}
+        host_ip: ${OPENPAGE_ARTIFACT_BIND:-127.0.0.1}
+        protocol: tcp
+      - name: metrics
+        target: 9464
+        published: ${OPENPAGE_METRICS_PORT:-9464}
+        host_ip: ${OPENPAGE_METRICS_BIND:-127.0.0.1}
+        protocol: tcp
+    volumes:
+      - openpage-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+volumes:
+  openpage-data:

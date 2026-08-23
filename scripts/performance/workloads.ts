@@ -22,6 +22,7 @@ import {
   freshProcessPeakRssBytes,
   SampledRssHighWater,
   SingleFlightPoller,
+  type ProcessResourceSnapshot,
 } from "./resource-sampler.ts";
 
 export async function runProfileWorkloads(
@@ -600,7 +601,11 @@ async function measureWorkload<K extends WorkloadDefinition>(
   const wallDurationMs = performance.now() - started;
   const after = await harness.sample();
   await harness.resetStorageEpoch();
-  const external = await harness.sampleExternalResources();
+  const fdQuiescence = await waitForFileDescriptorQuiescence(
+    initialExternal.openFileDescriptors,
+    async () => await harness.sampleExternalResources(),
+  );
+  const external = fdQuiescence.after;
   if (external.rssBytes.available) peakRss.capture(external.rssBytes.value);
   peakRss.capture(after.rssBytes);
   const attributablePeakRss = freshProcessPeakRssBytes(
@@ -613,6 +618,7 @@ async function measureWorkload<K extends WorkloadDefinition>(
     (!peakFd.available || external.openFileDescriptors.value > peakFd.value)
   )
     peakFd = external.openFileDescriptors;
+  peakFd = maxNumberAvailability(peakFd, fdQuiescence.peak);
   const diskAfter = await harness.diskSnapshot();
   diskPeak = maxDiskSnapshot(diskPeak, diskAfter);
   diskPeak = withExactTemporaryPeak(
@@ -698,6 +704,58 @@ export function assertNoFdLeak(
       `File descriptor leak in ${workloadId}: ${before.value} -> ${after.value}`,
     );
   }
+}
+
+export async function waitForFileDescriptorQuiescence(
+  before: Availability<number>,
+  readResources: () => Promise<ProcessResourceSnapshot>,
+  options: {
+    timeoutMs?: number;
+    intervalMs?: number;
+    timer?: {
+      now(): number;
+      sleep(milliseconds: number): Promise<void>;
+    };
+  } = {},
+): Promise<{
+  after: ProcessResourceSnapshot;
+  peak: Availability<number>;
+  sampleCount: number;
+}> {
+  const timeoutMs = options.timeoutMs ?? 2_000;
+  const intervalMs = options.intervalMs ?? 25;
+  if (timeoutMs < 0 || intervalMs <= 0)
+    throw new Error("FD quiescence timing must be positive");
+  const timer = options.timer ?? {
+    now: () => performance.now(),
+    sleep: async (milliseconds: number) =>
+      await new Promise<void>((resolve) => setTimeout(resolve, milliseconds)),
+  };
+  let after = await readResources();
+  let peak = after.openFileDescriptors;
+  let sampleCount = 1;
+  if (!before.available) return { after, peak, sampleCount };
+  const deadline = timer.now() + timeoutMs;
+  let lastAvailable = after.openFileDescriptors.available
+    ? after.openFileDescriptors
+    : null;
+  while (lastAvailable === null || lastAvailable.value > before.value) {
+    if (timer.now() >= deadline) break;
+    await timer.sleep(intervalMs);
+    after = await readResources();
+    sampleCount += 1;
+    peak = maxNumberAvailability(peak, after.openFileDescriptors);
+    if (after.openFileDescriptors.available) {
+      lastAvailable = after.openFileDescriptors;
+      if (lastAvailable.value <= before.value)
+        return { after, peak, sampleCount };
+    }
+  }
+  if (lastAvailable === null)
+    throw new Error("FD quiescence measurement became unavailable");
+  if (!after.openFileDescriptors.available)
+    after = { ...after, openFileDescriptors: lastAvailable };
+  return { after, peak, sampleCount };
 }
 
 export function latencyStatistics(samples: readonly number[]): {

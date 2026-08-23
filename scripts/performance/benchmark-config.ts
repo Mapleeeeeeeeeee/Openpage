@@ -29,6 +29,7 @@ export function buildBenchmarkConfig(input: BenchmarkConfigInput): AppConfig {
     retentionSweepIntervalSeconds: 86_400,
     auditRetentionDays: 90,
     metricsEnabled: input.metricsEnabled,
+    metricsHost: "127.0.0.1",
     metricsPort: input.metricsPort,
     webDevelopmentServerUrl: "http://127.0.0.1:5173",
   } satisfies AppConfig;

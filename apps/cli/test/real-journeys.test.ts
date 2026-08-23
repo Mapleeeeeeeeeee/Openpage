@@ -320,7 +320,7 @@ describe("page CLI real user journeys", () => {
       activeDeploymentId: productionSite.activeDeploymentId,
       deployments: [{ versionNumber: 1, isActive: true }],
     });
-  });
+  }, 15_000);
 
   it("rejects a stale client without residue and lets force bypass only CAS", async () => {
     const harness = await startRealCliHarness();

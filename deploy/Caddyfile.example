@@ -1,0 +1,16 @@
+:8080 {
+	@management host {$OPENPAGE_MANAGEMENT_HOSTNAME}
+	handle @management {
+		basic_auth {
+			{$OPENPAGE_MANAGEMENT_USER} {$OPENPAGE_MANAGEMENT_PASSWORD_HASH}
+		}
+		reverse_proxy server:3000
+	}
+
+	@artifact host {$OPENPAGE_ARTIFACT_HOSTNAME}
+	handle @artifact {
+		reverse_proxy server:3001
+	}
+
+	respond "Not Found" 404
+}

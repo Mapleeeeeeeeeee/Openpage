@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { expectedCliPackFiles, verifyCliPack } from "../cli-pack-check.mjs";
 
+const licenseBytes = await readFile(new URL("../../LICENSE", import.meta.url));
+
 const validPack = () => ({
-  sourcePackage: { version: "9.8.7-fixture" },
+  sourcePackage: { version: "9.8.7-fixture", license: "Apache-2.0" },
   manifest: {
     name: "@static-html-publishing/cli",
     version: "9.8.7-fixture",
@@ -12,10 +15,12 @@ const validPack = () => ({
   },
   packedPackage: {
     version: "9.8.7-fixture",
+    license: "Apache-2.0",
     bin: { page: "./dist/main.js" },
   },
   mainSource: "#!/usr/bin/env node\nexport {};\n",
   mainMode: 0o100755,
+  licenseBytes,
 });
 
 test("CLI pack verifier accepts only the declared runtime package", () => {
@@ -51,6 +56,15 @@ test("CLI pack verifier rejects a missing page bin mapping", () => {
 test("CLI pack verifier rejects manifest version drift", () => {
   const pack = validPack();
   pack.manifest.version = "9.8.6-stale";
+  assert.throws(() => verifyCliPack(pack));
+});
+
+test("CLI pack verifier rejects a modified license or manifest license drift", () => {
+  assert.throws(() =>
+    verifyCliPack({ ...validPack(), licenseBytes: Buffer.from("modified\n") }),
+  );
+  const pack = validPack();
+  pack.packedPackage.license = "MIT";
   assert.throws(() => verifyCliPack(pack));
 });
 

@@ -444,7 +444,10 @@ export async function createApplication(
   const metricsServer =
     applicationMetrics === null
       ? null
-      : new MetricsServer(applicationMetrics.registry, config.metricsPort);
+      : new MetricsServer(applicationMetrics.registry, {
+          host: config.metricsHost,
+          port: config.metricsPort,
+        });
 
   try {
     await registerSiteController(managementServer, {

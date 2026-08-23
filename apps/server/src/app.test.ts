@@ -134,6 +134,31 @@ describe("runtime composition", () => {
     }
   });
 
+  it("composes the enabled metrics listener with the exact configured host and port", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const metricsPort = await reservePort();
+    const application = await createApplication(
+      {
+        ...fixture.config,
+        metricsEnabled: true,
+        metricsHost: "127.0.0.1",
+        metricsPort,
+      },
+      fixture.paths,
+    );
+    try {
+      await application.start();
+      expect(application.metricsServer).not.toBeNull();
+      expect(application.metricsServer?.address()).toMatchObject({
+        address: "127.0.0.1",
+        family: "IPv4",
+        port: metricsPort,
+      });
+    } finally {
+      await application.close();
+    }
+  });
+
   it("stages management uploads outside the reconciled data directory", async () => {
     const fixture = await createFixture();
     const stagingDirectory = managementMultipartStagingDirectory();
@@ -1231,6 +1256,87 @@ describe("runtime composition", () => {
     timer.fire();
     await flushPromiseHandlers();
     expect(sweepCount).toBe(2);
+  });
+
+  it("drains an accepted Fastify request before closing SQLite and persists data for restart", async () => {
+    const fixture = await createFixture({ useEphemeralPorts: true });
+    const requestAccepted = deferred<void>();
+    const releaseRequest = deferred<void>();
+    const application = await createApplication(fixture.config, fixture.paths);
+    const site = await application.publishingService.createSite({
+      name: "Drain persistence fixture",
+      slug: "drain-persistence-fixture",
+      upload: {
+        filename: "index.html",
+        stream: Readable.from("<h1>drain persistence marker</h1>"),
+      },
+    });
+    application.managementServer.addHook("onRequest", async (request) => {
+      if (request.url !== "/health") return;
+      requestAccepted.resolve();
+      await releaseRequest.promise;
+      application.database.prepare("SELECT 1").get();
+    });
+
+    let restartedApplication: Awaited<
+      ReturnType<typeof createApplication>
+    > | null = null;
+    try {
+      await application.start();
+      const address = application.managementServer.server.address();
+      if (address === null || typeof address === "string") {
+        throw new Error("Expected Management listener address");
+      }
+      const origin = `http://127.0.0.1:${address.port}`;
+      const acceptedResponse = fetch(`${origin}/health`, {
+        headers: { connection: "close" },
+        signal: AbortSignal.timeout(2_000),
+      });
+      await requestAccepted.promise;
+
+      const closing = application.close();
+      const rejectedAttempt = await fetch(`${origin}/health`, {
+        headers: { connection: "close" },
+        signal: AbortSignal.timeout(1_000),
+      }).then(
+        (response) => ({ status: response.status, systemCode: null }),
+        (error: unknown) => ({
+          status: null,
+          systemCode:
+            error instanceof Error && error.cause instanceof Error
+              ? Reflect.get(error.cause, "code")
+              : null,
+        }),
+      );
+      expect([
+        { status: 503, systemCode: null },
+        { status: null, systemCode: "ECONNREFUSED" },
+      ]).toContainEqual(rejectedAttempt);
+      expect(application.database.open).toBe(true);
+      expect(application.queryService.getSite(site.id).slug).toBe(
+        "drain-persistence-fixture",
+      );
+
+      releaseRequest.resolve();
+      const response = await acceptedResponse;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: "ok" });
+      await closing;
+      expect(application.database.open).toBe(false);
+
+      restartedApplication = await createApplication(
+        fixture.config,
+        fixture.paths,
+      );
+      expect(restartedApplication.queryService.getSite(site.id)).toMatchObject({
+        id: site.id,
+        slug: "drain-persistence-fixture",
+      });
+    } finally {
+      releaseRequest.resolve();
+      await application.close().catch(() => undefined);
+      await restartedApplication?.close();
+    }
   });
 
   it("keeps the retention policy, lifecycle, metadata, and artifacts after restart", async () => {

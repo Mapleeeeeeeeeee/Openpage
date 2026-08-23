@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isIP } from "node:net";
 
 import {
   DEFAULT_SITE_RETENTION_DAYS,
@@ -10,6 +11,17 @@ import { z } from "zod";
 import { DEFAULT_UPLOAD_POLICY } from "./storage/upload-policy.js";
 
 export const DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS = 60;
+export const CONFIG_VALIDATION_ISSUE_IDS = {
+  PUBLIC_HOST_CONFLICT: "public_host_conflict",
+  METRICS_HOST_INVALID: "metrics_host_invalid",
+} as const;
+
+export type ConfigValidationIssueId =
+  (typeof CONFIG_VALIDATION_ISSUE_IDS)[keyof typeof CONFIG_VALIDATION_ISSUE_IDS];
+
+export type ConfigValidationIssueParams = {
+  configValidationIssueId: ConfigValidationIssueId;
+};
 
 const positiveInteger = (
   defaultValue: number,
@@ -27,6 +39,28 @@ const strictBoolean = z
   .enum(["true", "false"])
   .default("false")
   .transform((value) => value === "true");
+
+const hostnameLabelPattern = /^(?!-)[a-z\d-]{1,63}(?<!-)$/iu;
+const listenerHost = z
+  .string()
+  .default("127.0.0.1")
+  .superRefine((value, context) => {
+    const isHostname =
+      value.length <= 253 &&
+      value.length > 0 &&
+      !whitespacePattern.test(value) &&
+      value.split(".").every((label) => hostnameLabelPattern.test(label));
+    if (isIP(value) === 0 && !isHostname) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Host must be an IPv4 address, IPv6 address, or RFC 1123 hostname",
+        params: configValidationIssueParams(
+          CONFIG_VALIDATION_ISSUE_IDS.METRICS_HOST_INVALID,
+        ),
+      });
+    }
+  });
 
 const originRootUrl = (defaultValue: string) =>
   z
@@ -106,6 +140,7 @@ const environmentSchema = z
     ),
     AUDIT_RETENTION_DAYS: positiveInteger(90, 3_650),
     METRICS_ENABLED: strictBoolean,
+    METRICS_HOST: listenerHost,
     METRICS_PORT: positiveInteger(9_464, 65_535),
     WEB_DEV_SERVER_URL: originRootUrl("http://127.0.0.1:5173"),
   })
@@ -140,17 +175,24 @@ const environmentSchema = z
         code: "custom",
         message: "Management and artifact public origins must be different",
         path: ["ARTIFACT_PUBLIC_BASE_URL"],
+        params: configValidationIssueParams(
+          CONFIG_VALIDATION_ISSUE_IDS.PUBLIC_HOST_CONFLICT,
+        ),
       });
     }
     if (
       managementUrl !== null &&
       artifactUrl !== null &&
-      managementUrl.hostname === artifactUrl.hostname
+      canonicalPublicHostname(managementUrl.hostname) ===
+        canonicalPublicHostname(artifactUrl.hostname)
     ) {
       context.addIssue({
         code: "custom",
         message: "Management and artifact public hosts must be different",
         path: ["ARTIFACT_PUBLIC_BASE_URL"],
+        params: configValidationIssueParams(
+          CONFIG_VALIDATION_ISSUE_IDS.PUBLIC_HOST_CONFLICT,
+        ),
       });
     }
   });
@@ -174,6 +216,7 @@ export type AppConfig = {
   retentionSweepIntervalSeconds: number;
   auditRetentionDays: number;
   metricsEnabled: boolean;
+  metricsHost: string;
   metricsPort: number;
   webDevelopmentServerUrl: string;
 };
@@ -205,6 +248,7 @@ export function loadConfig(
     retentionSweepIntervalSeconds: parsed.RETENTION_SWEEP_INTERVAL_SECONDS,
     auditRetentionDays: parsed.AUDIT_RETENTION_DAYS,
     metricsEnabled: parsed.METRICS_ENABLED,
+    metricsHost: parsed.METRICS_HOST,
     metricsPort: parsed.METRICS_PORT,
     webDevelopmentServerUrl: stripTrailingSlash(parsed.WEB_DEV_SERVER_URL),
   };
@@ -212,4 +256,20 @@ export function loadConfig(
 
 function stripTrailingSlash(value: string): string {
   return value.replace(/\/$/u, "");
+}
+
+function canonicalPublicHostname(hostname: string): string {
+  if (hostname.startsWith("[") && hostname.endsWith("]")) {
+    return hostname;
+  }
+  if (isIP(hostname) !== 0) {
+    return hostname;
+  }
+  return hostname.toLowerCase().replace(/\.+$/u, "");
+}
+
+function configValidationIssueParams(
+  configValidationIssueId: ConfigValidationIssueId,
+): ConfigValidationIssueParams {
+  return { configValidationIssueId };
 }

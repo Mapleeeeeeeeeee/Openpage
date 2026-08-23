@@ -134,8 +134,14 @@ describe("committed Demo artifact", () => {
       readFile(defaultDemoZipPath),
     ]);
 
-    expect(rebuiltZip).toEqual(committedZip);
-    expect(await readFile(rebuiltZipPath)).toEqual(committedZip);
+    expect(
+      rebuiltZip.equals(committedZip),
+      "rebuilt Demo bytes differ from the committed archive",
+    ).toBe(true);
+    expect(
+      (await readFile(rebuiltZipPath)).equals(committedZip),
+      "persisted rebuilt Demo bytes differ from the committed archive",
+    ).toBe(true);
 
     const discoveredReferencedRoutes = await readDiscoveredLocalReferences();
     expect(discoveredReferencedRoutes).toEqual(
@@ -207,8 +213,8 @@ describe("committed Demo artifact", () => {
       artifactServer.server.closeAllConnections();
       await artifactServer.close();
     }
-    // Level-9 ZIP rebuild plus 14 real-listener requests can exceed 15 seconds
-    // when V8 coverage instrumentation runs the full server suite concurrently.
+    // Level-9 ZIP rebuild plus 14 real-listener requests can approach 30 seconds
+    // when V8 coverage runs concurrently on a cold hosted runner.
   }, 30_000);
 });
 

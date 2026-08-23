@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ApplicationMetrics } from "./metrics.js";
-import { MetricsServer } from "./metrics-server.js";
+import { MetricsServer, MetricsServerClosedError } from "./metrics-server.js";
 import {
   ProcessSampler,
   type ProcessSamplerAdapters,
@@ -18,9 +18,17 @@ afterEach(async () =>
 describe("MetricsServer", () => {
   it("serves only GET /metrics with the Prometheus content type", async () => {
     const port = await unusedPort();
-    const server = new MetricsServer(new ApplicationMetrics().registry, port);
+    const server = new MetricsServer(new ApplicationMetrics().registry, {
+      host: "127.0.0.1",
+      port,
+    });
     openServers.push(server);
     await server.start();
+    expect(server.address()).toMatchObject({
+      address: "127.0.0.1",
+      family: "IPv4",
+      port,
+    });
 
     const metrics = await request(port, "/metrics", "GET");
     expect(metrics.status).toBe(200);
@@ -38,10 +46,10 @@ describe("MetricsServer", () => {
     const address = blocker.address();
     if (address === null || typeof address === "string")
       throw new Error("Expected blocker port");
-    const server = new MetricsServer(
-      new ApplicationMetrics().registry,
-      address.port,
-    );
+    const server = new MetricsServer(new ApplicationMetrics().registry, {
+      host: "127.0.0.1",
+      port: address.port,
+    });
     await expect(server.start()).rejects.toMatchObject({ code: "EADDRINUSE" });
     await server.close();
     await new Promise<void>((resolve, reject) =>
@@ -54,7 +62,10 @@ describe("MetricsServer", () => {
   it("publishes complete 10 and 60 second sampler windows through the loopback registry", async () => {
     const metrics = new ApplicationMetrics();
     const port = await unusedPort();
-    const server = new MetricsServer(metrics.registry, port);
+    const server = new MetricsServer(metrics.registry, {
+      host: "127.0.0.1",
+      port,
+    });
     openServers.push(server);
     await server.start();
 
@@ -126,6 +137,64 @@ describe("MetricsServer", () => {
       0.003,
     );
     sampler.stop();
+  });
+
+  it("binds a configured wildcard host and releases the port on close", async () => {
+    const port = await unusedPort();
+    const server = new MetricsServer(new ApplicationMetrics().registry, {
+      host: "0.0.0.0",
+      port,
+    });
+    await server.start();
+    await server.start();
+    expect(server.address()).toMatchObject({
+      address: "0.0.0.0",
+      family: "IPv4",
+      port,
+    });
+    expect((await request(port, "/metrics", "GET")).status).toBe(200);
+
+    await server.close();
+    await server.close();
+    expect(server.address()).toBeNull();
+    const rebound = createServer();
+    await new Promise<void>((resolve, reject) =>
+      rebound.listen(port, "0.0.0.0", resolve).once("error", reject),
+    );
+    await new Promise<void>((resolve, reject) =>
+      rebound.close((error) =>
+        error === undefined ? resolve() : reject(error),
+      ),
+    );
+    await expect(server.start()).rejects.toBeInstanceOf(
+      MetricsServerClosedError,
+    );
+  });
+
+  it("finishes close requested while the listener is starting and leaves no bound port", async () => {
+    const port = await unusedPort();
+    const server = new MetricsServer(new ApplicationMetrics().registry, {
+      host: "127.0.0.1",
+      port,
+    });
+
+    const starting = server.start();
+    const closing = server.close();
+    await expect(starting).resolves.toBeUndefined();
+    await expect(closing).resolves.toBeUndefined();
+
+    const rebound = createServer();
+    await new Promise<void>((resolve, reject) =>
+      rebound.listen(port, "127.0.0.1", resolve).once("error", reject),
+    );
+    await new Promise<void>((resolve, reject) =>
+      rebound.close((error) =>
+        error === undefined ? resolve() : reject(error),
+      ),
+    );
+    await expect(server.start()).rejects.toBeInstanceOf(
+      MetricsServerClosedError,
+    );
   });
 });
 

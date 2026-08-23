@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  LICENSE_IDENTIFIER,
+  LICENSE_SHA256,
+} from "./release/distribution-contract.mjs";
 
 const execFileAsync = promisify(execFile);
 const workspaceDirectory = fileURLToPath(new URL("../", import.meta.url));
@@ -36,6 +41,7 @@ const expectedModuleBases = [
 const generatedSuffixes = [".d.ts", ".d.ts.map", ".js", ".js.map"];
 
 export const expectedCliPackFiles = [
+  "LICENSE",
   ...expectedModuleBases.flatMap((base) =>
     generatedSuffixes.map((suffix) => `${base}${suffix}`),
   ),
@@ -52,6 +58,13 @@ export function verifyCliPack(options) {
   assert.equal(options.manifest.name, "@static-html-publishing/cli");
   assert.equal(options.manifest.version, options.sourcePackage.version);
   assert.equal(options.packedPackage.version, options.sourcePackage.version);
+  assert.equal(options.sourcePackage.license, LICENSE_IDENTIFIER);
+  assert.equal(options.packedPackage.license, LICENSE_IDENTIFIER);
+  assert.equal(
+    createHash("sha256").update(options.licenseBytes).digest("hex"),
+    LICENSE_SHA256,
+    "The packed CLI LICENSE must be the Apache License 2.0 text",
+  );
   assert.deepEqual(options.packedPackage.bin, { page: "./dist/main.js" });
   assert.match(options.mainSource, /^#!\/usr\/bin\/env node\n/u);
   assert.notEqual(
@@ -83,7 +96,7 @@ export async function packAndVerifyCli() {
     );
     const packageDirectory = path.join(temporaryDirectory, "package");
     const mainPath = path.join(packageDirectory, "dist", "main.js");
-    const [sourcePackage, packedPackage, mainSource, mainStats] =
+    const [sourcePackage, packedPackage, mainSource, mainStats, licenseBytes] =
       await Promise.all([
         readFile(path.join(cliPackageDirectory, "package.json"), "utf8").then(
           JSON.parse,
@@ -93,6 +106,7 @@ export async function packAndVerifyCli() {
         ),
         readFile(mainPath, "utf8"),
         stat(mainPath),
+        readFile(path.join(packageDirectory, "LICENSE")),
       ]);
     verifyCliPack({
       manifest,
@@ -100,6 +114,7 @@ export async function packAndVerifyCli() {
       packedPackage,
       mainSource,
       mainMode: mainStats.mode,
+      licenseBytes,
     });
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
