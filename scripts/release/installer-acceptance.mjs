@@ -57,14 +57,19 @@ function octal(value, width) {
 function tarHeader(entry) {
   const header = Buffer.alloc(512);
   header.write(entry.path, 0, 100, "utf8");
-  header.write(octal(entry.mode, 8), 100, 8, "ascii");
+  header.write(octal(entry.type === "symlink" ? 0o777 : entry.mode, 8), 100, 8, "ascii");
   header.write(octal(0, 8), 108, 8, "ascii");
   header.write(octal(0, 8), 116, 8, "ascii");
   header.write(octal(entry.content?.length ?? 0, 12), 124, 12, "ascii");
   header.write(octal(0, 12), 136, 12, "ascii");
   header.fill(0x20, 148, 156);
   header[156] =
-    entry.type === "directory" ? "5".charCodeAt(0) : "0".charCodeAt(0);
+    entry.type === "directory"
+      ? "5".charCodeAt(0)
+      : entry.type === "symlink"
+        ? "2".charCodeAt(0)
+        : "0".charCodeAt(0);
+  if (entry.type === "symlink") header.write(entry.target, 157, 100, "utf8");
   header.write("ustar\0", 257, 6, "ascii");
   header.write("00", 263, 2, "ascii");
   const checksum = [...header].reduce((total, byte) => total + byte, 0);
@@ -79,6 +84,8 @@ async function writeArchive(rootParent, rootName, destination) {
     const archivePath = `${rootName}/${item.path}`;
     if (item.type === "directory")
       entries.push({ path: archivePath, type: "directory", mode: item.mode });
+    else if (item.type === "symlink")
+      entries.push({ path: archivePath, type: "symlink", target: item.target });
     else
       entries.push({
         path: archivePath,
@@ -138,6 +145,9 @@ async function buildReleaseAssets(root, version, options = {}) {
     recursive: true,
     mode: 0o755,
   });
+  if (options.runtimeSymlink) {
+    await symlink("../dist", path.join(packageRoot, "node_modules", "runtime-link"));
+  }
   const mainFile = path.join(packageRoot, "dist", "main.js");
   const manifestFile = path.join(packageRoot, "package.json");
   let mainSource = (await readFile(mainFile, "utf8")).replaceAll(
@@ -443,6 +453,15 @@ if (process.argv[1]?.endsWith("/runtime.mjs")) {
   };
   fs.lstatSync = function (target) {
     const stat = originalLstat.apply(this, arguments);
+    if (stat === undefined) return stat;
+    if (stat.isSymbolicLink() && process.env.OPENPAGE_SYMLINK_MODE_OVERRIDE) {
+      const permissions = Number(process.env.OPENPAGE_SYMLINK_MODE_OVERRIDE);
+      return new Proxy(stat, { get(subject, property) {
+        if (property === "mode") return (subject.mode & ~0o777) | permissions;
+        const value = Reflect.get(subject, property);
+        return typeof value === "function" ? value.bind(subject) : value;
+      } });
+    }
     const mode = process.env.OPENPAGE_ABA_IDENTITY_MODE;
     if (!pauseResumed || !pausedRetirement || String(target) !== pausedRetirement.source || !["force-match", "force-mismatch"].includes(mode)) return stat;
     const device = Number(pausedRetirement.identity.device);
@@ -2527,6 +2546,49 @@ test("installer piped on stdin accepts flags and installs CLI, API URL, and Skil
     path.join(codexHome, "skills", "openpage-admin", "SKILL.md"),
     "utf8",
   );
+});
+
+test("Linux archive symlinks remain portable across filesystem modes while target and type mutations stay red", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openpage-installer-portable-symlink-"));
+  temporaryDirectories.push(root);
+  const assets = path.join(root, "assets");
+  const bootstrap = await buildReleaseAssets(assets, "0.0.0", { runtimeSymlink: true });
+  const candidate = await buildReleaseAssets(assets, "0.1.0", { runtimeSymlink: true });
+  const commandPath = await createIsolatedPath(root, { bootstrap, candidate });
+  const injector = await createFaultInjector(root);
+  const prefix = path.join(root, "prefix");
+  const environment = {
+    HOME: path.join(root, "home"),
+    PATH: commandPath,
+    NODE_OPTIONS: `--require=${injector}`,
+    OPENPAGE_SYMLINK_MODE_OVERRIDE: String(0o700),
+  };
+  await mkdir(environment.HOME, { recursive: true });
+  const manifest = JSON.parse(await readFile(path.join(bootstrap, "cli-tree", "openpage-page-cli", "manifest.json"), "utf8"));
+  const manifestLink = manifest.entries.find((entry) => entry.path === "package/node_modules/runtime-link");
+  assert.deepEqual(manifestLink, { path: "package/node_modules/runtime-link", type: "symlink", target: "../dist" });
+
+  const initial = await invoke(["--version", "0.0.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.equal(initial.status, 0, initial.stderr);
+  const installedLink = path.join(prefix, "share", "openpage", "versions", "0.0.0", "package", "node_modules", "runtime-link");
+  await rm(installedLink);
+  await symlink("../package.json", installedLink);
+  const wrongTarget = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.notEqual(wrongTarget.status, 0);
+  assert.match(wrongTarget.stderr, /managed version symlink differs from manifest/u);
+
+  await rm(installedLink);
+  await mkdir(installedLink);
+  const wrongType = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.notEqual(wrongType.status, 0);
+  assert.match(wrongType.stderr, /managed version entry differs from manifest/u);
+
+  await rm(installedLink, { recursive: true });
+  await symlink("../dist", installedLink);
+  const upgraded = await invoke(["--version", "0.1.0", "--prefix", prefix, "--non-interactive"], environment);
+  assert.equal(upgraded.status, 0, upgraded.stderr);
+  const uninstalled = await invoke(["--uninstall", "--prefix", prefix, "--non-interactive"], environment);
+  assert.equal(uninstalled.status, 0, uninstalled.stderr);
 });
 
 test("symlinked payload, versions, or state are rejected without external writes or CLI loss", async () => {

@@ -55,7 +55,6 @@ export async function collectTreeEntries(rootDirectory) {
         entries.push({
           path: relativePath,
           type: "symlink",
-          mode: 0o777,
           target: await readlink(absolutePath),
         });
       } else {

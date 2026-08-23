@@ -514,7 +514,7 @@ function validateManifestEntry(entry, previousPath) {
   else if (entry?.type === "symlink")
     exactKeys(
       entry,
-      ["path", "type", "mode", "target"],
+      ["path", "type", "target"],
       `manifest entry ${entry?.path}`,
     );
   else fail("manifest contains an unsupported entry type");
@@ -525,7 +525,10 @@ function validateManifestEntry(entry, previousPath) {
   ) {
     fail("manifest entries are not strictly bytewise sorted");
   }
-  if (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777)
+  if (
+    entry.type !== "symlink" &&
+    (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777)
+  )
     fail(`invalid manifest mode: ${entry.path}`);
   if (entry.type === "file") {
     if (
@@ -595,15 +598,9 @@ function validateProductPath(product, entry) {
   }
   const executable =
     entry.type === "file" && entry.path === "package/dist/main.js";
-  const expectedMode =
-    entry.type === "directory"
-      ? 0o755
-      : entry.type === "symlink"
-        ? 0o777
-        : executable
-          ? 0o755
-          : 0o644;
-  if (entry.mode !== expectedMode) fail(`non-canonical mode for ${entry.path}`);
+  const expectedMode = entry.type === "directory" ? 0o755 : executable ? 0o755 : 0o644;
+  if (entry.type !== "symlink" && entry.mode !== expectedMode)
+    fail(`non-canonical mode for ${entry.path}`);
   if (entry.type === "file" && entry.path.endsWith(".node"))
     fail(`native addon is forbidden: ${entry.path}`);
   if (
@@ -716,7 +713,8 @@ export function validateParsedArchive(entries, product) {
     if (
       actual === undefined ||
       actual.type !== expected.type ||
-      actual.mode !== expected.mode
+      (expected.type !== "symlink" && actual.mode !== expected.mode) ||
+      (expected.type === "symlink" && actual.mode !== 0o777)
     ) {
       if (expected.path === LICENSE_ASSET)
         fail(`${LICENSE_ASSET} does not match the Apache License 2.0 text`);

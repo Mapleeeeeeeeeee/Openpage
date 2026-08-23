@@ -158,7 +158,7 @@ async function* tarPartsForEntry(
   }
   yield tarHeader({
     entryPath: archivePath,
-    mode: entry.mode,
+    mode: entry.type === "symlink" ? 0o777 : entry.mode,
     size,
     type:
       entry.type === "directory" ? "5" : entry.type === "symlink" ? "2" : "0",
