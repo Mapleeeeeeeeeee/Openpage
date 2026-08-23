@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { createReadStream, createWriteStream } from "node:fs";
+import {
+  constants as fsConstants,
+  createReadStream,
+  createWriteStream,
+} from "node:fs";
 import { createGzip } from "node:zlib";
 import {
   chmod,
+  copyFile,
   cp,
   lstat,
   mkdir,
@@ -202,6 +207,20 @@ export async function normalizeDeployedTree(
   rootDirectory,
   executableRelativePaths,
 ) {
+  let replacementSequence = 0;
+
+  async function replaceRegularFile(child, mode) {
+    replacementSequence += 1;
+    const replacement = `${child}.openpage-normalize-${process.pid}-${replacementSequence}`;
+    try {
+      await copyFile(child, replacement, fsConstants.COPYFILE_EXCL);
+      await chmod(replacement, mode);
+      await rename(replacement, child);
+    } finally {
+      await rm(replacement, { force: true });
+    }
+  }
+
   async function visit(directory, relative = "") {
     for (const name of await readdir(directory)) {
       const childRelative = relative ? `${relative}/${name}` : name;
@@ -218,7 +237,7 @@ export async function normalizeDeployedTree(
         await chmod(child, 0o755);
         await visit(child, childRelative);
       } else if (stats.isFile()) {
-        await chmod(
+        await replaceRegularFile(
           child,
           executableRelativePaths.has(childRelative) ? 0o755 : 0o644,
         );
