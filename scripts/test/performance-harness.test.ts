@@ -19,6 +19,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { QUEUE_WAIT_BUCKETS } from "../../apps/server/src/observability/metrics.ts";
 import {
   DiskHighWaterObserver,
   PerformanceCleanupError,
@@ -215,10 +216,19 @@ test(
         available: true,
         value: retentionResult.metrics.diskBytes.peak.temporary,
       });
-      assert.deepEqual(retentionResult.metrics.mutationWaitP95Ms, {
-        available: true,
-        value: 1,
-      });
+      const mutationWaitP95Ms = retentionResult.metrics.mutationWaitP95Ms;
+      assert.equal(mutationWaitP95Ms.available, true);
+      if (!mutationWaitP95Ms.available)
+        assert.fail("Retention mutation wait p95 must be available");
+      assert.ok(Number.isFinite(mutationWaitP95Ms.value));
+      assert.ok(mutationWaitP95Ms.value > 0);
+      // This functional journey verifies histogram reporting, not runner latency;
+      // the baseline comparator is responsible for detecting latency regressions.
+      assert.ok(
+        QUEUE_WAIT_BUCKETS.some(
+          (bucketSeconds) => bucketSeconds * 1_000 === mutationWaitP95Ms.value,
+        ),
+      );
       const readResult = reducedResults.find(
         ({ kind }) => kind === "artifact-read",
       )!;
