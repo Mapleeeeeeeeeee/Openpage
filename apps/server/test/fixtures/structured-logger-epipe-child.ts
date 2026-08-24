@@ -24,6 +24,16 @@ if (
 }
 stdoutSink.stdout.pipe(process.stdout, { end: false });
 stderrSink.stdout.pipe(process.stderr, { end: false });
+let stdoutClosed = false;
+let stderrClosed = false;
+let fallbackObserved = false;
+let pendingFallbackLog = false;
+stderrSink.stdout.on("data", () => {
+  if (!pendingFallbackLog) return;
+  pendingFallbackLog = false;
+  fallbackObserved = true;
+  process.send?.({ type: "logged" });
+});
 const logger = createStructuredLogger({
   stdout: stdoutSink.stdin,
   stderr: stderrSink.stdin,
@@ -40,6 +50,8 @@ const server = createServer((request, response) => {
 
 process.on("message", (message: unknown) => {
   if (message === "close-stdout" || message === "close-both") {
+    stdoutClosed = true;
+    stderrClosed = message === "close-both";
     void Promise.all([
       closeSink(stdoutSink),
       ...(message === "close-both" ? [closeSink(stderrSink)] : []),
@@ -53,6 +65,8 @@ process.on("message", (message: unknown) => {
     return;
   }
   if (message === "log") {
+    const shouldWaitForFallback =
+      stdoutClosed && !stderrClosed && !fallbackObserved;
     logger.write({
       level: "info",
       component: "http",
@@ -72,6 +86,10 @@ process.on("message", (message: unknown) => {
       error: null,
       measurements: emptyMeasurements(),
     });
+    if (shouldWaitForFallback) {
+      pendingFallbackLog = true;
+      return;
+    }
     setImmediate(() => process.send?.({ type: "logged" }));
   }
 });
@@ -98,6 +116,7 @@ async function closeSink(child: ChildProcess): Promise<void> {
 function pipeClosedError(): NodeJS.ErrnoException {
   return Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
 }
+
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
 
