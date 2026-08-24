@@ -18,12 +18,13 @@ function assertDockerCiNodeMatrixPolicy(source) {
   assert.match(dockerJob, /node-version: \$\{\{ matrix\.node-version \}\}/u);
   assert.match(
     dockerJob,
-    /--build-arg NODE_VERSION=\$\{\{ matrix\.node-version \}\}/u,
+    /node scripts\/docker\/platforms\.mjs --node-version "\$\{\{ matrix\.node-version \}\}"/u,
   );
   assert.match(
     dockerJob,
-    /if \[\[ "\$\{1:-\}" == "buildx" && "\$\{2:-\}" == "build" \]\]/u,
+    /node scripts\/docker\/smoke\.mjs --node-version "\$\{\{ matrix\.node-version \}\}"/u,
   );
+  assert.doesNotMatch(dockerJob, /Pin Docker builds|OPENPAGE_REAL_DOCKER|GITHUB_PATH/u);
 }
 
 function assertDockerfileToolchainPolicy(source) {
@@ -39,19 +40,17 @@ function assertDockerfileToolchainPolicy(source) {
   );
   const activation = source.indexOf("sh ./activate-pnpm.sh package.json");
   const install = source.indexOf("pnpm install --frozen-lockfile");
-  const rebuild = source.indexOf(
-    "pnpm --filter @static-html-publishing/server rebuild better-sqlite3",
-  );
+  const runtimeLoad = source.indexOf("node --input-type=module -e");
   assert.ok(
     manifestCopy >= 0 &&
       activation > manifestCopy &&
       install > activation &&
-      rebuild > install,
-    "Docker must derive and assert pnpm from the copied package.json before install",
+      runtimeLoad > install,
+    "Docker must derive pnpm before install and keep the native runtime load smoke",
   );
 }
 
-test("Dockerfile keeps builder and runtime on one Node major with a rebuilt native dependency", async () => {
+test("Dockerfile keeps builder and runtime on one Node major with a native runtime load smoke", async () => {
   const source = await sourceFile("Dockerfile");
   assertDockerfileToolchainPolicy(source);
   assert.equal(
@@ -62,10 +61,8 @@ test("Dockerfile keeps builder and runtime on one Node major with a rebuilt nati
     2,
   );
   assert.match(source, /pnpm install --frozen-lockfile/u);
-  assert.match(
-    source,
-    /pnpm --filter @static-html-publishing\/server rebuild better-sqlite3/u,
-  );
+  assert.doesNotMatch(source, /pnpm --filter .* rebuild better-sqlite3/u);
+  assert.match(source, /node --input-type=module -e[\s\S]*better-sqlite3/u);
   assert.match(source, /deploy --prod \/runtime\/apps\/server/u);
   assert.match(source, /^COPY LICENSE \/runtime\/LICENSE$/mu);
   assert.match(source, /^USER node$/mu);
@@ -228,7 +225,7 @@ test("Docker CI is read-only, bounded, pinned, and has an always cleanup", async
 test("Docker CI policy rejects a matrix leg without its Node build argument", async () => {
   const source = await sourceFile(".github/workflows/ci.yml");
   const mutated = source.replace(
-    /\s+--build-arg NODE_VERSION=\$\{\{ matrix\.node-version \}\}/u,
+    / --node-version "\$\{\{ matrix\.node-version \}\}"/u,
     "",
   );
   assert.notEqual(mutated, source, "missing Docker build-arg fixture");
@@ -253,9 +250,13 @@ test("Docker CI policy covers both matrix Dockerfile build paths", async () => {
   );
   assert.match(
     dockerJob,
-    /if \[\[ "\$\{1:-\}" == "buildx" && "\$\{2:-\}" == "build" \]\][\s\S]*--build-arg NODE_VERSION=\$\{\{ matrix\.node-version \}\}/u,
-    "every Buildx Dockerfile build must receive the matrix Node version",
+    /platforms\.mjs --node-version "\$\{\{ matrix\.node-version \}\}"[\s\S]*smoke\.mjs --node-version "\$\{\{ matrix\.node-version \}\}"/u,
+    "every Dockerfile build helper must receive the matrix Node version",
   );
+  assert.match(platforms, /optionValue\("--node-version"\)/u);
+  assert.match(platforms, /`NODE_VERSION=\$\{nodeVersion\}`/u);
+  assert.match(smoke, /optionValue\("--node-version"\)/u);
+  assert.match(smoke, /`NODE_VERSION=\$\{nodeVersion\}`/u);
 });
 
 test("Build and smoke scripts cannot publish container images", async () => {

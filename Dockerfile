@@ -24,8 +24,7 @@ COPY packages/api-client/package.json packages/api-client/package.json
 COPY packages/artifact-policy/package.json packages/artifact-policy/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 
-RUN pnpm install --frozen-lockfile \
-    && pnpm --filter @static-html-publishing/server rebuild better-sqlite3
+RUN pnpm install --frozen-lockfile
 
 COPY apps ./apps
 COPY packages ./packages

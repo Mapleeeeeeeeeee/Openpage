@@ -30,6 +30,7 @@ const stateFile =
   path.join(temporaryRoot, "state.json");
 const state = createSmokeState({ runId, workspace });
 const { project, image, composeEnv } = state;
+const nodeVersion = optionValue("--node-version") ?? "24";
 
 let cleaning = false;
 let prerequisitesVerified = false;
@@ -53,6 +54,8 @@ try {
     [
       "buildx",
       "build",
+      "--build-arg",
+      `NODE_VERSION=${nodeVersion}`,
       "--load",
       "--platform",
       platform,
@@ -81,6 +84,15 @@ try {
   cleaning = true;
   await cleanup();
   await rm(temporaryRoot, { recursive: true, force: true });
+}
+
+function optionValue(name) {
+  const index = process.argv.indexOf(name);
+  if (index === -1) return undefined;
+  const value = process.argv[index + 1];
+  if (value === undefined || value.startsWith("--"))
+    throw new Error(`${name} requires a value`);
+  return value;
 }
 
 async function verifyPrerequisites() {

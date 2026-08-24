@@ -27,6 +27,7 @@ if (
 
 async function main() {
   const explicitOutput = optionValue("--output");
+  const nodeVersion = optionValue("--node-version") ?? "24";
   const temporaryRoot = explicitOutput
     ? null
     : await mkdtemp(path.join(tmpdir(), "openpage-platforms-"));
@@ -38,6 +39,8 @@ async function main() {
       [
         "buildx",
         "build",
+        "--build-arg",
+        `NODE_VERSION=${nodeVersion}`,
         "--platform",
         [...EXPECTED_PLATFORMS].join(","),
         "--output",

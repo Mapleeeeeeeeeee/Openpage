@@ -41,6 +41,19 @@ test("activation installs the pinned pnpm release when Corepack is unavailable",
   assert.equal(await fixture.selectedVersion(), "9.8.7");
 });
 
+test("activation keeps an exact pnpm already on PATH without reinstalling it", async (t) => {
+  const fixture = await toolchainFixture(t, "pnpm@9.8.7", {
+    existingPnpmVersion: "9.8.7",
+  });
+
+  const result = await fixture.run();
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(await fixture.selectedVersion(), null);
+  assert.equal(await fixture.wasInvoked("corepack"), false);
+  assert.equal(await fixture.wasInvoked("npm"), false);
+});
+
 test("activation fails when the selected pnpm executable drifts from packageManager", async (t) => {
   const fixture = await toolchainFixture(t, "pnpm@9.8.7");
 
@@ -60,7 +73,11 @@ test("activation rejects non-pnpm and floating packageManager declarations", asy
   }
 });
 
-async function toolchainFixture(t, packageManager, { corepack = true } = {}) {
+async function toolchainFixture(
+  t,
+  packageManager,
+  { corepack = true, existingPnpmVersion = "9.8.6" } = {},
+) {
   const directory = await mkdtemp(
     path.join(tmpdir(), "openpage-pnpm-toolchain-"),
   );
@@ -70,21 +87,27 @@ async function toolchainFixture(t, packageManager, { corepack = true } = {}) {
   const bin = path.join(directory, "bin");
   const manifest = path.join(directory, "package.json");
   const selected = path.join(directory, "selected-version");
+  const invocations = new Map(
+    ["corepack", "npm"].map((command) => [
+      command,
+      path.join(directory, `${command}-invoked`),
+    ]),
+  );
   await mkdir(bin);
   await writeFile(manifest, `${JSON.stringify({ packageManager })}\n`);
   if (corepack) {
     await executable(
       path.join(bin, "corepack"),
-      `#!/bin/sh\nset -eu\nif [ "$1" = prepare ]; then printf '%s' "\${2#pnpm@}" > "$STUB_SELECTED_VERSION"; fi\n`,
+      `#!/bin/sh\nset -eu\nif [ "$1" = prepare ]; then : > "$STUB_COREPACK_INVOKED"; printf '%s' "\${2#pnpm@}" > "$STUB_SELECTED_VERSION"; fi\n`,
     );
   }
   await executable(
     path.join(bin, "npm"),
-    '#!/bin/sh\nset -eu\nif [ "$1" = install ] && [ "$2" = --global ]; then printf "%s" "${3#pnpm@}" > "$STUB_SELECTED_VERSION"; exit 0; fi\necho "unexpected npm invocation" >&2\nexit 2\n',
+    '#!/bin/sh\nset -eu\nif [ "$1" = install ] && [ "$2" = --global ]; then : > "$STUB_NPM_INVOKED"; printf "%s" "${3#pnpm@}" > "$STUB_SELECTED_VERSION"; exit 0; fi\necho "unexpected npm invocation" >&2\nexit 2\n',
   );
   await executable(
     path.join(bin, "pnpm"),
-    '#!/bin/sh\nset -eu\nif [ "${1:-}" = --version ]; then\n  if [ -n "${STUB_PNPM_VERSION:-}" ]; then printf "%s\\n" "$STUB_PNPM_VERSION"; else cat "$STUB_SELECTED_VERSION"; fi\n  exit 0\nfi\nexit 2\n',
+    '#!/bin/sh\nset -eu\nif [ "${1:-}" = --version ]; then\n  if [ -n "${STUB_PNPM_VERSION:-}" ]; then printf "%s\\n" "$STUB_PNPM_VERSION"; elif [ -f "$STUB_SELECTED_VERSION" ]; then cat "$STUB_SELECTED_VERSION"; else printf "%s\\n" "$STUB_EXISTING_PNPM_VERSION"; fi\n  exit 0\nfi\nexit 2\n',
   );
 
   return {
@@ -97,6 +120,9 @@ async function toolchainFixture(t, packageManager, { corepack = true } = {}) {
             ...extraEnvironment,
             PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
             STUB_SELECTED_VERSION: selected,
+            STUB_EXISTING_PNPM_VERSION: existingPnpmVersion,
+            STUB_COREPACK_INVOKED: invocations.get("corepack"),
+            STUB_NPM_INVOKED: invocations.get("npm"),
           },
           stdio: ["ignore", "pipe", "pipe"],
         });
@@ -117,6 +143,15 @@ async function toolchainFixture(t, packageManager, { corepack = true } = {}) {
         return await readFile(selected, "utf8");
       } catch (error) {
         if (error?.code === "ENOENT") return null;
+        throw error;
+      }
+    },
+    async wasInvoked(command) {
+      try {
+        await readFile(invocations.get(command));
+        return true;
+      } catch (error) {
+        if (error?.code === "ENOENT") return false;
         throw error;
       }
     },

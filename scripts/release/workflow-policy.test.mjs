@@ -604,6 +604,7 @@ export function assertReleasePolicy(source) {
   assert.match(source, /matrix:\n        os: \[ubuntu-latest, macos-14\]/);
   const installSmoke = jobSource(source, "install-smoke");
   const verifyAndPackage = jobSource(source, "verify-and-package");
+  const previousSelection = jobSource(source, "select-previous-release");
   const upgrade = jobSource(source, "upgrade-smoke");
   assertNodeVersionMatrix(verifyAndPackage, "release verification job");
   assertNodeVersionMatrix(installSmoke, "release install smoke job");
@@ -619,9 +620,19 @@ export function assertReleasePolicy(source) {
     "the Node 26 release leg must not produce or upload release assets",
   );
   assert.match(
+    previousSelection,
+    /needs: verify-and-package[\s\S]*node-version: 24[\s\S]*name: previous-release-selection/u,
+    "previous release selection must be produced once outside the matrix",
+  );
+  assert.doesNotMatch(
+    previousSelection,
+    /strategy:|matrix:/u,
+    "previous release selection must not run as a matrix job",
+  );
+  assert.doesNotMatch(
     upgrade,
-    /if: matrix\.node-version == 24\n\s+with:\n\s+name: previous-release-selection/u,
-    "matrix upgrade legs must not upload the shared selection artifact concurrently",
+    /name: previous-release-selection/u,
+    "matrix upgrade legs must not upload the shared selection artifact",
   );
   assertInstallSmokeEnvironmentIsolation(installSmoke);
   assertEveryClientExecutionIsIsolated(
@@ -681,14 +692,24 @@ export function assertReleasePolicy(source) {
     2,
   );
   assert.match(upgrade, /upgrade-prefix\/bin\/page" --version.*RELEASE_TAG#v/);
-  assert.match(source, /steps\.previous\.outputs\.tag/);
-  assert.match(upgrade, /node scripts\/release\/select-previous-release\.mjs/u);
+  assert.match(upgrade, /needs\.select-previous-release\.outputs\.tag/u);
+  assert.match(previousSelection, /node scripts\/release\/select-previous-release\.mjs/u);
   assert.match(
-    upgrade,
+    previousSelection,
     /--artifact "\$RUNNER_TEMP\/previous-release-selection\.json"/u,
   );
-  assert.match(upgrade, /--github-output "\$GITHUB_OUTPUT"/u);
-  assert.match(upgrade, /name: previous-release-selection/u);
+  assert.match(previousSelection, /--github-output "\$GITHUB_OUTPUT"/u);
+  assert.match(previousSelection, /name: previous-release-selection/u);
+  const previousInstall = upgrade.indexOf("Install the previous release");
+  const node24Setup = upgrade.indexOf("Use Node 24 for previous release installation");
+  const matrixSetup = upgrade.indexOf("Restore matrix Node runtime for candidate");
+  assert.ok(
+    node24Setup >= 0 && node24Setup < previousInstall &&
+      previousInstall < matrixSetup,
+    "upgrade smoke must install the previous release on Node 24 before restoring the matrix runtime",
+  );
+  assert.match(upgrade, /node-version: 24/u);
+  assert.match(upgrade, /node-version: \$\{\{ matrix\.node-version \}\}/u);
   assert.doesNotMatch(upgrade, /node -e ['"]const fs=/u);
   assert.match(upgrade, /corrupt-assets\/\$OPENPAGE_CLI_ASSET/);
   assert.match(publish, /done < "\$OPENPAGE_ASSET_NAMES_FILE"/);
@@ -977,24 +998,18 @@ test("policy rejects release assets produced by the Node 26 leg", async () => {
   );
 });
 
-test("policy rejects a shared upgrade artifact upload without a Node 24 guard", async () => {
+test("policy rejects previous-release selection running as a matrix job", async () => {
   const source = await readFile(
     path.join(root, ".github/workflows/release.yml"),
     "utf8",
   );
-  const guardedUpload =
-    "if: matrix.node-version == 24\n        with:\n          name: previous-release-selection";
-  assert.notEqual(
-    source.indexOf(guardedUpload),
-    -1,
-    "missing upgrade artifact guard",
+  const selection = jobSource(source, "select-previous-release");
+  const matrixSelection = selection.replace(
+    "runs-on: ubuntu-latest",
+    "strategy:\n      matrix:\n        node-version: [24, 26]\n    runs-on: ubuntu-latest",
   );
-  const unguardedUpload = source.replace(
-    guardedUpload,
-    "with:\n          name: previous-release-selection",
-  );
-  assert.notEqual(unguardedUpload, source, "missing upgrade artifact fixture");
-  assert.throws(() => assertReleasePolicy(unguardedUpload));
+  assert.notEqual(matrixSelection, selection, "missing matrix fixture");
+  assert.throws(() => assertReleasePolicy(source.replace(selection, matrixSelection)));
 });
 
 test("policy rejects release smoke jobs without both supported Node legs", async () => {

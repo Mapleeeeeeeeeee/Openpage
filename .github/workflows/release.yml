@@ -73,6 +73,38 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  select-previous-release:
+    needs: verify-and-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.previous.outputs.tag }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Find the previous stable release
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          gh api --paginate --slurp 'repos/${{ github.repository }}/releases?per_page=100' > "$RUNNER_TEMP/releases.json"
+          node scripts/release/select-previous-release.mjs \
+            --releases "$RUNNER_TEMP/releases.json" --current-tag "$CURRENT_TAG" \
+            --artifact "$RUNNER_TEMP/previous-release-selection.json" \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: previous-release-selection
+          path: ${{ runner.temp }}/previous-release-selection.json
+          if-no-files-found: error
+          retention-days: 1
+
   install-smoke:
     needs: verify-and-package
     strategy:
@@ -153,7 +185,7 @@ jobs:
           test "$(shasum -a 256 "$work/prefix with spaces/bin/foreign-client" | awk '{print $1}')" = "$foreign_before"
 
   upgrade-smoke:
-    needs: verify-and-package
+    needs: [verify-and-package, select-previous-release]
     strategy:
       fail-fast: false
       matrix:
@@ -183,26 +215,13 @@ jobs:
           set -eu
           . release-metadata/release.env
           cat release-metadata/release.env >> "$GITHUB_ENV"
-      - name: Find the previous stable release
-        id: previous
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CURRENT_TAG: ${{ github.ref_name }}
-        run: |
-          gh api --paginate --slurp 'repos/${{ github.repository }}/releases?per_page=100' > "$RUNNER_TEMP/releases.json"
-          node scripts/release/select-previous-release.mjs \
-            --releases "$RUNNER_TEMP/releases.json" --current-tag "$CURRENT_TAG" \
-            --artifact "$RUNNER_TEMP/previous-release-selection.json" \
-            --github-output "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: matrix.node-version == 24
+      - name: Use Node 24 for previous release installation
+        if: needs.select-previous-release.outputs.tag != ''
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          name: previous-release-selection
-          path: ${{ runner.temp }}/previous-release-selection.json
-          if-no-files-found: error
-          retention-days: 1
+          node-version: 24
       - name: Upgrade the tracked bootstrap with the exact candidate assets
-        if: steps.previous.outputs.tag == ''
+        if: needs.select-previous-release.outputs.tag == ''
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -212,10 +231,10 @@ jobs:
             "$PWD/release-assets" "$RELEASE_TAG" "$RUNNER_TEMP/bootstrap-upgrade" \
             "$RUNNER_TEMP/upgrade-prefix" "$RUNNER_TEMP/upgrade-home" "$OPENPAGE_INSTALLER_ASSET"
       - name: Install the previous release
-        if: steps.previous.outputs.tag != ''
+        if: needs.select-previous-release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.select-previous-release.outputs.tag }}
         run: |
           set -eu
           echo "upgradeSource: $PREVIOUS_TAG"
@@ -227,6 +246,10 @@ jobs:
             XDG_CACHE_HOME="$RUNNER_TEMP/upgrade-home/.cache" XDG_STATE_HOME="$RUNNER_TEMP/upgrade-home/.local/state" CODEX_HOME="$RUNNER_TEMP/upgrade-home/.codex" \
             sh "$RUNNER_TEMP/previous-assets/$OPENPAGE_INSTALLER_ASSET" \
             --version "$PREVIOUS_TAG" --prefix "$RUNNER_TEMP/upgrade-prefix" --non-interactive
+      - name: Restore matrix Node runtime for candidate
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
       - name: Upgrade to the exact candidate and reject corrupted bytes
         env:
           RELEASE_TAG: ${{ github.ref_name }}
