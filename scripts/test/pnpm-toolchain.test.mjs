@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -94,6 +95,7 @@ async function toolchainFixture(
     ]),
   );
   await mkdir(bin);
+  await symlink(process.execPath, path.join(bin, "node"));
   await writeFile(manifest, `${JSON.stringify({ packageManager })}\n`);
   if (corepack) {
     await executable(
@@ -118,7 +120,7 @@ async function toolchainFixture(
           env: {
             ...process.env,
             ...extraEnvironment,
-            PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+            PATH: `${bin}:/usr/bin:/bin`,
             STUB_SELECTED_VERSION: selected,
             STUB_EXISTING_PNPM_VERSION: existingPnpmVersion,
             STUB_COREPACK_INVOKED: invocations.get("corepack"),
