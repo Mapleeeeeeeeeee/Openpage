@@ -162,7 +162,7 @@ function assertProjectPnpmActivation(job) {
 function assertNodeVersionMatrix(job, label) {
   assert.match(
     job,
-    /strategy:\n\s+fail-fast: false\n\s+matrix:\n\s+node-version: \[24, 26\]/u,
+    /strategy:\n\s+fail-fast: false\n\s+matrix:\n(?:\s+[a-z-]+:.*\n)*\s+node-version: \[24, 26\]/u,
     `${label} must explicitly test Node 24 and Node 26`,
   );
   assert.match(
@@ -606,6 +606,23 @@ export function assertReleasePolicy(source) {
   const verifyAndPackage = jobSource(source, "verify-and-package");
   const upgrade = jobSource(source, "upgrade-smoke");
   assertNodeVersionMatrix(verifyAndPackage, "release verification job");
+  assertNodeVersionMatrix(installSmoke, "release install smoke job");
+  assertNodeVersionMatrix(upgrade, "release upgrade smoke job");
+  assert.equal(
+    verifyAndPackage.match(/if: matrix\.node-version == 24/gu)?.length,
+    5,
+    "only the Node 24 release leg may produce or upload release assets",
+  );
+  assert.doesNotMatch(
+    verifyAndPackage,
+    /if: matrix\.node-version == 26/u,
+    "the Node 26 release leg must not produce or upload release assets",
+  );
+  assert.match(
+    upgrade,
+    /if: matrix\.node-version == 24\n\s+with:\n\s+name: previous-release-selection/u,
+    "matrix upgrade legs must not upload the shared selection artifact concurrently",
+  );
   assertInstallSmokeEnvironmentIsolation(installSmoke);
   assertEveryClientExecutionIsIsolated(
     upgrade,
@@ -940,6 +957,44 @@ test("policy rejects an extra uploaded release asset", async () => {
     `${marker}            set -- "$@" "release-assets/extra.tar.gz"\n`,
   );
   assert.throws(() => assertReleasePolicy(mutation));
+});
+
+test("policy rejects release assets produced by the Node 26 leg", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  const marker =
+    "if: matrix.node-version == 24\n        env:\n          RELEASE_TAG:";
+  assert.notEqual(source.indexOf(marker), -1, "missing release asset guard");
+  assert.throws(() =>
+    assertReleasePolicy(
+      source.replace(
+        marker,
+        "if: matrix.node-version == 26\n        env:\n          RELEASE_TAG:",
+      ),
+    ),
+  );
+});
+
+test("policy rejects a shared upgrade artifact upload without a Node 24 guard", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  const guardedUpload =
+    "if: matrix.node-version == 24\n        with:\n          name: previous-release-selection";
+  assert.notEqual(
+    source.indexOf(guardedUpload),
+    -1,
+    "missing upgrade artifact guard",
+  );
+  const unguardedUpload = source.replace(
+    guardedUpload,
+    "with:\n          name: previous-release-selection",
+  );
+  assert.notEqual(unguardedUpload, source, "missing upgrade artifact fixture");
+  assert.throws(() => assertReleasePolicy(unguardedUpload));
 });
 
 test("policy rejects a floating macOS runner or incomplete candidate uninstall smoke", async () => {

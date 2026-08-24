@@ -9,6 +9,23 @@ import { assertLocalOnlyDockerCommand, run } from "./command.mjs";
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
+function assertDockerCiNodeMatrixPolicy(source) {
+  const dockerJob = source.slice(source.indexOf("  docker:\n"));
+  assert.match(
+    dockerJob,
+    /strategy:\n\s+fail-fast: false\n\s+matrix:\n\s+node-version: \[24, 26\]/u,
+  );
+  assert.match(dockerJob, /node-version: \$\{\{ matrix\.node-version \}\}/u);
+  assert.match(
+    dockerJob,
+    /--build-arg NODE_VERSION=\$\{\{ matrix\.node-version \}\}/u,
+  );
+  assert.match(
+    dockerJob,
+    /if \[\[ "\$\{1:-\}" == "buildx" && "\$\{2:-\}" == "build" \]\]/u,
+  );
+}
+
 function assertDockerfileToolchainPolicy(source) {
   assert.doesNotMatch(source, /pnpm@\d/u);
   assert.match(source, /^ARG NODE_VERSION=24$/mu);
@@ -187,6 +204,7 @@ test("README makes Docker Compose the supported Server entry point with hostname
 test("Docker CI is read-only, bounded, pinned, and has an always cleanup", async () => {
   const source = await sourceFile(".github/workflows/ci.yml");
   const dockerJob = source.slice(source.indexOf("  docker:\n"));
+  assertDockerCiNodeMatrixPolicy(source);
   assert.match(source, /^permissions:\n  contents: read$/mu);
   assert.match(dockerJob, /timeout-minutes: 25/u);
   assert.match(dockerJob, /docker\/setup-qemu-action@[a-f0-9]{40}/u);
@@ -205,6 +223,16 @@ test("Docker CI is read-only, bounded, pinned, and has an always cleanup", async
     source.indexOf("  docker:\n"),
   );
   assert.doesNotMatch(packageJob, /^\s+needs:/mu);
+});
+
+test("Docker CI policy rejects a matrix leg without its Node build argument", async () => {
+  const source = await sourceFile(".github/workflows/ci.yml");
+  const mutated = source.replace(
+    /\s+--build-arg NODE_VERSION=\$\{\{ matrix\.node-version \}\}/u,
+    "",
+  );
+  assert.notEqual(mutated, source, "missing Docker build-arg fixture");
+  assert.throws(() => assertDockerCiNodeMatrixPolicy(mutated));
 });
 
 test("Build and smoke scripts cannot publish container images", async () => {

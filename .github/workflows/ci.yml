@@ -66,6 +66,10 @@ jobs:
           done < release-metadata/release-assets.txt
 
   docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [24, 26]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -74,7 +78,24 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
+      - name: Pin Docker builds to the Node matrix leg
+        run: |
+          set -eu
+          real_docker=$(command -v docker)
+          wrapper_dir="$RUNNER_TEMP/openpage-docker-bin"
+          mkdir -p "$wrapper_dir"
+          cat > "$wrapper_dir/docker" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "${1:-}" == "buildx" && "${2:-}" == "build" ]]; then
+            set -- "$1" "$2" --build-arg NODE_VERSION=${{ matrix.node-version }} "${@:3}"
+          fi
+          exec "$OPENPAGE_REAL_DOCKER" "$@"
+          EOF
+          chmod 0755 "$wrapper_dir/docker"
+          echo "OPENPAGE_REAL_DOCKER=$real_docker" >> "$GITHUB_ENV"
+          echo "$wrapper_dir" >> "$GITHUB_PATH"
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Report Docker runtime
