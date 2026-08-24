@@ -235,6 +235,29 @@ test("Docker CI policy rejects a matrix leg without its Node build argument", as
   assert.throws(() => assertDockerCiNodeMatrixPolicy(mutated));
 });
 
+test("Docker CI policy covers both matrix Dockerfile build paths", async () => {
+  const workflow = await sourceFile(".github/workflows/ci.yml");
+  const platforms = await sourceFile("scripts/docker/platforms.mjs");
+  const smoke = await sourceFile("scripts/docker/smoke.mjs");
+  const dockerJob = workflow.slice(workflow.indexOf("  docker:\n"));
+
+  assert.match(
+    platforms,
+    /"buildx",\s*"build"[\s\S]{0,180}"--platform"[\s\S]{0,180}"--output"/u,
+    "multi-arch validation must build the Dockerfile through Buildx",
+  );
+  assert.match(
+    smoke,
+    /"buildx",\s*"build"[\s\S]{0,180}"--load"[\s\S]{0,180}"--platform"/u,
+    "native smoke must build and load the Dockerfile through Buildx",
+  );
+  assert.match(
+    dockerJob,
+    /if \[\[ "\$\{1:-\}" == "buildx" && "\$\{2:-\}" == "build" \]\][\s\S]*--build-arg NODE_VERSION=\$\{\{ matrix\.node-version \}\}/u,
+    "every Buildx Dockerfile build must receive the matrix Node version",
+  );
+});
+
 test("Build and smoke scripts cannot publish container images", async () => {
   const platforms = await sourceFile("scripts/docker/platforms.mjs");
   const smoke = await sourceFile("scripts/docker/smoke.mjs");

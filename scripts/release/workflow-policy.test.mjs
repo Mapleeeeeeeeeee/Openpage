@@ -997,6 +997,22 @@ test("policy rejects a shared upgrade artifact upload without a Node 24 guard", 
   assert.throws(() => assertReleasePolicy(unguardedUpload));
 });
 
+test("policy rejects release smoke jobs without both supported Node legs", async () => {
+  const source = await readFile(
+    path.join(root, ".github/workflows/release.yml"),
+    "utf8",
+  );
+  for (const jobName of ["install-smoke", "upgrade-smoke"]) {
+    const job = jobSource(source, jobName);
+    const mutatedJob = job.replace(
+      "node-version: [24, 26]",
+      "node-version: [24]",
+    );
+    assert.notEqual(mutatedJob, job, `${jobName} matrix fixture is missing`);
+    assert.throws(() => assertReleasePolicy(source.replace(job, mutatedJob)));
+  }
+});
+
 test("policy rejects a floating macOS runner or incomplete candidate uninstall smoke", async () => {
   const source = await readFile(
     path.join(root, ".github/workflows/release.yml"),
