@@ -2,7 +2,6 @@ import { constants } from "node:fs";
 import { access, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { deflateRawSync } from "node:zlib";
 
 type SourceEntry = {
   name: string;
@@ -25,7 +24,7 @@ export const defaultDemoZipPath = path.join(
 );
 
 const utf8Flag = 0x0800;
-const compressionMethod = 8;
+const compressionMethod = 0;
 const dosTime = 0;
 const dosDate = 0x0021;
 const unixRegularFileMode = (0o100644 << 16) >>> 0;
@@ -41,7 +40,7 @@ export async function createDemoZip(
 
   for (const entry of entries) {
     const name = Buffer.from(entry.name, "utf8");
-    const compressed = deflateRawSync(entry.content, { level: 9 });
+    const compressed = entry.content;
     const checksum = crc32(entry.content);
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
