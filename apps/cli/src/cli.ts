@@ -152,13 +152,25 @@ export async function runCli(
   program
     .command("deploy")
     .description("deploy HTML, ZIP, or a directory")
-    .argument("<path>")
-    .option("--name <name>")
-    .option("--label <label>")
-    .option("--days <days>")
-    .option("--forever")
-    .option("--to <url-or-uuid>")
-    .option("--force")
+    .argument("<path>", "HTML file, ZIP, or directory with a root index.html")
+    .option("--name <name>", "human-readable Site name shown by `page list`")
+    .option("--label <label>", "label recorded on this deployment version")
+    .option(
+      "--days <days>",
+      `expire the Site after N days of inactivity (${MIN_SITE_RETENTION_DAYS}-${MAX_SITE_RETENTION_DAYS})`,
+    )
+    .option(
+      "--forever",
+      "keep the Site until it is deleted, ignoring any finite server default",
+    )
+    .option(
+      "--to <url-or-uuid>",
+      "publish the next version of an existing Site instead of creating one",
+    )
+    .option(
+      "--force",
+      "replace a newer active deployment after a stale deployment conflict",
+    )
     .action(async (artifactPath: string, options: DeployOptions, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, true);
@@ -192,12 +204,24 @@ export async function runCli(
   audit
     .command("list")
     .description("list one page of audit events")
-    .option("--since <duration>")
-    .option("--action <action>")
-    .option("--resource <site-id>")
-    .option("--outcome <outcome>")
-    .option("--limit <count>")
-    .option("--cursor <cursor>")
+    .option(
+      "--since <duration>",
+      "only events newer than this age, written as 30s, 15m, 12h, 7d, or 2w",
+    )
+    .option(
+      "--action <action>",
+      "filter by action: site.created, deployment.published, deployment.rolled_back, retention.changed, site.restored, site.expired, site.purged, site.deleted",
+    )
+    .option("--resource <site-id>", "filter by Site UUID")
+    .option(
+      "--outcome <outcome>",
+      "filter by outcome: succeeded, rejected, or failed",
+    )
+    .option("--limit <count>", "events per page, 1 through 500 (default 100)")
+    .option(
+      "--cursor <cursor>",
+      "continue a previous page; cannot be combined with filters",
+    )
     .action(async (options: AuditListCommandOptions, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
@@ -213,7 +237,10 @@ export async function runCli(
   program
     .command("show")
     .description("show a Site")
-    .argument("<url-or-uuid>")
+    .argument(
+      "<url-or-uuid>",
+      "Artifact URL or Site UUID; `page list` shows both",
+    )
     .action(async (target: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
@@ -226,7 +253,10 @@ export async function runCli(
   program
     .command("history")
     .description("show deployment history")
-    .argument("<url-or-uuid>")
+    .argument(
+      "<url-or-uuid>",
+      "Artifact URL or Site UUID; `page list` shows both",
+    )
     .action(async (target: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
@@ -239,8 +269,14 @@ export async function runCli(
   program
     .command("rollback")
     .description("activate an existing deployment version")
-    .argument("<url-or-uuid>")
-    .argument("<version>")
+    .argument(
+      "<url-or-uuid>",
+      "Artifact URL or Site UUID; `page list` shows both",
+    )
+    .argument(
+      "<version>",
+      "version number to activate; `page history` lists them",
+    )
     .action(async (target: string, version: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
@@ -254,9 +290,15 @@ export async function runCli(
   program
     .command("retention")
     .description("change Site retention")
-    .argument("<url-or-uuid>")
-    .option("--days <days>")
-    .option("--forever")
+    .argument(
+      "<url-or-uuid>",
+      "Artifact URL or Site UUID; `page list` shows both",
+    )
+    .option(
+      "--days <days>",
+      `expire the Site after N days of inactivity (${MIN_SITE_RETENTION_DAYS}-${MAX_SITE_RETENTION_DAYS})`,
+    )
+    .option("--forever", "keep the Site until it is deleted")
     .action(async (target: string, options: RetentionOptions, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
@@ -271,7 +313,10 @@ export async function runCli(
   program
     .command("restore")
     .description("restore an expired Site")
-    .argument("<url-or-uuid>")
+    .argument(
+      "<url-or-uuid>",
+      "Artifact URL or Site UUID; `page list` shows both",
+    )
     .action(async (target: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
@@ -284,8 +329,11 @@ export async function runCli(
   program
     .command("delete")
     .description("permanently delete a Site")
-    .argument("<url-or-uuid>")
-    .option("--yes")
+    .argument(
+      "<url-or-uuid>",
+      "Artifact URL or Site UUID; `page list` shows both",
+    )
+    .option("--yes", "confirm permanent deletion of the Site and every version")
     .action(async (target: string, options: { yes?: boolean }, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, false);
@@ -301,7 +349,10 @@ export async function runCli(
   program
     .command("open")
     .description("open a Site in the default browser")
-    .argument("<url-or-uuid>")
+    .argument(
+      "<url-or-uuid>",
+      "Artifact URL or Site UUID; `page list` shows both",
+    )
     .action(async (target: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateOutputMode(globalOptions, true);
@@ -402,8 +453,9 @@ function addConfigCommands(
 
   config
     .command("set")
-    .argument("<key>")
-    .argument("<value>")
+    .description("store a config value")
+    .argument("<key>", "config key; only api-url is supported")
+    .argument("<value>", "Management API origin to store")
     .action(async (key: string, value: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateConfigCommand(key, globalOptions);
@@ -416,7 +468,8 @@ function addConfigCommands(
 
   config
     .command("get")
-    .argument("<key>")
+    .description("show the effective value and where it came from")
+    .argument("<key>", "config key; only api-url is supported")
     .action(async (key: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateConfigCommand(key, globalOptions);
@@ -437,7 +490,8 @@ function addConfigCommands(
 
   config
     .command("unset")
-    .argument("<key>")
+    .description("remove a stored config value")
+    .argument("<key>", "config key; only api-url is supported")
     .action(async (key: string, _options, command) => {
       const globalOptions = command.optsWithGlobals() as GlobalOptions;
       validateConfigCommand(key, globalOptions);
@@ -448,27 +502,30 @@ function addConfigCommands(
       });
     });
 
-  config.command("list").action(async (_options, command) => {
-    const globalOptions = command.optsWithGlobals() as GlobalOptions;
-    validateConfigCommand(null, globalOptions);
-    const stored = await dependencies.configStore.read();
-    const effective = resolveApiUrl({
-      environment: dependencies.environment,
-      userValue: stored?.apiUrl ?? null,
-    });
-    dependencies.setResult({
-      data: {
-        values: {
-          "api-url": {
-            stored: stored?.apiUrl ?? null,
-            effective: effective.value,
-            source: effective.source,
+  config
+    .command("list")
+    .description("show every config value and its source")
+    .action(async (_options, command) => {
+      const globalOptions = command.optsWithGlobals() as GlobalOptions;
+      validateConfigCommand(null, globalOptions);
+      const stored = await dependencies.configStore.read();
+      const effective = resolveApiUrl({
+        environment: dependencies.environment,
+        userValue: stored?.apiUrl ?? null,
+      });
+      dependencies.setResult({
+        data: {
+          values: {
+            "api-url": {
+              stored: stored?.apiUrl ?? null,
+              effective: effective.value,
+              source: effective.source,
+            },
           },
         },
-      },
-      humanLines: [`api-url = ${effective.value} (${effective.source})`],
+        humanLines: [`api-url = ${effective.value} (${effective.source})`],
+      });
     });
-  });
 }
 
 function validateConfigCommand(

@@ -130,6 +130,7 @@ export function createCommandHandlers(
           humanLines: [
             `Deployed version ${deployment.versionNumber}`,
             `Site: ${site.id}`,
+            ...formatLifecycleLines(site),
             `URL: ${site.artifactUrl}`,
           ],
           artifactUrl: site.artifactUrl,
@@ -345,9 +346,31 @@ function formatSite(site: SiteDetailResponse): string[] {
     `Name: ${terminalSafeText(site.name)}`,
     `Status: ${site.lifecycle.status}`,
     `Active version: ${activeDeployment(site).versionNumber}`,
-    `Retention: ${formatRetention(site.retention)}`,
+    ...formatLifecycleLines(site),
     `URL: ${site.artifactUrl}`,
   ];
+}
+
+/**
+ * Renders the retention policy plus whichever deadline the lifecycle carries.
+ *
+ * Permanent Sites contribute a single `Retention:` line. Finite Sites add
+ * `Expires:`, and expired Sites add `Purge after:`, so the deadline that
+ * decides whether `page restore` still works is visible without a second
+ * command.
+ */
+function formatLifecycleLines(site: SiteDetailResponse): string[] {
+  const retentionLine = `Retention: ${formatRetention(site.retention)}`;
+  if (site.lifecycle.status === "expired") {
+    return [
+      retentionLine,
+      `Expired: ${site.lifecycle.expiredAt}`,
+      `Purge after: ${site.lifecycle.purgeAfter}`,
+    ];
+  }
+  return site.lifecycle.expiresAt === null
+    ? [retentionLine]
+    : [retentionLine, `Expires: ${site.lifecycle.expiresAt}`];
 }
 
 function formatHistory(site: SiteDetailResponse): string[] {

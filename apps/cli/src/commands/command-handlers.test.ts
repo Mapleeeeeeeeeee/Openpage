@@ -55,7 +55,13 @@ describe("remote command handlers", () => {
         site: detail(),
         deployment: detail().deployments[0],
       },
-      humanLines: ["Deployed version 1", `Site: ${SITE_ID}`, `URL: ${URL}`],
+      humanLines: [
+        "Deployed version 1",
+        `Site: ${SITE_ID}`,
+        "Retention: 14 days",
+        "Expires: 2026-09-02T00:01:00.000Z",
+        `URL: ${URL}`,
+      ],
       artifactUrl: URL,
     });
     expect(prepared.dispose).toHaveBeenCalledOnce();
@@ -338,6 +344,7 @@ describe("remote command handlers", () => {
         "Status: active",
         "Active version: 1",
         "Retention: 14 days",
+        "Expires: 2026-09-02T00:01:00.000Z",
         `URL: ${URL}`,
       ],
     });
@@ -355,6 +362,79 @@ describe("remote command handlers", () => {
       ],
     });
   });
+
+  it.each([
+    {
+      lifecycle: "a permanent Site",
+      site: detail({
+        retention: { mode: "forever" },
+        lifecycle: {
+          status: "active",
+          lastActivityAt: "2026-08-19T00:01:00.000Z",
+          expiresAt: null,
+        },
+      }),
+      expected: ["Retention: forever"],
+    },
+    {
+      lifecycle: "a Site that still has time left",
+      site: detail(),
+      expected: ["Retention: 14 days", "Expires: 2026-09-02T00:01:00.000Z"],
+    },
+    {
+      lifecycle: "an expired Site that restore can still recover",
+      site: detail({
+        lifecycle: {
+          status: "expired",
+          lastActivityAt: "2026-08-19T00:01:00.000Z",
+          expiredAt: "2026-09-02T00:01:00.000Z",
+          purgeAfter: "2026-09-05T00:01:00.000Z",
+        },
+      }),
+      expected: [
+        "Retention: 14 days",
+        "Expired: 2026-09-02T00:01:00.000Z",
+        "Purge after: 2026-09-05T00:01:00.000Z",
+      ],
+    },
+  ])(
+    "states the retention deadline of $lifecycle without a second command",
+    async ({ site, expected }) => {
+      const pageApi = fakePageApi();
+      vi.mocked(pageApi.createSite).mockResolvedValue(apiResult(site));
+      vi.mocked(pageApi.resolveSite).mockResolvedValue(apiResult(site));
+      const handlers = createCommandHandlers({
+        artifactPreparer: preparer(preparedArtifact()),
+        pageApiFactory: () => pageApi,
+      });
+
+      const deployed = await handlers.deploy({
+        ...context(),
+        cwd: "/workspace/project",
+        path: "index.html",
+        force: false,
+      });
+      const shown = await handlers.show({
+        ...context(),
+        target: { kind: "site-id", siteId: SITE_ID },
+      });
+
+      expect(deployed.humanLines).toEqual([
+        "Deployed version 1",
+        `Site: ${SITE_ID}`,
+        ...expected,
+        `URL: ${URL}`,
+      ]);
+      expect(shown.humanLines).toEqual([
+        `Site: ${SITE_ID}`,
+        "Name: Report",
+        `Status: ${site.lifecycle.status}`,
+        "Active version: 1",
+        ...expected,
+        `URL: ${URL}`,
+      ]);
+    },
+  );
 
   it("keeps terminal controls out of human list, show, and history output", async () => {
     const pageApi = fakePageApi();

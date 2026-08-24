@@ -207,6 +207,7 @@ Server validation、upload 中斷、storage、metadata 或 active-version切換�
 ```text
 Deployed version 1
 Site: 550e8400-e29b-41d4-a716-446655440000
+Retention: forever
 URL: http://127.0.0.1:3001/s/550e8400-e29b-41d4-a716-446655440000/
 ```
 

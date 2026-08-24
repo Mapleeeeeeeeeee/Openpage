@@ -20,7 +20,7 @@ page <command> --help
 
 使用 CLI 已設定的 Management API URL。若使用者為目前任務提供另一個 Server，在指令中加入 `--api-url <url>`。只有使用者要求變更設定時，才執行 `page config set api-url <url>`。
 
-需要讀取結果或將結果用於後續指令時，加入 `--json`。使用者明確要求在瀏覽器開啟頁面時，執行不含 `--json` 的 `page open`。
+預設用人類可讀輸出。`page deploy` 會印出版本號、Site ID、retention（有期限時再加上到期時間）與 Artifact URL，足以完成回報。只有要把欄位程式化地餵進下一個指令時才加 `--json`，並且只取需要的欄位，不要讓完整回應進入對話。只需要網址時用 `--quiet`。使用者明確要求在瀏覽器開啟頁面時，執行不含 `--json` 的 `page open`。
 
 ## 新站點預設永久保留
 
@@ -44,6 +44,16 @@ Site 到達 `expiresAt` 後會變成 expired，公開 Artifact URL 回傳 404。
 - 在瀏覽器開啟頁面：`page open <artifact-url-or-site-id>`
 
 `deploy` 接受 HTML 檔案、目錄或 ZIP 檔案。名稱、標籤、保留期限與 force 等選項，以目前版本的 `page deploy --help` 為準。回報 CLI 傳回的正式 Artifact URL，不自行組合網址。
+
+#### deploy 的來源格式
+
+- 單一 HTML 檔案：檔案本身就是入口。
+- 目錄：根目錄必須有 `index.html`，CLI 會打包整個目錄上傳。
+- ZIP：根目錄同樣必須有 `index.html`。
+
+根目錄缺少 `index.html` 時 Server 會拒絕發布，並指出缺少入口檔案。
+
+Artifact URL 的路徑形式是 `/s/<site-id>/`，站點內容掛在這一層底下。頁面引用 CSS、圖片、JSON 一律用相對路徑（`assets/logo.svg`）。用開頭是斜線的絕對路徑（`/assets/logo.svg`）會指向網域根目錄而讀不到，而且入口 HTML 仍然正常回應，部署看起來是成功的。
 
 ### 管理既有頁面
 
@@ -77,3 +87,16 @@ Site 到達 `expiresAt` 後會變成 expired，公開 Artifact URL 回傳 404。
 使用 `page` 完成 Openpage Client 操作。Server 部署、直接呼叫 Management HTTP、存取 SQLite、管理憑證與修改基礎設施，交由 Server 維運流程處理。
 
 變更成功後，回報 Site ID、相關的 active version 或 retention，以及 CLI 傳回的正式 Artifact URL。
+
+## 回報格式
+
+Artifact URL 放在獨立的 fenced code block，一行一個，行內不加其他文字：
+
+```
+<第一個站點的 Artifact URL>
+<第二個站點的 Artifact URL>
+```
+
+URL 不寫進表格，也不寫成行內 code。Site ID 是 UUID，使用者無法用肉眼校對，只能整行複製；表格的欄位邊界會跟著被選走。
+
+多個 Site 時，先用一個 code block 依序列出全部 URL，再用文字說明每一行對應哪個站點。Site ID、版本號與 retention 可以用表格或條列，只有 URL 有這個限制。
