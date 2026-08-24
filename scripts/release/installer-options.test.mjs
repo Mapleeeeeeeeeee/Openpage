@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -53,6 +60,67 @@ test("generated installer is current and exposes the fixed public options", asyn
     "--purge-config",
   ]) {
     assert.match(result.stdout, new RegExp(option.replaceAll("-", "\\-")));
+  }
+});
+
+test("client runtime manifests and installer accept exactly Node.js 24.x or 26.x without pnpm", async () => {
+  const [rootManifest, cliManifest, template] = await Promise.all([
+    readFile(path.join(repositoryRoot, "package.json"), "utf8").then(
+      JSON.parse,
+    ),
+    readFile(path.join(repositoryRoot, "apps/cli/package.json"), "utf8").then(
+      JSON.parse,
+    ),
+    readFile(
+      path.join(repositoryRoot, "scripts/release/install-page.template.sh"),
+      "utf8",
+    ),
+  ]);
+  const expectedEngine = ">=24 <25 || >=26 <27";
+
+  assert.deepEqual(rootManifest.engines, { node: expectedEngine });
+  assert.deepEqual(cliManifest.engines, { node: expectedEngine });
+  assert.equal(cliManifest.packageManager, undefined);
+  assert.match(template, /Node\.js 24\.x or 26\.x is required/u);
+  assert.doesNotMatch(template, /Node\.js 24 is required/u);
+  assert.doesNotMatch(template, /pnpm/u);
+});
+
+test("installer accepts both supported majors and rejects other majors before download", async (t) => {
+  for (const [version, expectedStatus] of [
+    ["24.14.0", 0],
+    ["26.3.0", 0],
+    ["25.0.0", 1],
+    ["27.0.0", 1],
+  ]) {
+    await t.test(`handles Node.js ${version}`, async () => {
+      const nodeDirectory = await createNodeVersionFixture(version);
+      try {
+        const result = await invoke(["--help"], {
+          env: {
+            ...process.env,
+            PATH: `${nodeDirectory}${path.delimiter}${runtimePath}`,
+          },
+        });
+
+        assert.equal(result.status, expectedStatus);
+        if (expectedStatus === 0) {
+          assert.match(result.stdout, /Usage: install-page\.sh/u);
+          assert.equal(result.stderr, "");
+        } else {
+          assert.match(
+            result.stderr,
+            /Node\.js 24\.x or 26\.x is required \(found Node\.js /u,
+          );
+          assert.match(
+            result.stderr,
+            /Install Node\.js 24\.x or 26\.x and rerun/u,
+          );
+        }
+      } finally {
+        await rm(nodeDirectory, { recursive: true, force: true });
+      }
+    });
   }
 });
 
@@ -131,6 +199,31 @@ test("public installer keeps GitHub origins fixed while the external harness rem
 
 function escapePattern(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+async function createNodeVersionFixture(version) {
+  const directory = await mkdtemp(
+    path.join(os.tmpdir(), "openpage-node-version-"),
+  );
+  const node = path.join(directory, "node");
+  await writeFile(
+    node,
+    `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "-p" ]; then
+  printf '%s\\n' '${version}'
+  exit 0
+fi
+exec ${shellQuote(process.execPath)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  await chmod(node, 0o755);
+  return directory;
+}
+
+function shellQuote(value) {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
 for (const [name, args, expected] of [

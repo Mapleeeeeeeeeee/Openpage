@@ -35,10 +35,12 @@ const expectedModuleBases = [
   "dist/output/renderer",
   "dist/package-metadata",
   "dist/runtime/browser-launcher",
+  "dist/runtime/node-runtime",
   "dist/runtime/signal-context",
   "dist/targets/site-target",
 ];
 const generatedSuffixes = [".d.ts", ".d.ts.map", ".js", ".js.map"];
+export const SUPPORTED_NODE_ENGINE = ">=24 <25 || >=26 <27";
 
 export const expectedCliPackFiles = [
   "LICENSE",
@@ -60,6 +62,12 @@ export function verifyCliPack(options) {
   assert.equal(options.packedPackage.version, options.sourcePackage.version);
   assert.equal(options.sourcePackage.license, LICENSE_IDENTIFIER);
   assert.equal(options.packedPackage.license, LICENSE_IDENTIFIER);
+  assert.deepEqual(options.sourcePackage.engines, {
+    node: SUPPORTED_NODE_ENGINE,
+  });
+  assert.deepEqual(options.packedPackage.engines, {
+    node: SUPPORTED_NODE_ENGINE,
+  });
   assert.equal(
     createHash("sha256").update(options.licenseBytes).digest("hex"),
     LICENSE_SHA256,

@@ -3,10 +3,22 @@
 import { realpath } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-import { runCli } from "./cli.js";
-import { createSignalContext } from "./runtime/signal-context.js";
+import { getUnsupportedNodeRuntimeDiagnostic } from "./runtime/node-runtime.js";
 
 export async function main(argv: readonly string[] = process.argv.slice(2)) {
+  const runtimeDiagnostic = getUnsupportedNodeRuntimeDiagnostic(
+    process.versions.node,
+  );
+  if (runtimeDiagnostic !== null) {
+    process.stderr.write(`${runtimeDiagnostic}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const [{ runCli }, { createSignalContext }] = await Promise.all([
+    import("./cli.js"),
+    import("./runtime/signal-context.js"),
+  ]);
   const signalContext = createSignalContext();
   try {
     process.exitCode = await runCli(argv, { signalContext });

@@ -4,6 +4,9 @@
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24 <25 || >=26 <27"
+  },
   "bin": {
     "page": "./dist/main.js"
   },

@@ -10,8 +10,12 @@ for command_name in node curl tar cat; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 
-node_major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null) || fail "could not run Node.js"
-[ "$node_major" = "24" ] || fail "Node.js 24 is required (found ${node_major:-unknown})"
+node_version=$(node -p 'process.versions.node' 2>/dev/null) || fail "could not run Node.js"
+node_major=${node_version%%.*}
+case "$node_major" in
+  24|26) ;;
+  *) fail "Node.js 24.x or 26.x is required (found Node.js ${node_version:-unknown}). Install Node.js 24.x or 26.x and rerun." ;;
+esac
 
 installer_tmp=$(mktemp -d "${TMPDIR:-/tmp}/openpage-installer.XXXXXX") || fail "could not create temporary directory"
 cleanup() {

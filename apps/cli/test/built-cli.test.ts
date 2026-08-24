@@ -54,6 +54,39 @@ describe("built page binary", () => {
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("reports an actionable diagnostic before loading the CLI on an unsupported Node.js major", async () => {
+    const runtimeOverride = path.join(
+      isolatedHome,
+      "unsupported-node-runtime.cjs",
+    );
+    await writeFile(
+      runtimeOverride,
+      'Object.defineProperty(process.versions, "node", { value: "25.0.0" });\n',
+    );
+
+    const result = spawnSync(
+      process.execPath,
+      ["--require", runtimeOverride, builtMain, "--help"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: isolatedHome,
+          XDG_CONFIG_HOME: path.join(isolatedHome, "config"),
+        },
+      },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe(
+      "UNSUPPORTED_NODE_RUNTIME: Openpage CLI requires Node.js 24.x or 26.x. Found Node.js 25.0.0. Install Node.js 24.x or 26.x and rerun.\n",
+    );
+    await expect(
+      stat(path.join(isolatedHome, "config", "openpage")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("runs help, version, and commands through an installed bin symlink", async () => {
     const binDirectory = path.join(isolatedHome, "installed-bin");
     const binPath = path.join(binDirectory, "page");

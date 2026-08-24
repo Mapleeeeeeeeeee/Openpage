@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { expectedCliPackFiles, verifyCliPack } from "../cli-pack-check.mjs";
+import {
+  expectedCliPackFiles,
+  SUPPORTED_NODE_ENGINE,
+  verifyCliPack,
+} from "../cli-pack-check.mjs";
 
 const licenseBytes = await readFile(new URL("../../LICENSE", import.meta.url));
 
 const validPack = () => ({
-  sourcePackage: { version: "9.8.7-fixture", license: "Apache-2.0" },
+  sourcePackage: {
+    version: "9.8.7-fixture",
+    license: "Apache-2.0",
+    engines: { node: SUPPORTED_NODE_ENGINE },
+  },
   manifest: {
     name: "@static-html-publishing/cli",
     version: "9.8.7-fixture",
@@ -17,6 +25,7 @@ const validPack = () => ({
     version: "9.8.7-fixture",
     license: "Apache-2.0",
     bin: { page: "./dist/main.js" },
+    engines: { node: SUPPORTED_NODE_ENGINE },
   },
   mainSource: "#!/usr/bin/env node\nexport {};\n",
   mainMode: 0o100755,
@@ -72,6 +81,16 @@ test("CLI pack verifier rejects packed package version drift", () => {
   const pack = validPack();
   pack.packedPackage.version = "9.8.6-stale";
   assert.throws(() => verifyCliPack(pack));
+});
+
+test("CLI pack verifier rejects runtime manifest drift", () => {
+  const sourceDrift = validPack();
+  sourceDrift.sourcePackage.engines.node = ">=24";
+  assert.throws(() => verifyCliPack(sourceDrift));
+
+  const packedDrift = validPack();
+  packedDrift.packedPackage.engines.node = ">=24";
+  assert.throws(() => verifyCliPack(packedDrift));
 });
 
 test("CLI pack verifier rejects a non-executable target or missing shebang", () => {
