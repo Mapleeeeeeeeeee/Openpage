@@ -4,7 +4,7 @@
 
 Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monorepo、安裝 pnpm、建置多個 private workspace package，再自行設定 API URL。公開 repository 也沒有 CI、GitHub Release 或可驗證的安裝資產。這讓「Server 由管理者部署、使用者只安裝 client」的模式無法交付。
 
-本功能要讓 macOS 與 Linux 使用者只準備 Node.js 24，就能從 GitHub Release 安裝、升級或移除 `page`。同一個安裝器也可選擇安裝供 Codex 或 Claude Code 使用的 Openpage Skills，但純 CLI 安裝不會被迫修改 Agent 設定。
+本功能要讓 macOS 與 Linux 使用者只準備 Node.js 24.x 或 26.x，就能從 GitHub Release 安裝、升級或移除 `page`。同一個安裝器也可選擇安裝供 Codex 或 Claude Code 使用的 Openpage Skills，但純 CLI 安裝不會被迫修改 Agent 設定。
 
 ## 使用者角色
 
@@ -20,7 +20,7 @@ Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monor
 
 ## 設計意圖
 
-- Release bundle 自含所有 production JavaScript dependencies；使用者只需要 Node.js 24，不需要 git、npm 或 pnpm。
+- Release bundle 自含所有 production JavaScript dependencies；使用者只需要 Node.js 24.x 或 26.x，不需要 git、npm 或 pnpm。
 - 同一份 JavaScript bundle支援 macOS/Linux 的 x64 與 arm64，不為相同內容製造四份平台資產。
 - Installer 同時支援互動與非互動模式。有人操作且可存取終端機時可詢問；CI、Agent 或 flags 明確時不等待輸入。
 - 非互動安全預設為只安裝 CLI、不改 API URL、不安裝 Skills。
@@ -33,7 +33,7 @@ Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monor
 
 ### Journey 1：Client 使用者互動安裝
 
-前置條件：macOS 或 Linux、Node.js 24、可連線 GitHub Releases。
+前置條件：macOS 或 Linux、Node.js 24.x 或 26.x、可連線 GitHub Releases。
 
 1. 使用者執行 installer，installer 顯示版本與預定安裝路徑。
 2. 使用者可接受預設路徑或輸入自訂 prefix。
@@ -96,7 +96,7 @@ Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monor
 
 - GitHub不可達、asset缺失、checksum不符、archive損壞或空間不足：安裝失敗且舊版本不變。
 - Release bundle缺檔、含額外檔案、危險symlink或版本不符：CI與Installer都拒絕。
-- Node不是24.x：Installer在下載前拒絕並提供修正方式。
+- Node不是24.x或26.x：Installer在下載前拒絕並提供修正方式。
 
 ### 使用者誤操作
 
@@ -127,7 +127,7 @@ Openpage 已有可用的 `page` CLI，但外部使用者目前必須取得 monor
 
 ## Acceptance Criteria
 
-- Given 一台只有Node.js 24的macOS或Linux機器
+- Given 一台只有Node.js 24.x或26.x的macOS或Linux機器
   When 使用者執行non-interactive installer
   Then 不使用git/npm/pnpm/sudo即可執行正確版本的`page --version`。
 

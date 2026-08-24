@@ -21,7 +21,7 @@ CLI 是新的 private workspace package `apps/cli`，binary 名稱為 `page`。�
 | Orval 8.24.0 Fetch client                            | 成功產生 multipart `FormData`、status discriminated response 與 runtime fetch injection；generated source通過 TypeScript 7.0.2 typecheck與Vite 8.2.0 build；Node 24以`File("site.zip")`呼叫後，multipart filename仍是`site.zip`                     | 採用                                                                    |
 | `openapi-typescript` 7.13.0 + `openapi-fetch` 0.17.0 | npm peer contract只接受TypeScript `^5.x`；以`--legacy-peer-deps`安裝後，在TypeScript 7.0.2執行generator時因compiler API不相容而停止於`ts.factory.createKeywordTypeNode`；`openapi-fetch`另需每次提供multipart `bodySerializer`                      | 不採用                                                                  |
 | Fastify route schema + Zod                           | `@fastify/swagger` 9.8.1與`fastify-type-provider-zod` 7.0.0從`z.file()`產出OpenAPI 3.1的`type: string, format: binary`；`attachFieldsToBody: false`下，route-specific body compiler略過整體body後，真multipart request仍由`request.parts()`成功處理 | 採用                                                                    |
-| Commander 15.0.0、env-paths 4.0.0、open 11.0.1       | 三者的Node engine分別為`>=22.12.0`、`>=20`、`>=20`；符合Node 24                                                                                                                                                                                     | 分別用於CLI grammar、user config location與OS browser launch            |
+| Commander 15.0.0、env-paths 4.0.0、open 11.0.1       | 三者的Node engine分別為`>=22.12.0`、`>=20`、`>=20`；符合Node 24／26                                                                                                                                                                                     | 分別用於CLI grammar、user config location與OS browser launch            |
 | yazl 3.3.1                                           | 提供stream/backpressure、lazy file open、固定mtime/mode/compression與ZIP64                                                                                                                                                                          | 用於directory打包                                                       |
 | Prettier 3.9.6                                       | Orval的peer dependency，Node engine為`>=14`                                                                                                                                                                                                         | exact pin並明確用作generated client formatter，確保不同安裝時間輸出一致 |
 
@@ -51,7 +51,7 @@ TypeError: Cannot read properties of undefined (reading 'createKeywordTypeNode')
 
 </details>
 
-Orval 8.24.0要求Node.js `>=22.18.0`，符合專案Node 24限制。Fetch client能注入runtime fetch並保留HTTP status，適合Web與CLI各自提供base URL、timeout及未來credential。[Orval Fetch client](https://orval.dev/docs/guides/fetch/)、[Orval output options](https://orval.dev/docs/reference/configuration/output/)
+Orval 8.24.0要求Node.js `>=22.18.0`，符合專案Node 24／26支援範圍。Fetch client能注入runtime fetch並保留HTTP status，適合Web與CLI各自提供base URL、timeout及未來credential。[Orval Fetch client](https://orval.dev/docs/guides/fetch/)、[Orval output options](https://orval.dev/docs/reference/configuration/output/)
 
 `openapi-fetch`維護者已在2026 roadmap宣布進入maintenance mode；`openapi-typescript`本身仍持續維護，但目前版本的TypeScript peer與本專案不相容。[openapi-typescript 2026 roadmap](https://github.com/openapi-ts/openapi-typescript/discussions/2559)、[openapi-fetch multipart serializer](https://openapi-ts.dev/openapi-fetch/api)
 
@@ -476,7 +476,7 @@ Server仍獨自持有可由environment調整的upload bytes、extracted bytes、
 
 ### File-backed multipart body
 
-HTML、使用者提供的ZIP與directory產生的temp ZIP都以Node 24 stable `fs.openAsBlob(path, { type })`建立file-backed Blob，再用`new File([blob], sourceFilename, { type })`保留multipart filename。ArtifactPreparer與adapter不得呼叫`readFile`、`Blob.arrayBuffer()`或先建立完整`Buffer`；fetch從file-backed Blob按需讀取，Server仍以streaming multipart接收。[Node.js 24.14 `fs.openAsBlob`](https://nodejs.org/download/release/v24.14.0/docs/api/fs.html#fsopenasblobpath-options)
+HTML、使用者提供的ZIP與directory產生的temp ZIP都以 Node.js 24.x／26.x stable `fs.openAsBlob(path, { type })` 建立 file-backed Blob，再用 `new File([blob], sourceFilename, { type })` 保留 multipart filename。ArtifactPreparer與adapter不得呼叫`readFile`、`Blob.arrayBuffer()`或先建立完整`Buffer`；fetch從file-backed Blob按需讀取，Server仍以streaming multipart接收。[Node.js `fs.openAsBlob`](https://nodejs.org/api/fs.html#fsopenasblobpath-options)
 
 `ArtifactFileFactory.open(path, contentType)`封裝`openAsBlob`，production composition只注入這個file-backed implementation；unit可注入recording Blob但command無buffer fallback。Source filename由validated basename或固定`artifact.zip`傳入`File`，不接受generated client使用預設`blob` filename。
 

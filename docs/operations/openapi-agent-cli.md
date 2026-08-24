@@ -12,7 +12,7 @@ node apps/cli/dist/main.js --help
 
 以下範例以 `page` 代表 `node apps/cli/dist/main.js`。若內部套件系統安裝了 `@static-html-publishing/cli`，package 的 executable 名稱也是 `page`。
 
-CLI 需要 Node.js 24。Management API 必須已啟動；本機預設位置是 `http://localhost:3000`。
+CLI 需要 Node.js 24.x 或 26.x。Management API 必須已啟動；本機預設位置是 `http://localhost:3000`。
 
 ## 設定一次 API 位置
 

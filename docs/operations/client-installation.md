@@ -5,7 +5,7 @@
 `install-page.sh` 安裝 `page` CLI，並可選擇安裝 Codex 或 Claude Code Skills。它不安裝 Node.js、不啟動 Server、不建立資料庫，也不修改 shell rc 檔。使用前需要：
 
 - macOS 或 Linux
-- Node.js 24.x
+- Node.js 24.x 或 26.x
 - `curl`、`tar` 與一般系統工具
 - 已部署 Server 的 Management API URL
 

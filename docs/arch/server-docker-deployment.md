@@ -2,7 +2,7 @@
 
 ## 容器沿用同一個 production entrypoint
 
-本功能新增單機、單 replica 的 Docker 部署方式，不建立第二套 Server 啟動流程。Image 使用 Node.js 24 Debian slim multi-stage build；builder 透過 pnpm workspace 完成 build 與 production deploy，runtime 只保留可執行檔、production dependencies、migrations、web assets 與 Apache-2.0 `LICENSE`。Container 以 non-root user 執行，`/data` 是唯一需要持久化的目錄。
+本功能新增單機、單 replica 的 Docker 部署方式，不建立第二套 Server 啟動流程。Image 使用 Node.js 24.x 或 26.x Debian slim multi-stage build；builder 透過 pnpm workspace 完成 build 與 production deploy，runtime 只保留可執行檔、production dependencies、migrations、web assets 與 Apache-2.0 `LICENSE`。Container 以 non-root user 執行，`/data` 是唯一需要持久化的目錄。
 
 Docker Compose 在 container 內啟用 Management、Artifact、Metrics 三個 listener，對 host 則預設全部只綁 `127.0.0.1`。公開流量仍由 reverse proxy 提供 TLS；Management 需要另加 SSO、Basic Auth、IP allowlist 或 private network 保護。這一版不發布 GHCR image，也不支援多 replica。
 
@@ -32,18 +32,18 @@ Runtime `WORKDIR` 是 `/opt/openpage`，啟動命令固定為 exec-form `node ap
 
 ### 新建
 
-| File                                          | Purpose                                                                                                                                                               |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Dockerfile`                                  | 建立 Node.js 24 Debian multi-stage image，輸出符合 `defaultApplicationPaths()` 的 runtime layout，設定 non-root user、healthcheck 與 exec-form command。              |
-| `.dockerignore`                               | 排除 `.git`、local `node_modules`、`dist`、coverage、performance results、data、release assets、editor files 與 `.env`，避免本機產物或 secret 進入 build context。    |
-| `compose.yaml`                                | 定義單一 Server service、三個 listener、host-loopback port publishing、named volume、read-only root filesystem、tmpfs與shutdown grace period；沿用image healthcheck。 |
-| `.env.docker.example`                         | 提供兩個不同 public hostnames、host bind address 與 host port 的設定範例，不放 token 或 credentials。                                                                 |
-| `deploy/Caddyfile.example`                    | 提供可執行的 Host-based routing 與 Management Basic Auth 範例；只處理內部 HTTP proxy，TLS certificate 由 operator 管理。                                              |
-| `scripts/docker/platforms.mjs`                | 以 Buildx 建置不推送的 linux/amd64 與 linux/arm64 OCI layout，解析 index/manifests 並驗證兩個 platform 都存在。                                                       |
-| `scripts/docker/smoke.mjs`                    | 使用真實 `docker compose` build/run 驗證 image、發布、Artifact、Metrics、SIGTERM與重啟持久性。                                                                        |
-| `scripts/docker/smoke-state.mjs`              | 定義 smoke resource名稱、ownership label、state schema與驗證規則。                                                                                                    |
-| `scripts/docker/cleanup.mjs`                  | 只依通過identity驗證的state清理由同一次smoke建立的container、network、volume與image。                                                                                 |
-| `docs/operations/server-docker-deployment.md` | 說明首次啟動、reverse proxy、health、metrics、backup/restore、升級與限制。                                                                                            |
+| File                                          | Purpose                                                                                                                                                                                 |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Dockerfile`                                  | 以 `NODE_VERSION=24` 或 `NODE_VERSION=26` 建立 Debian multi-stage image，輸出符合 `defaultApplicationPaths()` 的 runtime layout，設定 non-root user、healthcheck 與 exec-form command。 |
+| `.dockerignore`                               | 排除 `.git`、local `node_modules`、`dist`、coverage、performance results、data、release assets、editor files 與 `.env`，避免本機產物或 secret 進入 build context。                      |
+| `compose.yaml`                                | 定義單一 Server service、三個 listener、host-loopback port publishing、named volume、read-only root filesystem、tmpfs與shutdown grace period；沿用image healthcheck。                   |
+| `.env.docker.example`                         | 提供兩個不同 public hostnames、host bind address 與 host port 的設定範例，不放 token 或 credentials。                                                                                   |
+| `deploy/Caddyfile.example`                    | 提供可執行的 Host-based routing 與 Management Basic Auth 範例；只處理內部 HTTP proxy，TLS certificate 由 operator 管理。                                                                |
+| `scripts/docker/platforms.mjs`                | 以 Buildx 建置不推送的 linux/amd64 與 linux/arm64 OCI layout，解析 index/manifests 並驗證兩個 platform 都存在。                                                                         |
+| `scripts/docker/smoke.mjs`                    | 使用真實 `docker compose` build/run 驗證 image、發布、Artifact、Metrics、SIGTERM與重啟持久性。                                                                                          |
+| `scripts/docker/smoke-state.mjs`              | 定義 smoke resource名稱、ownership label、state schema與驗證規則。                                                                                                                      |
+| `scripts/docker/cleanup.mjs`                  | 只依通過identity驗證的state清理由同一次smoke建立的container、network、volume與image。                                                                                                   |
+| `docs/operations/server-docker-deployment.md` | 說明首次啟動、reverse proxy、health、metrics、backup/restore、升級與限制。                                                                                                              |
 
 ### 修改
 
@@ -136,7 +136,7 @@ Named volume 掛在 `/data`；Dockerfile 預先建立目錄並交給 image 內�
 
 ### Image 不含 build toolchain 與 dev-only 內容
 
-Builder base 使用 `node:24-bookworm-slim`，透過 Corepack 啟用 repository 宣告的 pnpm 11.19.0。Native build 所需的 compiler、Python 與 headers 只存在 builder。Builder 執行：
+Builder base 使用 `node:${NODE_VERSION}-bookworm-slim`，其中 `NODE_VERSION` 支援 24 或 26；透過 repository 宣告的 package manager pin 啟用 pnpm 11.19.0。Node 26 不一定內附 Corepack，activation script 會在必要時用 npm 安裝精確版本。Native build 所需的 compiler、Python 與 headers 只存在 builder。Builder 執行：
 
 1. `pnpm install --frozen-lockfile`。
 2. Build Server、Web 與其 workspace dependencies。
@@ -144,7 +144,7 @@ Builder base 使用 `node:24-bookworm-slim`，透過 Corepack 啟用 repository 
 4. 複製 Web dist 與 SQL migrations 到固定 runtime layout。
 5. 用 runtime entrypoint 實際載入 `better-sqlite3`，在 builder 結束前提早發現 native module 不相容。
 
-Runtime stage 使用相同的 `node:24-bookworm-slim` family，避免 glibc/ABI 漂移。它只從 `/runtime` 複製輸出，不複製 source tree、pnpm store 或 compiler。`USER node` 位於最後的 runtime 設定；Compose 再加 `cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、read-only root filesystem 與 `/tmp` tmpfs。
+Runtime stage 使用與 builder 相同的 `node:${NODE_VERSION}-bookworm-slim` family，避免 glibc/ABI 漂移。它只從 `/runtime` 複製輸出，不複製 source tree、pnpm store 或 compiler。`USER node` 位於最後的 runtime 設定；Compose 再加 `cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、read-only root filesystem 與 `/tmp` tmpfs。
 
 Build 支援 Docker 能原生執行的 x64 或 arm64 Linux host。這不等於本輪發布 multi-architecture image；CI會cross-build兩個architecture，但完整runtime journey只在GitHub-hosted runner的native architecture執行。README需分開陳述兩種coverage。
 
@@ -154,7 +154,7 @@ Runtime smoke 另以 Docker daemon回報的native architecture執行 `docker bui
 
 ### Healthcheck 檢查 ready，不只檢查 process
 
-Dockerfile healthcheck 使用 Node 24 內建 `fetch` 呼叫 container 內 `http://127.0.0.1:3000/health`，不安裝 curl。Compose 固定 container Management port 為 3000；host port 如何映射不影響 healthcheck。
+Dockerfile healthcheck 使用 Node 24／26 內建 `fetch` 呼叫 container 內 `http://127.0.0.1:3000/health`，不安裝 curl。Compose 固定 container Management port 為 3000；host port 如何映射不影響 healthcheck。
 
 `/health` 會執行 SQLite `SELECT 1`。只有 listener 已啟動且 DB 可查詢時才回 200。建議參數為 5 秒 interval、3 秒 timeout、20 秒 start period、5 次 retries。Container 啟動失敗或 `/data` 不可寫時不會被標成 healthy。
 
@@ -332,7 +332,7 @@ History assertion不只比較array長度。Smoke保存v1/v2的deployment ID、ve
 `.github/workflows/ci.yml` 的 Docker job：
 
 1. Checkout repository，且 `persist-credentials: false`。
-2. Setup Node 24，供 OCI validator與smoke orchestrator使用；不需要host pnpm install。
+2. Setup Node 24 或 26，供 OCI validator與smoke orchestrator使用；不需要host pnpm install。
 3. 以固定commit SHA的QEMU與Buildx Actions建立builder，印出Docker Engine、Buildx、Compose versions與daemon native architecture。
 4. 執行 `node scripts/docker/platforms.mjs`：Buildx建置`linux/amd64,linux/arm64`本機OCI layout，禁止push，解析manifests確認兩個platform。
 5. 執行 `node scripts/docker/smoke.mjs`：另build/load native platform image，再跑Server、invalid config、restart與Caddy journeys；`scripts/docker/cleanup.mjs`在success/failure都驗證state後清理。

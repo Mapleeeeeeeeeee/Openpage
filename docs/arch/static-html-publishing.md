@@ -2,7 +2,7 @@
 
 ## 架構結論
 
-MVP 採用 Node.js 24、TypeScript、Fastify、React、SQLite 與本機 filesystem，單一程序同時啟動管理服務和內容瀏覽服務。管理網址使用 `http://localhost:3000`，artifact 網址使用 `http://127.0.0.1:3001`。兩者不只 port 不同，host 也不同；日後管理介面加入 host-only cookie 時，使用者上傳的 JavaScript 也讀不到該 cookie。
+MVP 採用 Node.js 24.x／26.x、TypeScript、Fastify、React、SQLite 與本機 filesystem，單一程序同時啟動管理服務和內容瀏覽服務。管理網址使用 `http://localhost:3000`，artifact 網址使用 `http://127.0.0.1:3001`。兩者不只 port 不同，host 也不同；日後管理介面加入 host-only cookie 時，使用者上傳的 JavaScript 也讀不到該 cookie。
 
 每次上傳都先寫入隔離的暫存目錄。內容通過驗證後，以同一 filesystem 內的 `rename` 移入不可變的正式目錄，最後在 SQLite transaction 內新增 deployment 並切換 site 的 active deployment。SQLite commit 是內容對瀏覽者生效的時間點；檔案已移入但 transaction 失敗時，服務會刪除該目錄。
 
@@ -14,10 +14,10 @@ HostedAt 不作為程式碼基底。MVP 只沿用它已驗證合適的 domain mo
 
 | 技術 | 採用範圍 | 版本策略與依據 |
 |---|---|---|
-| Node.js | 執行兩個 HTTP listener、filesystem I/O | `24.x` LTS；不使用仍標為 release candidate 的內建 `node:sqlite` |
+| Node.js | 執行兩個 HTTP listener、filesystem I/O | `24.x` 或 `26.x`；不使用仍標為 release candidate 的內建 `node:sqlite` |
 | Fastify | 管理 API、artifact HTTP handler、管理前端靜態檔案 | `5.12.x`；官方目前最新 v5 文件為 5.12.x，v5 支援 Node.js 20 以上 |
 | `@fastify/multipart` | 串流接收單一上傳檔案 | 鎖定與 Fastify 5 相容的最新 stable；官方文件確認可限制 `fileSize`、`files`、`fields`、`parts`，且超限時會拋 `RequestFileTooLargeError` |
-| `better-sqlite3` | metadata repository 與 transaction | `12.10.0`；官方 release 提供 Node.js 24 prebuild，transaction API 會在 callback 拋錯時 rollback，並提供 `immediate` 模式 |
+| `better-sqlite3` | metadata repository 與 transaction | `12.10.0`；官方 release 提供 Node.js 24／26 prebuild，transaction API 會在 callback 拋錯時 rollback，並提供 `immediate` 模式 |
 | `yauzl` | 逐項解析 ZIP central directory | `3.x` 最新 stable；使用 Promise API、`strictFileNames: true`、預設的 `validateEntrySizes: true` 與逐項 async iterator |
 | Zod | 環境設定、API request/response runtime schema | `4.x`；所有外部資料先 `safeParse`，共享 schema 同時產生 TypeScript type |
 | React | Dashboard View | `19.x` stable |

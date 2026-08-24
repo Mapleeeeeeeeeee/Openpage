@@ -11,7 +11,7 @@ pnpm --config.inject-workspace-packages=true \
   --filter @static-html-publishing/cli deploy --prod <staging-directory>
 ```
 
-目前 deploy 產物已實測可搬移，`node_modules` 內的 symlink 都是相對連結且解析後仍位於 bundle。Client runtime 沒有 native addon；packaging gate 也會拒絕 `.node`、ELF 與 Mach-O，executable bit 只留給 manifest 明列的 JavaScript／shell entry points。因此同一份 bundle 支援 Node.js 24 上的 macOS／Linux x64 與 arm64。
+目前 deploy 產物已實測可搬移，`node_modules` 內的 symlink 都是相對連結且解析後仍位於 bundle。Client runtime 沒有 native addon；packaging gate 也會拒絕 `.node`、ELF 與 Mach-O，executable bit 只留給 manifest 明列的 JavaScript／shell entry points。因此同一份 bundle 支援 Node.js 24.x 與 26.x 上的 macOS／Linux x64 與 arm64。
 
 Installer 不直接讀寫 env-paths 產生的 config 路徑。設定 API URL 時只呼叫已建置的 `page config set api-url`，避免建立第二份 config contract，也保留目前 `envPaths("openpage")` 的既有位置。
 
@@ -144,7 +144,7 @@ Skills archive 不接受 symlink、hard link、額外檔案或 executable bit。
 
 ## TTY 決定是否詢問，flags 決定答案
 
-Installer 是 POSIX `sh`，需要 Node.js 24、`curl` 與 `tar`，不需要 git、npm、pnpm、sudo 或 shell rc 修改。它先驗證 `node -p process.versions.node` 的 major 是 24，再連線 GitHub。
+Installer 是 POSIX `sh`，需要 Node.js 24.x 或 26.x、`curl` 與 `tar`，不需要 git、npm、pnpm、sudo 或 shell rc 修改。它先驗證 `node -p process.versions.node` 的 major 是 24 或 26，再連線 GitHub。
 
 公開 flags 固定為：
 
@@ -253,7 +253,7 @@ CI使用三個可平行的jobs；branch protection要求三者全部成功：
 Trigger 只接受 `push.tags: ["v*"]`。Workflow-level仍是 `contents: read`：
 
 1. `verify-and-package` 在 Ubuntu x64 重新跑一般 CI全部 gates，驗證 tag後打包兩次並比較 SHA-256，輸出固定五個 assets作為 workflow artifact。
-2. `install-smoke` matrix 下載同一個 unpublished workflow artifact，在 `ubuntu-latest` 與 `macos-14` 使用 Node.js 24 執行 candidate `install-page.sh` 的 non-interactive install、upgrade、Skills與uninstall black-box journey。Gate 另掃描 bundle沒有 native binaries；這使同一份受測 JavaScript asset可用於 x64與arm64，不假裝 GitHub hosted runner 已覆蓋所有 CPU架構。
+2. `install-smoke` matrix 下載同一個 unpublished workflow artifact，在 `ubuntu-latest` 與 `macos-14` 使用 Node.js 24.x 與 26.x 執行 candidate `install-page.sh` 的 non-interactive install、upgrade、Skills與uninstall black-box journey。Gate 另掃描 bundle沒有 native binaries；這使同一份受測 JavaScript asset可用於 x64與arm64，不假裝 GitHub hosted runner 已覆蓋所有 CPU架構。
 3. `upgrade-smoke` 依版本歷史選擇tracked bootstrap或前一個stable Release，驗證相同prefix從舊版升級到exact candidate。
 4. `publish` 需要前三個 jobs成功，environment 可選擇綁定 maintainer approval；此 job才設定 `contents: write`。它不 checkout、不執行 asset中的 installer或 JavaScript，只下載已驗證 workflow artifact與metadata，以固定 shell／`gh` 命令核對 tag、asset allowlist與 checksums。
 
@@ -288,7 +288,7 @@ Workflow在 mapping前記錄 candidate installer SHA-256，執行 `sh <workflow-
 ### Integration tests 驗證因果鏈與失敗復原
 
 - Journey 1：pseudo-TTY 回答 prefix、API URL、Codex／Claude選項，確認摘要前無寫入、確認後四個 target與 config皆正確。
-- Journey 2：以隔離 PATH 只提供 `sh`、Node.js 24、`curl`、`tar`及必要 OS utilities；不提供 git/npm/pnpm。Piped installer 不讀 stdin，預設只安裝 CLI。
+- Journey 2：以隔離 PATH 只提供 `sh`、Node.js 24.x 或 26.x、`curl`、`tar`及必要 OS utilities；不提供 git/npm/pnpm。Piped installer 不讀 stdin，預設只安裝 CLI。
 - Journey 3：先安裝 N，再對 N+1 分別注入 download、checksum、tar、manifest、smoke、rename失敗；每次都執行舊 `page --version`並確認 config未變。
 - Journey 4：在 Codex、Claude與 all 三種 target安裝 `openpage` Skill；foreign同名 directory時原內容逐 byte不變，已更新的平台依 journal復原。
 - Journey 5：從 workspace deploy到五個 assets完整執行，確認Release與兩份archive的`LICENSE`，再將 CLI archive搬到另一個 absolute directory後執行 `page --version`／`--help`，證明沒有 workspace path runtime dependency。

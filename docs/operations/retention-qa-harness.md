@@ -4,7 +4,7 @@
 
 這輪結果只能用來更新 retention 的時間 Journey。AuthN/AuthZ、Private Site、owner 隔離與 System Demo 不在這個 harness 的範圍內，不能因為以下步驟通過就標成 PASS。
 
-## Node.js 24 與本機工具是執行前提
+## Node.js 24.x 或 26.x 與本機工具是執行前提
 
 在 repository root 執行：
 

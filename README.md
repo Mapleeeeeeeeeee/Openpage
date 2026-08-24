@@ -6,7 +6,7 @@ MVP 不需要 Git，也沒有登入或權限區分。所有能存取管理介面
 
 ## 只安裝 `page` client
 
-Server 由管理者另外部署。Client 使用者只需要 Node.js 24，不需要 clone repository，也不需要安裝 git、npm、pnpm 或使用 `sudo`。
+Server 由管理者另外部署。Client 使用者只需要 Node.js 24.x 或 26.x，不需要 clone repository，也不需要安裝 git、npm、pnpm 或使用 `sudo`。
 
 建議先下載 installer 與 checksums，核對 installer 後再執行：
 
@@ -50,7 +50,7 @@ Openpage 使用 [Apache License 2.0](LICENSE)。CLI、Agent Skills、GitHub Rele
 
 ## 本機啟動
 
-需求：Node.js 24、pnpm 11。
+需求：Node.js 24.x 或 26.x、pnpm 11。
 
 ```bash
 pnpm install --frozen-lockfile
