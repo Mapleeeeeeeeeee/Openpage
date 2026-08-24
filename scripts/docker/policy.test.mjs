@@ -11,6 +11,7 @@ const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
 function assertDockerfileToolchainPolicy(source) {
   assert.doesNotMatch(source, /pnpm@\d/u);
+  assert.match(source, /^ARG NODE_VERSION=24$/mu);
   assert.match(
     source,
     /^COPY package\.json scripts\/activate-pnpm\.sh \.\/$/mu,
@@ -21,18 +22,33 @@ function assertDockerfileToolchainPolicy(source) {
   );
   const activation = source.indexOf("sh ./activate-pnpm.sh package.json");
   const install = source.indexOf("pnpm install --frozen-lockfile");
+  const rebuild = source.indexOf(
+    "pnpm --filter @static-html-publishing/server rebuild better-sqlite3",
+  );
   assert.ok(
-    manifestCopy >= 0 && activation > manifestCopy && install > activation,
+    manifestCopy >= 0 &&
+      activation > manifestCopy &&
+      install > activation &&
+      rebuild > install,
     "Docker must derive and assert pnpm from the copied package.json before install",
   );
 }
 
-test("Dockerfile builds with the project-pinned pnpm and a minimal Node 24 non-root runtime", async () => {
+test("Dockerfile keeps builder and runtime on one Node major with a rebuilt native dependency", async () => {
   const source = await sourceFile("Dockerfile");
   assertDockerfileToolchainPolicy(source);
-  assert.match(source, /^FROM node:24-bookworm-slim AS builder$/mu);
-  assert.match(source, /^FROM node:24-bookworm-slim AS runtime$/mu);
+  assert.equal(
+    matches(
+      source,
+      /^FROM node:\$\{NODE_VERSION\}-bookworm-slim AS (?:builder|runtime)$/gmu,
+    ),
+    2,
+  );
   assert.match(source, /pnpm install --frozen-lockfile/u);
+  assert.match(
+    source,
+    /pnpm --filter @static-html-publishing\/server rebuild better-sqlite3/u,
+  );
   assert.match(source, /deploy --prod \/runtime\/apps\/server/u);
   assert.match(source, /^COPY LICENSE \/runtime\/LICENSE$/mu);
   assert.match(source, /^USER node$/mu);

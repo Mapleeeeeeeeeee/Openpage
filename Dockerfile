@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:24-bookworm-slim AS builder
+ARG NODE_VERSION=24
+
+FROM node:${NODE_VERSION}-bookworm-slim AS builder
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
@@ -22,7 +24,8 @@ COPY packages/api-client/package.json packages/api-client/package.json
 COPY packages/artifact-policy/package.json packages/artifact-policy/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 
-RUN pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile \
+    && pnpm --filter @static-html-publishing/server rebuild better-sqlite3
 
 COPY apps ./apps
 COPY packages ./packages
@@ -52,7 +55,7 @@ RUN pnpm --filter @static-html-publishing/server... \
     && node --input-type=module -e \
       "const { default: Database } = await import('better-sqlite3'); const database = new Database(':memory:'); database.prepare('SELECT 1').get(); database.close();"
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 
 ENV NODE_ENV=production
 

@@ -159,6 +159,19 @@ function assertProjectPnpmActivation(job) {
   );
 }
 
+function assertNodeVersionMatrix(job, label) {
+  assert.match(
+    job,
+    /strategy:\n\s+fail-fast: false\n\s+matrix:\n\s+node-version: \[24, 26\]/u,
+    `${label} must explicitly test Node 24 and Node 26`,
+  );
+  assert.match(
+    job,
+    /node-version: \$\{\{ matrix\.node-version \}\}/u,
+    `${label} must use the Node version matrix for setup-node`,
+  );
+}
+
 function workflowRunBlocks(job) {
   const lines = job.split("\n");
   const blocks = [];
@@ -502,6 +515,7 @@ export function assertCiPolicy(source) {
   assert.doesNotMatch(source, /pnpm@\d/u);
   const packageJob = jobSource(source, "package");
   const qualityJob = jobSource(source, "quality");
+  assertNodeVersionMatrix(qualityJob, "CI quality job");
   assertProjectPnpmActivation(qualityJob);
   assertProjectPnpmActivation(packageJob);
   const install = packageJob.indexOf("pnpm install --frozen-lockfile");
@@ -591,6 +605,7 @@ export function assertReleasePolicy(source) {
   const installSmoke = jobSource(source, "install-smoke");
   const verifyAndPackage = jobSource(source, "verify-and-package");
   const upgrade = jobSource(source, "upgrade-smoke");
+  assertNodeVersionMatrix(verifyAndPackage, "release verification job");
   assertInstallSmokeEnvironmentIsolation(installSmoke);
   assertEveryClientExecutionIsIsolated(
     upgrade,
