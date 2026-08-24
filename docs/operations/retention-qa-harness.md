@@ -15,7 +15,7 @@ curl --version
 zip -v | head -n 1
 ```
 
-`node --version` 必須是 `v24.x`。先執行 `pnpm install --frozen-lockfile`，確認依賴已安裝。
+`node --version` 必須是 `v24.x` 或 `v26.x`。先執行 `pnpm install --frozen-lockfile`，確認依賴已安裝。
 
 以下 shell 區塊可在 bash 或 zsh 執行。第二個 terminal 的所有區塊必須在同一個 shell session 依序執行，讓變數與 functions 保留；第一個區塊會啟用 fail-fast，任何 assertion 失敗都會立即停止。
 
