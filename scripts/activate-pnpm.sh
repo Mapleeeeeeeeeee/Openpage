@@ -28,8 +28,15 @@ NODE
 
 pnpm_version=${package_manager#pnpm@}
 
-corepack enable
-corepack prepare "$package_manager" --activate
+if command -v corepack >/dev/null 2>&1; then
+  corepack enable
+  corepack prepare "$package_manager" --activate
+elif command -v npm >/dev/null 2>&1; then
+  npm install --global "$package_manager"
+else
+  echo "cannot activate $package_manager: neither corepack nor npm is available" >&2
+  exit 1
+fi
 
 actual_version=$(pnpm --version)
 if [ "$actual_version" != "$pnpm_version" ]; then

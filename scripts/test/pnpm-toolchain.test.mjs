@@ -14,18 +14,26 @@ import test from "node:test";
 const root = path.resolve(import.meta.dirname, "../..");
 const activationScript = path.join(root, "scripts/activate-pnpm.sh");
 
-test("project packageManager pins one exact pnpm release", async () => {
+test("project packageManager pins the exact pnpm 11.19.0 release", async () => {
   const manifest = JSON.parse(
     await readFile(path.join(root, "package.json"), "utf8"),
   );
-  assert.match(
-    manifest.packageManager,
-    /^pnpm@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u,
-  );
+  assert.equal(manifest.packageManager, "pnpm@11.19.0");
 });
 
 test("packageManager is the exact pnpm version selected by the activation script", async (t) => {
   const fixture = await toolchainFixture(t, "pnpm@9.8.7");
+
+  const result = await fixture.run();
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(await fixture.selectedVersion(), "9.8.7");
+});
+
+test("activation installs the pinned pnpm release when Corepack is unavailable", async (t) => {
+  const fixture = await toolchainFixture(t, "pnpm@9.8.7", {
+    corepack: false,
+  });
 
   const result = await fixture.run();
 
@@ -52,7 +60,7 @@ test("activation rejects non-pnpm and floating packageManager declarations", asy
   }
 });
 
-async function toolchainFixture(t, packageManager) {
+async function toolchainFixture(t, packageManager, { corepack = true } = {}) {
   const directory = await mkdtemp(
     path.join(tmpdir(), "openpage-pnpm-toolchain-"),
   );
@@ -64,9 +72,15 @@ async function toolchainFixture(t, packageManager) {
   const selected = path.join(directory, "selected-version");
   await mkdir(bin);
   await writeFile(manifest, `${JSON.stringify({ packageManager })}\n`);
+  if (corepack) {
+    await executable(
+      path.join(bin, "corepack"),
+      `#!/bin/sh\nset -eu\nif [ "$1" = prepare ]; then printf '%s' "\${2#pnpm@}" > "$STUB_SELECTED_VERSION"; fi\n`,
+    );
+  }
   await executable(
-    path.join(bin, "corepack"),
-    `#!/bin/sh\nset -eu\nif [ "$1" = prepare ]; then printf '%s' "\${2#pnpm@}" > "$STUB_SELECTED_VERSION"; fi\n`,
+    path.join(bin, "npm"),
+    '#!/bin/sh\nset -eu\nif [ "$1" = install ] && [ "$2" = --global ]; then printf "%s" "${3#pnpm@}" > "$STUB_SELECTED_VERSION"; exit 0; fi\necho "unexpected npm invocation" >&2\nexit 2\n',
   );
   await executable(
     path.join(bin, "pnpm"),
